@@ -805,7 +805,7 @@ subroutine equation_of_state(gamma)
  use io_control,      only:nfulldump
  use shock_capturing, only:alphau
  use eos_stamatellos, only:init_coolra,read_optab,eos_file
- use physcon, only:rpiontwo,mass_proton_cgs,kboltz
+ use physcon, only:rpiontwo,Rg
  use units,   only:unit_velocity
  use sethier_utils,   only:findloc_local
  real, intent(out) :: gamma
@@ -941,7 +941,7 @@ subroutine equation_of_state(gamma)
 
  if ( any( ieos==(/3,6,7,13,14/) ) ) then
     print "(/,a,g0,a)",' Setting floor temperature to ', T_floor, ' K.'
-    cs_min =  gmw*T_floor/(mass_proton_cgs/kboltz * unit_velocity**2)
+    cs_min = sqrt(Rg*T_floor/gmw)/unit_velocity
  endif
 
 end subroutine equation_of_state
