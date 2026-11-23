@@ -305,7 +305,8 @@ subroutine check_and_write_dump(time,tstart,tcpustart,rhomaxnow,nsteps,&
        dumpfile = getnextfilename(dumpfile,idumpfile)
        dumpfile_orig = trim(dumpfile)
     else
-       write(dumpfile,'(2a)') dumpfile(:index(dumpfile,'_')-1),'.restart'
+       ! an internal write into dumpfile itself is undefined (gives an empty name with ifort)
+       dumpfile = dumpfile(:index(dumpfile,'_')-1)//'.restart'
     endif
  endif
 
