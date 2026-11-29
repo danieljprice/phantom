@@ -831,7 +831,7 @@ subroutine set_core_defaults_from_profile(star)
  use eos,            only:X_in,Z_in
  use kernel,         only:radkern,hfact_default
  use units,          only:udist,umass
- use io,             only:num
+ use io,             only:formatreal
  type(star_t), intent(inout) :: star
  real, allocatable :: r(:),den(:),pres(:),mtab(:),en(:),temp(:),Xfrac(:),Yfrac(:),mu(:)
  real    :: Mstar,r_core,m_core,rcore_min,rcore_rec
@@ -844,9 +844,9 @@ subroutine set_core_defaults_from_profile(star)
  call print_core_softening_hints(r,mtab,den,star%np,hfact_default,0.,0.)
  call get_core_softening_hints(r,mtab,den,star%np,hfact_default,r_core,m_core,rcore_min,rcore_rec)
  ! defaults given in code units
- star%rcore = num(rcore_rec/udist)
- star%hsoft = num(rcore_rec/udist/radkern)
- if (m_core > 0.) star%mcore = num(m_core/umass)
+ star%rcore = formatreal(rcore_rec/udist,sigfigs=3)
+ star%hsoft = formatreal(rcore_rec/udist/radkern,sigfigs=3)
+ if (m_core > 0.) star%mcore = formatreal(m_core/umass,sigfigs=3)
 
 end subroutine set_core_defaults_from_profile
 

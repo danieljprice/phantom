@@ -802,28 +802,35 @@ end subroutine get_core_softening_hints
 !-----------------------------------------------------------------------
 subroutine print_core_softening_hints(r,m,den,np,hfact,rcore,mcore)
  use physcon, only:solarr,solarm
- use io,      only:formatreal
+ use io,      only:formatreal,formatint
  real,    intent(in) :: r(:),m(:),den(:),hfact,rcore,mcore
  integer, intent(in) :: np
  real    :: r_core,m_core,rcore_min,rcore_rec
+ character(len=:), allocatable :: msg  ! formatted before writing, since formatreal does an internal write
 
  call get_core_softening_hints(r,m,den,np,hfact,r_core,m_core,rcore_min,rcore_rec)
 
  write(*,"(/,a,i0,a)",advance='no') ' Core softening (np = ',np,'):'
  if (m_core > 0.) then
-    write(*,"(a)") ' dense core inside r = '//formatreal(r_core/solarr,sigfigs=3)//&
-                   ' Rsun, try mcore ~ '//formatreal(m_core/solarm,sigfigs=3)
-    write(*,"(a)") '  need rcore > '//formatreal(rcore_min/solarr,sigfigs=3)//' Rsun for sink softening > gas smoothing length h'
+    msg = ' dense core inside r = '//formatreal(r_core/solarr,sigfigs=3)//&
+          ' Rsun, try mcore ~ '//formatreal(m_core/solarm,sigfigs=3)
+    write(*,"(a)") msg
+    msg = '  need rcore > '//formatreal(rcore_min/solarr,sigfigs=3)//' Rsun for sink softening > gas smoothing length h'
+    write(*,"(a)") msg
  else
     write(*,"(a)") ' no dense core found'
  endif
 
- if (rcore > 0. .and. rcore < r_core) write(*,"(/,a)") &
-    ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//&
-    ' Rsun is inside dense core (r < '//formatreal(r_core/solarr,sigfigs=3)//' Rsun)'
- if (rcore > 0. .and. rcore < rcore_min) write(*,"(/,a,i0,a)") &
-    ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//' Rsun unresolved with np = ',np,&
-    ' particles, need rcore > '//formatreal(rcore_min/solarr,sigfigs=3)
+ if (rcore > 0. .and. rcore < r_core) then
+    msg = ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//&
+          ' Rsun is inside dense core (r < '//formatreal(r_core/solarr,sigfigs=3)//' Rsun)'
+    write(*,"(/,a)") msg
+ endif
+ if (rcore > 0. .and. rcore < rcore_min) then
+    msg = ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//' Rsun unresolved with np = '//&
+          formatint(np)//' particles, need rcore > '//formatreal(rcore_min/solarr,sigfigs=3)
+    write(*,"(/,a)") msg
+ endif
  if (mcore > m(size(m))) write(*,"(/,a)") ' WARNING: mcore > stellar mass'
 
 end subroutine print_core_softening_hints
@@ -866,6 +873,7 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
  real    :: buoyreg,underdense,superad_max
  integer :: i,n,istart,ierr,nskip,nempty
  character(len=13) :: criterion
+ character(len=:), allocatable :: msg  ! formatted before writing, since formatreal does an internal write
 
  nunstable = 0
  rinner = 0.
@@ -929,18 +937,20 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
           ! fraction by which a parcel rising through the whole region is less dense than its surroundings
           underdense  = 1. - exp(-buoyreg)
           superad_max = maxval(superad(istart:i-1))
-          write(*,"(a)") '   '//formatreal(min(r(istart),r(i))*udist/solarr,sigfigs=3,width=5)//' < r < '//&
-             formatreal(max(r(istart),r(i))*udist/solarr,sigfigs=3,width=5)//' Rsun ('//&
-             formatreal((min(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' < m < '//&
-             formatreal((max(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' Msun): '//&
-             formatreal(100.*underdense,sigfigs=3,width=4)//'% underdense -> '//trim(adjustl(instability_label(underdense)))
+          msg = '   '//formatreal(min(r(istart),r(i))*udist/solarr,sigfigs=3,width=5)//' < r < '//&
+                formatreal(max(r(istart),r(i))*udist/solarr,sigfigs=3,width=5)//' Rsun ('//&
+                formatreal((min(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' < m < '//&
+                formatreal((max(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' Msun): '//&
+                formatreal(100.*underdense,sigfigs=3,width=4)//'% underdense -> '//trim(adjustl(instability_label(underdense)))
+          write(*,"(a)") msg
        endif
        istart = 0
     endif
  enddo
 
  if (nunstable > 0) then
-    write(*,"(/,a)") ' WARNING: star will expand after relaxation for r > '//formatreal(rinner*udist/solarr,sigfigs=3)//' Rsun'
+    msg = ' WARNING: star will expand after relaxation for r > '//formatreal(rinner*udist/solarr,sigfigs=3)//' Rsun'
+    write(*,"(/,a)") msg
     write(*,"(a)") '          (unstable regions convect, and since nothing removes heat at the stellar surface', &
                    '           the convected energy can only be released by expanding the star)'
     write(*,"(a)")
