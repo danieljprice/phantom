@@ -164,6 +164,8 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
        hsoft = rcore/radkern
 
        call solve_uT_profiles(eos_type,r,den,pres,Xfrac,Yfrac,regrid_core,temp,en,mu)
+       if (trim(outputfilename) == trim(input_profile)) call fatal('setup','softened profile '//&
+          trim(outputfilename)//' would overwrite the input profile: set a different outputfilename')
        if (iprofile == iaton) then
           call write_aton(outputfilename,mtab,pres,temp,r,den,en,Xfrac,Yfrac,mu=mu)
           ! now read the softened profile instead
@@ -933,6 +935,8 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
           if (nunstable==1) then
              rinner = min(r(istart),r(i))
              write(*,"(/,a)") ' WARNING: star is convectively unstable:'
+          else
+             rinner = min(rinner,r(istart),r(i))  ! profile may be ordered surface to centre
           endif
           ! fraction by which a parcel rising through the whole region is less dense than its surroundings
           underdense  = 1. - exp(-buoyreg)

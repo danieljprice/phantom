@@ -779,6 +779,8 @@ subroutine set_star_interactive(star)
           call prompt('Enter mass of the created sink particle core (e.g. 0.1*Msun)',star%mcore)
           call prompt('Enter softening length of the sink particle core (e.g. 0.1*Rsun)',star%hsoft)
           call prompt('Enter sink particle luminosity (e.g. 1*Lsun)',star%lcore)
+       else
+          star%mcore = '0.0'  ! no core, so discard the suggested core mass
        endif
     case(1)
        star%isinkcore = .true. ! Create sink particle core automatically

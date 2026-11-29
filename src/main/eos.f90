@@ -1171,6 +1171,7 @@ real function get_gamma1(eos_type,rho,pres,ierr,mu_local,X_local,Z_local) result
  use, intrinsic :: ieee_arithmetic, only:ieee_is_finite
  use units,   only:unit_density,unit_pressure,unit_ergg
  use physcon, only:Rg,radconst
+ use dim,     only:gr
  integer, intent(in)  :: eos_type
  real,    intent(in)  :: rho,pres
  integer, intent(out) :: ierr
@@ -1180,6 +1181,8 @@ real function get_gamma1(eos_type,rho,pres,ierr,mu_local,X_local,Z_local) result
  gamma1 = -1.
  ierr = 1
  if (rho <= 0. .or. pres <= 0.) return
+ ! calc_temp_and_ene does not invert the Helmholtz eos for the temperature given P
+ if (eos_type == 15) return
 
  mu = gmw
  X  = X_in
@@ -1195,6 +1198,8 @@ real function get_gamma1(eos_type,rho,pres,ierr,mu_local,X_local,Z_local) result
 
  call equationofstate(eos_type,ponrhoi,spsoundi,rho,0.,0.,0.,tempi,real(eni/unit_ergg),mu_local=mu,Xlocal=X,Zlocal=Z)
  gamma1 = spsoundi**2/ponrhoi
+ ! in GR the ideal gas sound speed is divided by the specific enthalpy h = 1 + u + P/rho (c=1)
+ if (gr .and. eos_type == 2) gamma1 = gamma1*(1. + eni/unit_ergg + ponrhoi)
  if (.not.ieee_is_finite(gamma1) .or. gamma1 <= 0.) ierr = 2
 
 end function get_gamma1

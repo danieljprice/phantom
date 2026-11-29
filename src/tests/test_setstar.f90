@@ -479,7 +479,10 @@ subroutine test_read_aton(ntests,npass)
  nfail = 0
  call checkval(ierr,0,0,nfail(1),'read_aton error code after write_aton')
  call update_test_scores(ntests,nfail(1:1),npass)
- if (ierr /= 0 .or. size(r2) /= n) return
+ if (ierr /= 0) return
+ call checkval(size(r2),n,0,nfail(1),'number of rows after write/read')
+ call update_test_scores(ntests,nfail(1:1),npass)
+ if (size(r2) /= n) return
  call checkval(n,m2,m,tol,nfail(1),'mass after write/read')
  call checkval(n,r2,r,tol,nfail(2),'radius after write/read')
  call checkval(n,den2,den,tol,nfail(3),'density after write/read')

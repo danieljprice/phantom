@@ -187,6 +187,8 @@ subroutine one_shot(Sc,r,mcore,msoft,mu,rho,pres,mass,iverbose,ierr)
  rcore = r(Nmax)
  mass  = msoft
  ierr  = 0
+ ! clear the interior so that zones not reached by a shot that stops early are flagged as unset
+ rho(0:Nmax-1) = 0.
 
  do i = Nmax, 1, -1
     pres(i-1) = ( dr(i) * dr(i+1) * sum(dr(i:i+1)) &
