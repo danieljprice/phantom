@@ -14,8 +14,8 @@ module setstar_utils
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: dim, eos, eos_piecewise, extern_densprofile, io, kernel,
-!   mpiutils, part, physcon, radiation_utils, readwrite_aton,
+! :Dependencies: dim, eos, eos_piecewise, extern_densprofile, fileutils,
+!   io, kernel, mpiutils, part, physcon, radiation_utils, readwrite_aton,
 !   readwrite_kepler, readwrite_mesa, rho_profile, setsoftenedcore,
 !   sortutils, spherical, table_utils, unifdis, units
 !

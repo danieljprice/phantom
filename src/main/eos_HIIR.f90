@@ -14,7 +14,7 @@ module eos_HIIR
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: io, physcon, units
+! :Dependencies: physcon, units
 !
  implicit none
 

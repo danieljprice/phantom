@@ -29,8 +29,8 @@ module setstar
 !   - write_rho_to_file : *write density profile(s) to file*
 !
 ! :Dependencies: centreofmass, dim, eos, eos_piecewise, extern_densprofile,
-!   infile_utils, io, mpiutils, options, part, physcon, prompting,
-!   relaxstar, setstar_utils, unifdis, units, vectorutils
+!   infile_utils, io, kernel, mpiutils, options, part, physcon, prompting,
+!   readwrite_mesa, relaxstar, setstar_utils, unifdis, units, vectorutils
 !
  use setstar_utils, only:ikepler,imesa,iaton,ibpwpoly,ipoly,iuniform,ifromfile,ievrard,&
                          need_polyk,need_mu

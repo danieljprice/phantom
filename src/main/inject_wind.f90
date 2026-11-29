@@ -10,7 +10,7 @@ module inject
 !
 ! :References: None
 !
-! :Owner: Lionel Siess
+! :Owner: Daniel Price
 !
 ! :Runtime parameters:
 !   - B_r                : *radial magnetic field strength (G)*

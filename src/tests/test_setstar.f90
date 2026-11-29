@@ -15,9 +15,9 @@ module testsetstar
 ! :Runtime parameters: None
 !
 ! :Dependencies: checksetup, datafiles, dim, eos, infile_utils, io,
-!   mpidomain, options, part, physcon, radiation_utils, readwrite_mesa,
-!   relaxstar, setstar, setstar_utils, sortutils, table_utils, testutils,
-!   units, vectorutils
+!   mpidomain, options, part, physcon, radiation_utils, readwrite_aton,
+!   readwrite_mesa, relaxstar, rho_profile, setstar, setstar_utils,
+!   sortutils, table_utils, testutils, units, vectorutils
 !
  use testutils, only:checkval,update_test_scores
  implicit none
