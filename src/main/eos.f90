@@ -1193,7 +1193,7 @@ real function get_gamma1(eos_type,rho,pres,ierr,mu_local,X_local,Z_local) result
  call calc_temp_and_ene(eos_type,rho_cgs,p_cgs,eni,tempi,ierr,mu_local=mu,X_local=X,Z_local=Z)
  if (ierr /= 0) return
 
- call equationofstate(eos_type,ponrhoi,spsoundi,rho,0.,0.,0.,tempi,eni/unit_ergg,mu_local=mu,Xlocal=X,Zlocal=Z)
+ call equationofstate(eos_type,ponrhoi,spsoundi,rho,0.,0.,0.,tempi,real(eni/unit_ergg),mu_local=mu,Xlocal=X,Zlocal=Z)
  gamma1 = spsoundi**2/ponrhoi
  if (.not.ieee_is_finite(gamma1) .or. gamma1 <= 0.) ierr = 2
 

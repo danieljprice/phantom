@@ -149,7 +149,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
        endif
        if (ierr /= 0) call fatal('setup','error in reading stellar profile from '//trim(input_profile))
        ! print advice on choosing the core radius and mass, and check the values supplied
-       call print_core_softening_hints(r,mtab,den,np,hfact,rcore*udist,mcore*umass)
+       call print_core_softening_hints(r,mtab,den,np,hfact,real(rcore*udist),real(mcore*umass))
        if (do_radiation) then
           eos_type = 12
        else
@@ -776,7 +776,7 @@ subroutine get_core_softening_hints(r,m,den,np,hfact,r_core,m_core,rcore_min,rco
  ! rcore/(radkern*h) at each radius outside the dense core
  allocate(ratio(n))
  ratio = 0.
- where (r > r_core .and. den > 0.) ratio = r/(radkern*hfact*(mpart/den)**(1./3.))
+ if (mpart > 0.) where (r > r_core .and. den > 0.) ratio = r/(radkern*hfact*(mpart/den)**(1./3.))
  ipeak = maxloc(ratio,1)
 
  rcore_min = r(ipeak)
@@ -802,7 +802,7 @@ end subroutine get_core_softening_hints
 !-----------------------------------------------------------------------
 subroutine print_core_softening_hints(r,m,den,np,hfact,rcore,mcore)
  use physcon, only:solarr,solarm
- use io,      only:num
+ use io,      only:formatreal
  real,    intent(in) :: r(:),m(:),den(:),hfact,rcore,mcore
  integer, intent(in) :: np
  real    :: r_core,m_core,rcore_min,rcore_rec
@@ -811,16 +811,19 @@ subroutine print_core_softening_hints(r,m,den,np,hfact,rcore,mcore)
 
  write(*,"(/,a,i0,a)",advance='no') ' Core softening (np = ',np,'):'
  if (m_core > 0.) then
-    write(*,"(a)") ' dense core inside r = '//num(r_core/solarr)//' Rsun, try mcore ~ '//num(m_core/solarm)
-    write(*,"(a)") '  need rcore > '//num(rcore_min/solarr)//' Rsun for sink softening > gas smoothing length h'
+    write(*,"(a)") ' dense core inside r = '//formatreal(r_core/solarr,sigfigs=3)//&
+                   ' Rsun, try mcore ~ '//formatreal(m_core/solarm,sigfigs=3)
+    write(*,"(a)") '  need rcore > '//formatreal(rcore_min/solarr,sigfigs=3)//' Rsun for sink softening > gas smoothing length h'
  else
     write(*,"(a)") ' no dense core found'
  endif
 
  if (rcore > 0. .and. rcore < r_core) write(*,"(/,a)") &
-    ' WARNING: rcore = '//num(rcore/solarr)//' Rsun is inside dense core (r < '//num(r_core/solarr)//' Rsun)'
+    ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//&
+    ' Rsun is inside dense core (r < '//formatreal(r_core/solarr,sigfigs=3)//' Rsun)'
  if (rcore > 0. .and. rcore < rcore_min) write(*,"(/,a,i0,a)") &
-    ' WARNING: rcore = '//num(rcore/solarr)//' Rsun unresolved with np = ',np,' particles, need rcore > '//num(rcore_min/solarr)
+    ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//' Rsun unresolved with np = ',np,&
+    ' particles, need rcore > '//formatreal(rcore_min/solarr,sigfigs=3)
  if (mcore > m(size(m))) write(*,"(/,a)") ' WARNING: mcore > stellar mass'
 
 end subroutine print_core_softening_hints
@@ -851,7 +854,7 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
  use units,   only:udist,umass
  use physcon, only:solarr,solarm
  use eos,     only:get_gamma1
- use io,      only:num
+ use io,      only:formatreal
  integer, intent(in)  :: ieos
  real,    intent(in)  :: r(:),den(:),pres(:),mu(:),Xfrac(:),Yfrac(:)
  real,    intent(in)  :: mtab(:)  ! mass coordinate, used for reporting only
@@ -926,18 +929,18 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
           ! fraction by which a parcel rising through the whole region is less dense than its surroundings
           underdense  = 1. - exp(-buoyreg)
           superad_max = maxval(superad(istart:i-1))
-          write(*,"(a)") '   '//num(min(r(istart),r(i))*udist/solarr,5)//' < r < '//&
-             num(max(r(istart),r(i))*udist/solarr,5)//' Rsun ('//&
-             num((min(mtab(istart),mtab(i))+mcore)*umass/solarm,5)//' < m < '//&
-             num((max(mtab(istart),mtab(i))+mcore)*umass/solarm,5)//' Msun): '//&
-             num(100.*underdense,4)//'% underdense -> '//trim(adjustl(instability_label(underdense)))
+          write(*,"(a)") '   '//formatreal(min(r(istart),r(i))*udist/solarr,sigfigs=3,width=5)//' < r < '//&
+             formatreal(max(r(istart),r(i))*udist/solarr,sigfigs=3,width=5)//' Rsun ('//&
+             formatreal((min(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' < m < '//&
+             formatreal((max(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' Msun): '//&
+             formatreal(100.*underdense,sigfigs=3,width=4)//'% underdense -> '//trim(adjustl(instability_label(underdense)))
        endif
        istart = 0
     endif
  enddo
 
  if (nunstable > 0) then
-    write(*,"(/,a)") ' WARNING: star will expand after relaxation for r > '//num(rinner*udist/solarr)//' Rsun'
+    write(*,"(/,a)") ' WARNING: star will expand after relaxation for r > '//formatreal(rinner*udist/solarr,sigfigs=3)//' Rsun'
     write(*,"(a)") '          (unstable regions convect, and since nothing removes heat at the stellar surface', &
                    '           the convected energy can only be released by expanding the star)'
     write(*,"(a)")

@@ -204,9 +204,9 @@ subroutine test_convective_stability(ntests,npass)
  use eos,           only:gamma
  integer, intent(inout) :: ntests,npass
  integer, parameter :: ng = 5000, ieos = 2
- real,    parameter :: gamma_poly(3) = (/5./3.,4./3.,2./)
+ real,    parameter :: gamma_poly(3) = (/5./3.,3./2.,2./)  ! not n=3, for which rho_polytrope cannot rescale the mass
  integer, parameter :: nunstable_exact(3) = (/0,0,1/)
- character(len=*), parameter :: label(3) = (/'n=3/2','n=3  ','n=1  '/)
+ character(len=*), parameter :: label(3) = (/'n=3/2','n=2  ','n=1  '/)
  real    :: r(ng),den(ng),pres(ng),mu(ng),X(ng),Y(ng),m(ng),polyk,mstar,rstar,rinner,gamma_old
  integer :: i,npts,nunstable,nfail(2)
 
@@ -462,7 +462,7 @@ subroutine test_read_aton(ntests,npass)
  if (ierr /= 0) return
  n = size(r)
  call checkval(n,3910,0,nfail(1),'number of rows read from '//profile)
- call checkval(Mstar/solarm,8.12039437e-1,tol,nfail(2),'stellar mass')
+ call checkval(real(Mstar/solarm),8.12039437e-1,tol,nfail(2),'stellar mass')
  call checkval(r(1),3.27413918e5,tol,nfail(3),'central radius')
  call checkval(den(1),2.14646095e6,tol,nfail(4),'central density')
  call checkval(pres(1),8.45420888e22,tol,nfail(5),'central pressure')
