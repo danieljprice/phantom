@@ -35,7 +35,7 @@ module setup
 
  use inject, only:init_inject,lattice_type,wind_radius,wind_injection_x,&
                   mach,v_inf,mdot_msun_yr,filemesa,use_mesa_file
- use setstar,only:star_t
+ use setstar,only:star_t,relax,write_rho_to_file
 
  implicit none
  public :: setpart
@@ -44,7 +44,7 @@ module setup
  real    :: a,mdon,hdon,macc,hacc,mdot,pmass
  integer :: sink_off
  real :: gastemp = 3000.
- logical :: use_resolved_accretor,relax,write_rho_to_file
+ logical :: use_resolved_accretor
  type(star_t)  :: star(1)
 
 contains
@@ -160,7 +160,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  if (use_resolved_accretor) then
     call set_stars(id,master,nstar,star,xyzh,vxyzu,eos_vars,rad,npart,npartoftype,&
                    massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
-                   X_in,Z_in,relax,use_var_comp,write_rho_to_file,&
+                   X_in,Z_in,use_var_comp,&
                    rhozero,npart_total,i_belong,ierr)
     x0(1:3,1) = xyzmh_ptmass_in(1:3,2)
     v0(1:3,1) = vxyz_ptmass_in(1:3,2)
@@ -294,7 +294,7 @@ subroutine write_setupfile(filename)
  call write_options_units(iunit)
  write(iunit,"(/,a)") '# accretor settings'
  call write_inopt(use_resolved_accretor,'use_resolved_accretor','model accretor as a full star',iunit)
- if (use_resolved_accretor) call write_options_stars(star,relax,write_rho_to_file,ieos,iunit)
+ if (use_resolved_accretor) call write_options_stars(star,ieos,iunit)
 
  write(iunit,"(/,a)") '# orbit settings'
  call write_inopt(a,'a','semi-major axis',iunit)
@@ -348,7 +348,7 @@ subroutine read_setupfile(filename,ierr)
  call open_db_from_file(db,filename,iunit,ierr)
  call read_options_and_set_units(db,nerr)
  call read_inopt(use_resolved_accretor,'use_resolved_accretor',db,errcount=nerr)
- if (use_resolved_accretor) call read_options_stars(star,ieos,relax,write_rho_to_file,db,nerr)
+ if (use_resolved_accretor) call read_options_stars(star,ieos,db,nerr)
 
  call read_inopt(a,'a',db,errcount=nerr)
  call read_inopt(mdon,'mdon',db,errcount=nerr)

@@ -57,6 +57,9 @@ module setstar
     character(len=2) :: label ! used to rename relax_star snapshots to relax1, relax2 etc.
  end type star_t
 
+ ! relax the stars made of gas into equilibrium, and write their density profiles to file
+ logical, public :: relax = .true., write_rho_to_file = .true.
+
  public :: star_t
  public :: set_star,set_stars
  public :: set_defaults_star,set_defaults_stars
@@ -475,8 +478,7 @@ end subroutine set_star
 subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
                      npart,npartoftype,massoftype,hfact,&
                      xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
-                     relax,use_var_comp,write_rho_to_file,&
-                     rhozero,npart_total,mask,ierr,x0,v0)
+                     use_var_comp,rhozero,npart_total,mask,ierr,x0,v0)
  use unifdis,       only:mask_prototype
  use eos,           only:init_eos,finish_eos
  use eos_piecewise, only:init_eos_piecewise_preset
@@ -488,7 +490,7 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
  real,            intent(inout) :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
  real,            intent(inout) :: massoftype(:)
  real,            intent(in)    :: hfact
- logical,         intent(in)    :: relax,use_var_comp,write_rho_to_file
+ logical,         intent(in)    :: use_var_comp
  integer,         intent(in)    :: ieos
  real,            intent(inout) :: gamma
  real,            intent(in)    :: X_in,Z_in
@@ -802,12 +804,11 @@ end subroutine set_star_interactive
 !  as above but wrapper routine for multiple stars
 !+
 !-----------------------------------------------------------------------
-subroutine set_stars_interactive(star,ieos,relax,nstar)
+subroutine set_stars_interactive(star,ieos,nstar)
  use prompting,    only:prompt
  use infile_utils, only:int_to_string
  type(star_t), intent(inout) :: star(:)
  integer,      intent(inout) :: ieos
- logical,      intent(out)   :: relax
  integer,      intent(out), optional :: nstar
  integer :: i,nstars
 
@@ -1049,12 +1050,11 @@ end subroutine read_options_star
 !  write_options routine that writes options for multiple stars
 !+
 !-----------------------------------------------------------------------
-subroutine write_options_stars(star,relax,write_rho_to_file,ieos,iunit,nstar)
+subroutine write_options_stars(star,ieos,iunit,nstar)
  use relaxstar,    only:write_options_relax
  use infile_utils, only:write_inopt,int_to_string
  type(star_t), intent(in) :: star(:)
  integer,      intent(in) :: ieos,iunit
- logical,      intent(in) :: relax,write_rho_to_file
  integer,      intent(in), optional :: nstar
  integer :: i,nstars
  character(len=3) :: label(size(star))
@@ -1093,13 +1093,12 @@ end subroutine write_options_stars
 !  read_options routine that reads options for multiple stars
 !+
 !-----------------------------------------------------------------------
-subroutine read_options_stars(star,ieos,relax,write_rho_to_file,db,nerr,nstar)
+subroutine read_options_stars(star,ieos,db,nerr,nstar)
  use relaxstar,    only:read_options_relax
  use infile_utils, only:inopts,read_inopt,int_to_string
  type(star_t),              intent(inout) :: star(:) ! inout because can set default options manually in calling routine
  type(inopts),              intent(inout) :: db(:)
  integer,                   intent(inout) :: ieos
- logical,                   intent(out)   :: relax,write_rho_to_file
  integer,                   intent(inout) :: nerr
  integer,                   intent(out), optional :: nstar
  integer :: i,nstars
