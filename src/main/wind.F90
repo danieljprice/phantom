@@ -243,7 +243,7 @@ real function get_wind_particle_mass(xyzmh_ptmassi,wind_type,particles_per_shell
  type(wind_params) :: params
  real :: xyzmh(size(xyzmh_ptmassi)),rsonic,dr,rho_ini
 
- if (nzones_sonic > 0 .and. wind_type /= 1) call fatal(label,'resolving the sonic point requires wind_type = 1')
+ if (nzones_sonic > 0 .and. wind_type /= 1) call fatal(label,'resolving the sonic point requires a trans-sonic wind (vwind = 0)')
  call get_wind_solution(xyzmh_ptmassi,wind_type,xyzmh,params,rsonic)
 
  if (nzones_sonic > 0) then

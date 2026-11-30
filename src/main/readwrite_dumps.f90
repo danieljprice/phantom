@@ -47,8 +47,7 @@ contains
 recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
  use dim,   only:maxp,maxvxyzu,maxalpha,ndivcurlv,ndivcurlB,maxgrav,gravity,use_dust,&
                    track_lum,use_dustgrowth,store_dust_temperature,gr,do_nucleation,&
-                   ind_timesteps,mhd_nonideal,use_krome,h2chemistry,update_muGamma,mpi,use_apr,&
-                   inject_parts
+                   ind_timesteps,mhd_nonideal,use_krome,h2chemistry,update_muGamma,mpi,use_apr
  use eos,   only:ieos,eos_is_non_ideal,eos_outputs_mu,eos_outputs_gasP,eos_outputs_temp,eos_outputs_gamma
  use io,    only:idump,iprint,real4,id,master,error,warning,nprocs
  use part,  only:xyzh,xyzh_label,vxyzu,vxyzu_label,Bevol,Bevol_label,Bxyz,Bxyz_label,npart,maxtypes, &
@@ -289,7 +288,7 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
           call write_array(1,temparr,'dt',npart,k,ipass,idump,nums,nerr,use_kind=4)
        endif
        call write_array(1,iorig,'iorig',npart,k,ipass,idump,nums,nerr)
-       if (inject_parts) call write_array(1,iseed_sink,'iseed_sink',npart,k,ipass,idump,nums,nerr)
+       if (size(iseed_sink) > 0) call write_array(1,iseed_sink,'iseed_sink',npart,k,ipass,idump,nums,nerr)
        if (track_lum) call write_array(1,luminosity,'luminosity',npart,k,ipass,idump,nums,nerr)
        if (use_apr) call write_array(1,apr_level,'apr_level',npart,k,ipass,idump,nums,nerr)
 
@@ -602,7 +601,7 @@ subroutine read_dump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,heade
  use io,       only:real4,master,iverbose,error,warning ! do not allow calls to fatal in this routine
  use part,     only:xyzh,vxyzu,massoftype,npart,npartoftype,maxtypes,iphase, &
                     maxphase,isetphase,nptmass,nsinkproperties,maxptmass,get_pmass, &
-                    xyzmh_ptmass,vxyz_ptmass,norig
+                    xyzmh_ptmass,vxyz_ptmass,norig,use_winds
  use dump_utils,   only:get_dump_size,skipblock,skip_arrays,check_tag,lenid,ndatatypes,read_header, &
                           open_dumpfile_r,get_error_text,ierr_realsize,free_header,read_block_header,&
                           get_blocklimits
@@ -632,6 +631,11 @@ subroutine read_dump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,heade
  if (id==master .and. iverbose >= 0) write(iprint,"(/,1x,a,i3)") '>>> reading setup from file: '//trim(dumpfile)//' on unit ',idisk1
  opened_full_dump = .true.
  dt_read_in = .false.
+ !
+ ! find whether any sink particles emit winds, so that memory can be allocated for the
+ ! particles they emit (the file cannot be open on another unit while this is read)
+ !
+ use_winds = dump_has_winds(dumpfile,idisk1)
  !
  ! open dump file
  !
@@ -741,7 +745,8 @@ subroutine read_dump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,heade
     !--allocate main arrays
     !
     if (iblock==1) then
-       if (dynamic_bdy .or. inject_parts .or. use_apr) then
+       ! sinks emitting winds need memory for the particles they will emit
+       if (dynamic_bdy .or. inject_parts .or. use_apr .or. use_winds) then
           ! allocate_memory takes the total number of particles on all tasks
           call allocate_memory(max(nparttot,maxp_alloc),nfirsttouch=nparttot)
        else
@@ -837,6 +842,28 @@ subroutine read_dump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,heade
  ierr = 666
 
 end subroutine read_dump
+
+!--------------------------------------------------------------------
+!+
+!  whether any sink particle in a dump file emits a wind, read
+!  before the particle arrays are allocated (the sink arrays are
+!  stored after the particle arrays in the file)
+!+
+!-------------------------------------------------------------------
+logical function dump_has_winds(dumpfile,iunit)
+ use dump_utils, only:read_array_from_file
+ use part,       only:maxptmass
+ character(len=*), intent(in) :: dumpfile
+ integer,          intent(in) :: iunit
+ real    :: mdotloss(maxptmass)
+ integer :: ierr
+
+ call read_array_from_file(iunit,dumpfile,'mdotloss',mdotloss,ierr,use_block=2,iprint_in=.false.)
+ dump_has_winds = (ierr == 0 .and. any(mdotloss > 0.))
+ ! the file is left open if it could not be read (e.g. a small dump)
+ close(iunit,iostat=ierr)
+
+end function dump_has_winds
 
 !--------------------------------------------------------------------
 !+
@@ -1083,7 +1110,7 @@ subroutine read_phantom_arrays(i1,i2,noffset,narraylengths,nums,npartread,nparto
  use dump_utils, only:read_array,match_tag
  use dim,        only:use_dust,h2chemistry,maxalpha,maxp,gravity,maxgrav,maxvxyzu,do_nucleation, &
                         use_dustgrowth,maxdusttypes,maxphase,gr,store_dust_temperature,&
-                        ind_timesteps,use_krome,use_apr,mhd,inject_parts
+                        ind_timesteps,use_krome,use_apr,mhd
  use part,       only:xyzh,xyzh_label,vxyzu,vxyzu_label,dustfrac,dustfrac_label,abundance,abundance_label, &
                         alphaind,rho,poten,xyzmh_ptmass,xyzmh_ptmass_label,vxyz_ptmass,vxyz_ptmass_label, &
                         Bevol,Bxyz,Bxyz_label,nabundances,iphase,idust, &
@@ -1241,7 +1268,8 @@ subroutine read_phantom_arrays(i1,i2,noffset,narraylengths,nums,npartread,nparto
 
              ! read particle ID's
              call read_array(iorig,'iorig',got_iorig,ik,i1,i2,noffset,idisk1,tag,match,ierr)
-             if (inject_parts) call read_array(iseed_sink,'iseed_sink',got_iseed_sink,ik,i1,i2,noffset,idisk1,tag,match,ierr)
+             if (size(iseed_sink) > 0) &
+                call read_array(iseed_sink,'iseed_sink',got_iseed_sink,ik,i1,i2,noffset,idisk1,tag,match,ierr)
 
              if (do_radiation) then
                 call read_array(rad,rad_label,got_rad,ik,i1,i2,noffset,idisk1,tag,match,ierr)

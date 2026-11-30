@@ -168,14 +168,12 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  use apr,          only:update_apr
  use boundary_dyn, only:dynamic_bdy,update_boundaries
  use dynamic_dtmax,only:check_dtmax_for_decrease
- use evolve_utils, only:ptmass_create_and_update_forces
- use inject,       only:inject_particles
+ use evolve_utils, only:ptmass_create_and_update_forces,inject_particles_and_winds
  use HIIRegion,    only:iH2R,HIIuprate,HIIdt,HIIupdateflag
  use io_control,   only:nfulldump
  use mpiutils,     only:reduceall_mpi
- use part,         only:npart,npartoftype,xyzh,vxyzu,fxyzu,apr_level,&
-                        xyzmh_ptmass,vxyz_ptmass,gravity,iboundary,ntot,ibin,iphase,rho
- use partinject,   only:update_injected_particles
+ use part,         only:npart,xyzh,vxyzu,fxyzu,apr_level,&
+                        gravity,iboundary,ntot,ibin,iphase,use_winds
  use ptmass,       only:icreate_sinks,ipart_createstars
  use timestep,     only:dtextforce,dtinject,rhomaxnow
  use timestep_ind, only:istepfrac,nbinmax,set_active_particles,write_binsummary,nactivetot,maxbins
@@ -186,14 +184,12 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  integer,      intent(out)   :: nactive
  logical,      intent(in)    :: inject_flag_present
  real(kind=4) :: twallperdump
- integer :: npart_old,nalive,istepHII
+ integer :: nalive,istepHII
  !
  ! injection of new particles into simulation
  !
- if (inject_parts .and. .not. inject_flag_present) then
-    npart_old = npart
-    call inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
-    call update_injected_particles(npart_old,npart,istepfrac,nbinmax,time,dtmax,dt,dtinject)
+ if ((inject_parts .or. use_winds) .and. .not. inject_flag_present) then
+    call inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
     dtlast = dt
  endif
 

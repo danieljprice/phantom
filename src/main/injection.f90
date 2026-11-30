@@ -51,12 +51,18 @@ end subroutine write_options_injection
 !-----------------------------------------------------------------------
 subroutine read_options_injection(db,nerr)
  use inject,       only:read_options_inject
+ use ptmass_wind,  only:stop_if_old_wind_options
  use infile_utils, only:inopts,read_inopt
  type(inopts), intent(inout) :: db(:)
  integer,      intent(inout) :: nerr
 
  call read_inopt(rkill,'rkill',db,errcount=nerr,default=rkill)
- if (inject_parts) call read_options_inject(db,nerr)
+ if (inject_parts) then
+    call read_options_inject(db,nerr)
+ else
+    ! wind options of old .in files are now properties of the sink particles
+    call stop_if_old_wind_options(db,'the .in file')
+ endif
 
 end subroutine read_options_injection
 

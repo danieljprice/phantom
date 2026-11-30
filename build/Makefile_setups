@@ -866,7 +866,6 @@ ifeq ($(SETUP), isowind)
 #   isothermal spherical wind
     SETUPFILE= setup_wind.f90
     ISOTHERMAL=yes
-    INJECT_PARTICLES=yes
     KNOWN_SETUP=yes
 endif
 
@@ -876,7 +875,6 @@ ifeq ($(SETUP), wind)
     ANALYSIS= analysis_cooling.f90
     SINK_RADIATION=yes
     DUST_NUCLEATION=yes
-    INJECT_PARTICLES=yes
     KNOWN_SETUP=yes
 endif
 
@@ -886,7 +884,6 @@ ifeq ($(SETUP), mhdwind)
     ANALYSIS= analysis_cooling.f90
     SINK_RADIATION=yes
     DUST_NUCLEATION=yes
-    INJECT_PARTICLES=yes
     MHD=yes
     KNOWN_SETUP=yes
 endif
@@ -898,7 +895,6 @@ ifeq ($(SETUP), ismwind)
     H2CHEM=yes
     SINK_RADIATION=yes
     DUST_NUCLEATION=yes
-    INJECT_PARTICLES=yes
     KNOWN_SETUP=yes
 endif
 
@@ -908,7 +904,6 @@ ifeq ($(SETUP), radwind)
     ANALYSIS= utils_raytracer_all.f90 analysis_raytracer.f90
     SINK_RADIATION=yes
     DUST_NUCLEATION=yes
-    INJECT_PARTICLES=yes
     KNOWN_SETUP=yes
 endif
 
@@ -1284,5 +1279,4 @@ ifeq ($(SETUP), amuse)
     # ANALYSIS= utils_raytracer_all.f90 analysis_raytracer.f90
     SINK_RADIATION=yes
     DUST_NUCLEATION=yes
-    INJECT_PARTICLES=yes
 endif
