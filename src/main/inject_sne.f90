@@ -107,6 +107,7 @@ subroutine inject_particles(time,dtlast_u,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmas
  i_sn = int(t_sn)
  inject_sn = abs(t_sn - i_sn) < 1.e-8
  print*,' time = ',time,' i_sn = ',i_sn,t_sn,' inject = ',inject_sn
+ dtinject = huge(dtinject)
  if (i_sn < 1 .or. i_sn > maxsn) return
  dtinject = dt_sn
  !

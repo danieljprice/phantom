@@ -543,7 +543,7 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
  integer,         intent(out)   :: ierr
  real,            intent(in), optional :: x0(:,:),v0(:,:)
  procedure(mask_prototype)    :: mask
- integer  :: i
+ integer  :: i,ierr_eos
  real     :: xstar(3),vstar(3)
 
  ! initialise piecewise polytropic equation of state if piecewise polytrope used
@@ -566,10 +566,14 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
                      massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
                      X_in,Z_in,relax,use_var_comp,write_rho_to_file,&
                      rhozero,npart_total,mask,ierr,itype=i,x0=xstar,v0=vstar)
+       if (ierr /= 0) exit
     endif
  enddo
 
- call finish_eos(ieos,ierr)
+ ! finish the equation of state even if a star failed, but keep the first error
+ call finish_eos(ieos,ierr_eos)
+ if (ierr == 0) ierr = ierr_eos
+ if (ierr /= 0) return
 
  ! the wind acceleration parameter alpha needs radiation pressure from the sinks,
  ! which also sets the wind solution used for the particle mass
@@ -1469,12 +1473,13 @@ subroutine read_options_winds_resolution(nstars,star,db,nerr)
  use infile_utils, only:inopts,read_inopt
  use wind,         only:wind_shell_spacing
  use dim,          only:isothermal
- use units,        only:in_code_units
+ use units,        only:in_code_units,check_and_convert
  integer,      intent(in)    :: nstars
  type(star_t), intent(in)    :: star(:)
  type(inopts), intent(inout) :: db(:)
  integer,      intent(inout) :: nerr
  integer :: ierr
+ real    :: rfill
 
  if (first_wind(nstars,star) == 0) return
 
@@ -1496,6 +1501,7 @@ subroutine read_options_winds_resolution(nstars,star,db,nerr)
 
  call read_inopt(wind_shell_spacing,'wind_shell_spacing',db,errcount=nerr,min=epsilon(0.))
  call read_inopt(rfill_domain,'rfill_domain',db,errcount=nerr)
+ call check_and_convert(rfill_domain,'rfill_domain','length',rfill,nerr)
 
 end subroutine read_options_winds_resolution
 
