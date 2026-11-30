@@ -16,7 +16,7 @@ module injection
 ! :Runtime parameters:
 !   - rkill : *deactivate particles outside this radius (<0 is off)*
 !
-! :Dependencies: dim, infile_utils, inject
+! :Dependencies: dim, infile_utils, inject, ptmass_wind
 !
  use dim, only:inject_parts
  implicit none

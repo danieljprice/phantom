@@ -20,8 +20,8 @@ module setorbit
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: infile_utils, orbits, physcon, setbinary, sethierarchical,
-!   units
+! :Dependencies: infile_utils, orbits, physcon, setbinary, sethier_utils,
+!   sethierarchical, units
 !
  implicit none
  public :: set_orbit

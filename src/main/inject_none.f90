@@ -15,7 +15,7 @@ module inject
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: None
+! :Dependencies: infile_utils
 !
  implicit none
  character(len=*), parameter, public :: inject_type = 'none'

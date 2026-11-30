@@ -25,9 +25,9 @@ module cooling_HIIR
 ! :Owner: Yann Bernard
 !
 ! :Runtime parameters:
-!   - Crelax : *relaxation time of the gas of the front in units of h/c_s*
+!   - Crelax : *relaxation time of the gas of the HII fronts in units of h/c_s*
 !
-! :Dependencies: eos, eos_HIIR, infile_utils
+! :Dependencies: eos, eos_HIIR, infile_utils, io
 !
  implicit none
 

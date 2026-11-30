@@ -14,8 +14,8 @@ module testorbits
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: orbits, part, setbinary, sethierarchical, setorbit,
-!   testutils
+! :Dependencies: io, orbits, part, setbinary, sethier_utils,
+!   sethierarchical, setorbit, testutils
 !
  use testutils, only:checkval,update_test_scores
  use orbits,    only:get_eccentricity,get_semimajor_axis, get_orbital_period, &

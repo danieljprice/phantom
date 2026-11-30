@@ -15,9 +15,9 @@ module testwind
 ! :Runtime parameters: None
 !
 ! :Dependencies: allocutils, boundary, checksetup, dim, dust_formation,
-!   eos, inject, io, mathfunc, mpiutils, options, part, partinject,
-!   physcon, ptmass, ptmass_radiation, step_lf_global, testutils, timestep,
-!   timestep_ind, units, wind
+!   eos, io, mathfunc, mpiutils, options, part, partinject, physcon,
+!   ptmass, ptmass_radiation, ptmass_wind, step_lf_global, testutils,
+!   timestep, timestep_ind, units, wind
 !
  use io,        only:id,master,iverbose,error
  use testutils, only:checkval,checkvalbuf,checkvalbuf_end,update_test_scores

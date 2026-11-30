@@ -15,6 +15,7 @@ module inject
 !
 ! :Runtime parameters:
 !   - datafile       : *name of data file for wind injection*
+!   - iwind_shells   : *inject winds randomly (0) or as shells from the wind solution (1)*
 !   - outer_boundary : *kill gas particles outside this radius*
 !
 ! :Dependencies: dim, eos, infile_utils, io, part, partinject, physcon,

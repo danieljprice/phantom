@@ -18,9 +18,9 @@ module evolve
 !
 ! :Dependencies: HIIRegion, apr, boundary_dyn, centreofmass,
 !   checkconserved, dim, divb_projection, dynamic_dtmax, easter_egg,
-!   energies, evolve_utils, forcing, growth_coala, inject, io, io_control,
-!   io_summary, mpiutils, part, partinject, ptmass, radiation_utils,
-!   step_lf_global, timestep, timestep_ind, timing
+!   energies, evolve_utils, forcing, growth_coala, io, io_control,
+!   io_summary, mpiutils, part, ptmass, radiation_utils, step_lf_global,
+!   timestep, timestep_ind, timing
 !
  use dim, only:ind_timesteps
  implicit none

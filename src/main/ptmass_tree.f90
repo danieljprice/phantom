@@ -15,7 +15,7 @@ module ptmass_tree
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: allocutils, dim, dtypekdtree, io
+! :Dependencies: allocutils, dim, dtypekdtree, io, part
 !
  use dtypekdtree, only:ptmasstree
  use dim,        only:maxptmass,nnodeptmassmax

@@ -16,21 +16,28 @@ module setstar
 ! :Owner: Daniel Price
 !
 ! :Runtime parameters:
-!   - EOSopt            : *EOS: 1=APR3,2=SLy,3=MS1,4=ENG (from Read et al 2009)*
-!   - X                 : *hydrogen mass fraction*
-!   - gamma             : *Adiabatic index*
-!   - ieos              : *1=isothermal,2=idealgas,10=MESA,12=idealplusrad,23=Tillotson*
-!   - irecomb           : *Species to include in recombination (0:H2+H+He, 1:H+He, 2:He, 3:none)*
-!   - metallicity       : *metallicity*
-!   - mu                : *mean molecular weight*
-!   - nstars            : *number of bodies to add (0-'//trim(int_to_string(size(star)))//')*
-!   - relax             : *relax bodies into equilibrium*
-!   - use_var_comp      : *Use variable composition (X, Z, mu)*
-!   - write_rho_to_file : *write density profile(s) to file*
+!   - EOSopt              : *EOS: 1=APR3,2=SLy,3=MS1,4=ENG (from Read et al 2009)*
+!   - X                   : *hydrogen mass fraction*
+!   - gamma               : *Adiabatic index*
+!   - ieos                : *1=isothermal,2=idealgas,10=MESA,12=idealplusrad,23=Tillotson*
+!   - irecomb             : *Species to include in recombination (0:H2+H+He, 1:H+He, 2:He, 3:none)*
+!   - iresolution         : *particle mass from 0=particle_mass,1=particles_per_shell,2=sonic point (first wind)*
+!   - metallicity         : *metallicity*
+!   - mu                  : *mean molecular weight*
+!   - nstars              : *number of bodies to add (0-'//trim(int_to_string(size(star)))//')*
+!   - nzones_sonic_point  : *particle spacings from injection radius to sonic point*
+!   - particle_mass       : *particle mass (e.g. 1e-10 msun)*
+!   - particles_per_shell : *number of particles per shell*
+!   - relax               : *relax bodies into equilibrium*
+!   - rfill_domain        : *outer radius of the background wind set at t=0 (e.g. 10 au, 0=none)*
+!   - use_var_comp        : *Use variable composition (X, Z, mu)*
+!   - wind_shell_spacing  : *desired ratio of shell spacing to particle spacing*
+!   - write_rho_to_file   : *write density profile(s) to file*
 !
 ! :Dependencies: centreofmass, dim, eos, eos_piecewise, extern_densprofile,
-!   infile_utils, io, mpiutils, options, part, physcon, prompting,
-!   relaxstar, setstar_utils, unifdis, units, vectorutils
+!   gravwaveutils, infile_utils, io, mpiutils, options, part, physcon,
+!   prompting, ptmass_radiation, ptmass_wind, relaxstar, setstar_utils,
+!   unifdis, units, vectorutils, wind
 !
  use setstar_utils, only:ikepler,imesa,iaton,ibpwpoly,ipoly,iuniform,ifromfile,ievrard,&
                          need_polyk,need_mu
@@ -1436,8 +1443,8 @@ subroutine write_options_winds_resolution(nstars,star,iunit)
 
  write(iunit,"(/,a)") '# resolution of the winds'
  if (need_particle_mass(nstars,star)) then
-    call write_inopt(iresolution,'iresolution','particle mass from 0=particle_mass,1=particles_per_shell,'//&
-                     '2=sonic point (of the first star with a wind)',iunit)
+    call write_inopt(iresolution,'iresolution',&
+         'particle mass from 0=particle_mass,1=particles_per_shell,2=sonic point (first wind)',iunit)
     select case(iresolution)
     case(1)
        call write_inopt(particles_per_shell,'particles_per_shell','number of particles per shell',iunit)

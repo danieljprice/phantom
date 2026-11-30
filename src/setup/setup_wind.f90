@@ -17,19 +17,13 @@ module setup
 ! :Owner: Daniel Price
 !
 ! :Runtime parameters:
-!   - T_wind              : *wind temperature (K)*
-!   - iresolution         : *particle mass from 0=mass,1=particles_per_shell,2=sonic point*
-!   - iwind               : *isothermal wind: 2=constant temperature, 3=T(r) profile*
-!   - mass_of_particles   : *particle mass (Msun)*
-!   - nstar               : *number of stars (1=single, 2=binary, >=3 hierarchical system)*
-!   - nzones_sonic_point  : *particle spacings from injection radius to sonic point*
-!   - particles_per_shell : *number of particles per shell of the first star with a wind*
-!   - temp_exponent       : *temperature profile T(r) = T_wind*(r/Reff)^(-temp_exponent)*
-!   - wind_gamma          : *adiabatic index (initial if Krome chemistry used)*
+!   - T_wind     : *wind temperature (K)*
+!   - iwind      : *isothermal wind: 2=constant temperature, 3=T(r) profile from Teff of star 1*
+!   - wind_gamma : *adiabatic index (initial if Krome chemistry used)*
 !
-! :Dependencies: dim, eos, infile_utils, inject, io, kernel, part, physcon,
-!   prompting, ptmass_radiation, sethier_utils, sethierarchical, setorbit,
-!   units, wind
+! :Dependencies: dim, eos, infile_utils, injection, io, kernel, mpidomain,
+!   part, physcon, prompting, ptmass_wind, sethier_utils, sethierarchical,
+!   setorbit, setstar, setup_params, units
 !
  use dim,           only:isothermal
  use setorbit,      only:orbit_t

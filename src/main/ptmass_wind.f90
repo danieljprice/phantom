@@ -14,13 +14,13 @@ module ptmass_wind
 !
 ! :References: None
 !
-! :Owner: Lionel Siess
+! :Owner: Daniel Price
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: dim, dust_formation, eos, infile_utils, injectutils, io,
-!   mpiutils, options, orbits, part, partinject, physcon, ptmass_radiation,
-!   timestep, units, wind
+! :Dependencies: allocutils, dim, dust_formation, eos, infile_utils,
+!   injectutils, io, mpiutils, options, orbits, part, partinject, physcon,
+!   ptmass_radiation, timestep, units, vectorutils, wind
 !
  use dim, only:isothermal,mhd,maxptmass
 
@@ -120,7 +120,6 @@ subroutine init_ptmass_wind(ierr)
     call allocate_array('iseed_sink',iseed_sink,maxp)
     iseed_sink = 0
  endif
-
 
  wind_temperature = 0.
  if (isothermal) wind_temperature = get_isothermal_temperature()
