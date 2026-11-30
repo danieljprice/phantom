@@ -255,18 +255,16 @@ subroutine HII_feedback(nptmass,npart,xyzh,xyzmh_ptmass,vxyz_ptmass,vxyzu,rho,eo
     hmin = huge(hmin)
  end select
 
- !
- !-- interval until the next update: the D-type front, moving at (2 c_ion + v_sink)
- !   as in the range search of HII_bound, travels less than C_HII times the
- !   smallest smoothing length of the ionised gas
- !
+ !-- interval until the next update: the D-type front moves at most at ~c_ion
+ !   (Spitzer 1978; Hosokawa & Inutsuka 2006) plus v_sink, and travels less
+ !   than C_HII times the smallest smoothing length of the ionised gas
  vmax = 0.
  do i=1,nptmass
     if (xyzmh_ptmass(irateion,i) < epsilon(0.)) cycle
     vmax = max(vmax,sqrt(dot_product(vxyz_ptmass(1:3,i),vxyz_ptmass(1:3,i))))
  enddo
  if (hmin < huge(hmin)) then
-    dt_HII = C_HII*hmin/(2.*csion + vmax)
+    dt_HII = C_HII*hmin/(csion + vmax)
  else
     dt_HII = huge(dt_HII)  ! nothing ionised: new sources or the dtmax cap trigger the next update
  endif
