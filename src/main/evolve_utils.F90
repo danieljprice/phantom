@@ -175,7 +175,7 @@ end subroutine ptmass_create_and_update_forces
 subroutine write_ev_files(ntot,time,dt,nskip,nskipped,nskipped_sink,at_dump_time)
  use io,             only:iverbose
  use checkconserved, only:check_conservation_errors
- use energies,       only:totmom,angtot,etot,mdust,mtot,hdivBonB_ave,hdivBonB_max,np_e_eq_0,np_cs_eq_0
+ use energies,       only:totmom,angtot,etot,ekin,mdust,mtot,hdivBonB_ave,hdivBonB_max,np_e_eq_0,np_cs_eq_0
  use evwrite,        only:write_evfile
  use externalforces, only:iext_spiral
  use options,        only:write_files,iexternalforce
@@ -214,7 +214,7 @@ subroutine write_ev_files(ntot,time,dt,nskip,nskipped,nskipped_sink,at_dump_time
     nskipped = 0
     call get_timings(t1,tcpu1)
     call write_evfile(time,dt) ! the write_files option is checked inside the routine
-    call check_conservation_errors(totmom,angtot,etot,mdust,mtot,hdivBonB_ave,&
+    call check_conservation_errors(totmom,angtot,etot,ekin,mdust,mtot,hdivBonB_ave,&
                                    hdivBonB_max,np_e_eq_0,np_cs_eq_0)
 
     !--write with the same ev file frequency also mass flux and binary position
@@ -478,7 +478,7 @@ end subroutine print_task_table
 !+
 !----------------------------------------------------------------
 subroutine print_timinginfo(iprint,nsteps,nsteplast)
- use io,     only:formatreal
+ use io,     only:formatreal,nprocs
  use timing, only:timer,timers,print_timer,itimer_fromstart,itimer_lastdump,&
                   itimer_step,itimer_balance,itimer_dens,&
                   itimer_force,itimer_ev,itimer_io,ntimers
@@ -503,7 +503,12 @@ subroutine print_timinginfo(iprint,nsteps,nsteplast)
        trim(adjustl(string)),trim(string1),trim(string2),trim(string3)
 
  time_fullstep = timers(itimer_lastdump)%wall + timers(itimer_ev)%wall + timers(itimer_io)%wall
- write(iprint,"(/,25x,a)") '  wall         cpu  cpu/wall  load bal      frac'
+ ! load balance is between MPI tasks, so only shown when running with MPI
+ if (nprocs > 1) then
+    write(iprint,"(/,25x,a)") '  wall         cpu  cpu/wall  load bal      frac'
+ else
+    write(iprint,"(/,25x,a)") '  wall         cpu  cpu/wall      frac'
+ endif
 
 ! skip the first 2 timers
 ! 1: from start

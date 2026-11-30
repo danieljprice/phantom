@@ -189,6 +189,13 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  integer :: npart_old,nalive,istepHII,ibinHII
  logical :: doHII,newstars
  !
+ ! Sink creation
+ !
+ if (gravity .and. icreate_sinks > 0) then
+    newstars = (icreate_sinks == 2 .and. ipart_createstars /= 0)
+    call ptmass_create_and_update_forces(time,dtextforce)
+ endif
+ !
  ! injection of new particles into simulation
  !
  if (inject_parts .and. .not. inject_flag_present) then
@@ -237,11 +244,6 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
     !--for global timestep, set nskip to total number of particles across all nodes
     nskip = int(ntot)
     nactive = npart
- endif
-
- if (gravity .and. icreate_sinks > 0) then
-    newstars = (icreate_sinks == 2 .and. ipart_createstars /= 0)
-    call ptmass_create_and_update_forces(time,dtextforce)
  endif
 
  if (iH2R > 0) then
