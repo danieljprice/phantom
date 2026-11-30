@@ -132,6 +132,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,&
                 massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
                 X_in,Z_in,use_var_comp,&
                 rhozero,npart_total,i_belong,ierr)
+ if (ierr /= 0) call fatal('setup','error setting up the stars')
 
  add_spin = .false.
  xyzmh_ptmass_in(:,:) = 0.
@@ -158,7 +159,8 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,&
  !--place stars into orbit, or add real sink particles if iprofile=0
  !
  call shift_stars(nstar,star,xyzmh_ptmass_in,vxyz_ptmass_in,xyzh,vxyzu,&
-                  xyzmh_ptmass,vxyz_ptmass,npart,npartoftype,nptmass,corotate=add_spin)
+                  xyzmh_ptmass,vxyz_ptmass,npart,npartoftype,nptmass,corotate=add_spin,ierr=ierr)
+ if (ierr /= 0) call fatal('setup','error setting the properties of the stars')
  !
  !--restore options
  !

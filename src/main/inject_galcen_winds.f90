@@ -61,13 +61,25 @@ subroutine init_inject(ierr)
  use part,    only:xyzmh_ptmass,imloss,ivwind,iTwind,iTeff,iReff,ihacc
  use physcon, only:solarm,years,km,seconds
  use units,   only:umass,udist,utime
+ use io,      only:error
  integer, intent(out) :: ierr
  integer :: i,nskip
 
  ierr = 0
- if (iwind_shells /= 1) return
-
  nskip = get_nskip(xyzmh_ptmass,nptmass)
+ if (iwind_shells /= 1) then
+    ! random injection: the stars must not also emit shells (e.g. after
+    ! restarting from a dump written with iwind_shells = 1)
+    xyzmh_ptmass(imloss,nskip+1:nptmass) = 0.
+    return
+ endif
+
+ ! the wind of each star is taken from the wind data file
+ if (all(wind(i_Mdot,1:nptmass-nskip) <= 0.)) then
+    call error('init_inject','no winds read from '//trim(datafile)//': cannot set the winds of the stars')
+    ierr = 1
+    return
+ endif
  do i=nskip+1,nptmass
     xyzmh_ptmass(imloss,i) = wind(i_Mdot,i-nskip)*(solarm/umass)*(utime/years)
     xyzmh_ptmass(ivwind,i) = wind(i_vel,i-nskip)*(km/udist)*(utime/seconds)

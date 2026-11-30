@@ -515,6 +515,7 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
  use io,            only:error
  use part,          only:igas
  use gravwaveutils, only:calc_gravitwaves
+ use ptmass_radiation, only:isink_radiation
  type(star_t),    intent(inout) :: star(:)
  integer,         intent(in)    :: id,master,nstars
  integer,         intent(inout) :: npart,npartoftype(:),nptmass
@@ -563,6 +564,12 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
  ! calculate the gravitational wave strain from the stars by default (gw = T in the .in file)
  if (nstars > 0) calc_gravitwaves = .true.
 
+ ! the wind acceleration parameter alpha needs radiation pressure from the sinks
+ if (any(star(1:nstars)%alpha > 0.) .and. isink_radiation == 0) then
+    isink_radiation = 1
+    if (id==master) print "(a)",' wind alpha > 0: setting isink_radiation = 1 in the .in file'
+ endif
+
 end subroutine set_stars
 
 !--------------------------------------------------------------------------
@@ -585,6 +592,8 @@ subroutine set_particle_mass(nstars,star,pmass,ierr)
  integer :: iref
 
  if (.not.need_particle_mass(min(nstars,size(star)),star)) return
+ ! gas particles already set up (e.g. a disc) set the particle mass
+ if (pmass > 0.) return
 
  if (iresolution == 0) then
     call check_and_convert(particle_mass,'particle_mass','mass',pmass,ierr)
@@ -834,8 +843,9 @@ end subroutine shift_star
 !-----------------------------------------------------------------------
 subroutine shift_stars(nstar,star,x0,v0,&
                        xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,&
-                       npart,npartoftype,nptmass,corotate)
+                       npart,npartoftype,nptmass,corotate,ierr)
  use part, only:ihacc,ihsoft
+ use io,   only:error
  integer,      intent(in)    :: nstar,npart
  type(star_t), intent(in)    :: star(nstar)
  real,         intent(in)    :: x0(:,:),v0(:,:)
@@ -843,7 +853,8 @@ subroutine shift_stars(nstar,star,x0,v0,&
  real,         intent(inout) :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
  integer,      intent(inout) :: nptmass,npartoftype(:)
  logical,      intent(in), optional :: corotate
- integer :: i,ierr,ncores,nptmass_in
+ integer,      intent(out), optional :: ierr  ! non-zero if the properties of the stars could not be set
+ integer :: i,nerr,ncores,nptmass_in
  logical :: do_corotate
  real :: rstar,mstar,rcore,mcore,hsoft,lcore,hacc
 
@@ -852,7 +863,7 @@ subroutine shift_stars(nstar,star,x0,v0,&
 
  nptmass_in = nptmass
  ncores = 0
- ierr = 0
+ nerr = 0
  do i=1,nstar
     if (star(i)%iprofile > 0) then
        call shift_star(npart,npartoftype,xyzh,vxyzu,x0=x0(1:3,i),&
@@ -864,7 +875,7 @@ subroutine shift_stars(nstar,star,x0,v0,&
           vxyz_ptmass(1:3,ncores) = vxyz_ptmass(1:3,ncores) + v0(1:3,i)
        endif
     else
-       call get_star_properties_in_code_units(star(i),rstar,mstar,rcore,mcore,hsoft,lcore,hacc,ierr)
+       call get_star_properties_in_code_units(star(i),rstar,mstar,rcore,mcore,hsoft,lcore,hacc,nerr)
 
        nptmass = nptmass + 1
        xyzmh_ptmass(1:3,nptmass)    = x0(1:3,i)
@@ -872,9 +883,15 @@ subroutine shift_stars(nstar,star,x0,v0,&
        xyzmh_ptmass(ihsoft,nptmass) = hsoft
        xyzmh_ptmass(ihacc, nptmass) = hacc
        vxyz_ptmass(1:3,nptmass)     = v0(1:3,i)
-       call set_sink_star_properties(star(i),hacc,xyzmh_ptmass(:,nptmass),ierr)
+       call set_sink_star_properties(star(i),hacc,xyzmh_ptmass(:,nptmass),nerr)
     endif
  enddo
+ if (present(ierr)) ierr = nerr
+ if (nerr /= 0) then
+    call error('shift_stars','could not set the properties of the stars, see above')
+    return
+ endif
+
  if (first_wind(nstar,star) > 0) call set_winds_resolution(xyzmh_ptmass,nptmass)
 
 end subroutine shift_stars
@@ -1350,14 +1367,16 @@ end subroutine write_options_wind
 subroutine read_options_wind(star,db,nerr,c)
  use infile_utils, only:inopts,read_inopt
  use dim,          only:mhd
- use units,        only:in_code_units
+ use units,        only:in_code_units,check_and_convert
  type(star_t),     intent(inout) :: star
  type(inopts),     intent(inout) :: db(:)
  integer,          intent(inout) :: nerr
  character(len=*), intent(in)    :: c
  integer :: ngiven,ierr
+ real    :: mdot
 
  call read_inopt(star%mdot,'mdot'//trim(c),db,errcount=nerr,default='0')
+ call check_and_convert(star%mdot,'mdot'//trim(c),'mdot',mdot,nerr)
 
  if (needs_lum(star)) then
     call read_inopt(star%lum,'lum'//trim(c),db,errcount=nerr,default='0')
@@ -1437,10 +1456,12 @@ subroutine read_options_winds_resolution(nstars,star,db,nerr)
  use infile_utils, only:inopts,read_inopt
  use wind,         only:wind_shell_spacing
  use dim,          only:isothermal
+ use units,        only:in_code_units
  integer,      intent(in)    :: nstars
  type(star_t), intent(in)    :: star(:)
  type(inopts), intent(inout) :: db(:)
  integer,      intent(inout) :: nerr
+ integer :: ierr
 
  if (first_wind(nstars,star) == 0) return
 
@@ -1451,8 +1472,8 @@ subroutine read_options_winds_resolution(nstars,star,db,nerr)
        call read_inopt(particles_per_shell,'particles_per_shell',db,errcount=nerr,min=1)
     case(2)
        call read_inopt(nzones_sonic_point,'nzones_sonic_point',db,errcount=nerr,min=1)
-       if (isothermal) then
-          print "(a)",' ERROR: iresolution = 2 (sonic point) needs a non-isothermal, trans-sonic wind'
+       if (isothermal .or. in_code_units(star(first_wind(nstars,star))%vwind,ierr,default=1.) /= 0.) then
+          print "(a)",' ERROR: iresolution = 2 (sonic point) needs a non-isothermal, trans-sonic wind (vwind = 0)'
           nerr = nerr + 1
        endif
     case default

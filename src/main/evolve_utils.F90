@@ -545,7 +545,7 @@ subroutine inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
  real, intent(in)    :: time,dtlast,dtmax
  real, intent(inout) :: dt
  real, intent(out)   :: dtinject
- integer :: npart_old
+ integer :: npart_old,npart_old_inject
  real    :: dtinject_parts
 
  dtinject = huge(dtinject)
@@ -553,8 +553,12 @@ subroutine inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
  if (use_winds) call inject_winds(time,dtlast,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,&
                                   npart,npart_old,npartoftype,dtinject)
  if (inject_parts) then
+    ! the injector may reset its own count of old particles: keep the count
+    ! from before the winds, so that the wind particles are also updated below
+    npart_old_inject = npart
     call inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,&
-                          npart,npart_old,npartoftype,dtinject_parts)
+                          npart,npart_old_inject,npartoftype,dtinject_parts)
+    npart_old = min(npart_old,npart_old_inject)
     dtinject = min(dtinject,dtinject_parts)
  endif
  call update_injected_particles(npart_old,npart,istepfrac,nbinmax,time,dtmax,dt,dtinject)

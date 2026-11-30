@@ -185,18 +185,20 @@ end subroutine init_ptmass_wind
 !+
 !-----------------------------------------------------------------------
 subroutine check_memory_for_winds(xyzmh_ptmass,nptmass)
- use io,   only:fatal,error
+ use io,   only:fatal,error,nprocs
  use dim,  only:maxp
  use part, only:npart,imloss,ieject,iwshell
  real,    intent(in) :: xyzmh_ptmass(:,:)
  integer, intent(in) :: nptmass
- integer :: isink
+ integer :: isink,nshells
  integer(kind=8) :: nneeded
 
  nneeded = npart
  do isink=1,nptmass
     if (xyzmh_ptmass(imloss,isink) <= 0. .or. nint(xyzmh_ptmass(iwshell,isink)) > 0) cycle
-    nneeded = nneeded + (iboundary_spheres + nfill_domain(isink))*nint(xyzmh_ptmass(ieject,isink),kind=8)
+    ! the shells are shared between the MPI tasks (see emit_shells)
+    nshells = (iboundary_spheres + nfill_domain(isink) + nprocs - 1)/nprocs
+    nneeded = nneeded + nshells*nint(xyzmh_ptmass(ieject,isink),kind=8)
  enddo
  if (nneeded >= maxp) then
     call error(label,'not enough memory for the wind particles',var='maxp',ival=maxp)
@@ -666,7 +668,7 @@ end subroutine update_boundary_shells
 !-----------------------------------------------------------------------
 subroutine set_wind_particle(i,itype,isink,dir,age,xyzmh_ptmassi,vxyz_ptmassi,npart,npartoftype,xyzh,vxyzu)
  use part,             only:massoftype,igas,hn,n_nucleation,iReff,ispinx,ispinz,iTeff,&
-                            ijetang,ivjet,dust_temp,Bevol,Bxyz,rho
+                            ijetang,ivjet,ivwind,dust_temp,Bevol,Bxyz,rho
  use partinject,       only:add_or_update_particle
  use injectutils,      only:get_wind_velocity
  use wind,             only:interp_wind_profile
@@ -676,12 +678,19 @@ subroutine set_wind_particle(i,itype,isink,dir,age,xyzmh_ptmassi,vxyz_ptmassi,np
  real,    intent(in)    :: dir(3),age,xyzmh_ptmassi(:),vxyz_ptmassi(:)
  integer, intent(inout) :: npart,npartoftype(:)
  real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
- real :: r,v,u,rhoi,h,dx(3),dv(3),xyz(3),vxyz(3),JKmuS(n_nucleation)
+ real :: r,v,u,rhoi,h,dx(3),dv(3),xyz(3),vxyz(3),JKmuS(n_nucleation),vterminal
 
  call interp_wind_profile(isink,age,r,v,u,rhoi,JKmuS)
+
+ ! terminal speed of the wind (used on the axis of jets): the speed given on
+ ! the sink, which can differ from the injection speed (isink_radiation = 4),
+ ! or the injection speed of a trans-sonic wind
+ vterminal = xyzmh_ptmassi(ivwind)
+ if (vterminal <= 0.) vterminal = vinject(isink)
+
  ! position and velocity relative to the sink
  call get_wind_velocity(dir,r,v,xyzmh_ptmassi(iReff),xyzmh_ptmassi(4),xyzmh_ptmassi(ispinx:ispinz),&
-                        vinject(isink),xyzmh_ptmassi(ijetang),xyzmh_ptmassi(ivjet),dx,dv)
+                        vterminal,xyzmh_ptmassi(ijetang),xyzmh_ptmassi(ivjet),dx,dv)
  ! h from the density of the wind, so that boundary particles follow the expansion
  h = hn(rhoi/massoftype(igas))
  xyz  = dx + xyzmh_ptmassi(1:3)
@@ -851,7 +860,9 @@ integer function get_nfill(xyzmh_ptmassi,isink,rfill,time_between_spheres) resul
  call save_windprofile(params,real(rfill*udist),real(rfill*udist),huge(0.),tcross,tfill,'none',isink)
  write_files = write_files_in
  if (tfill < 0.) call fatal(label,'wind does not reach rfill: reduce rfill',ival=isink)
- nfill = int(tfill/(utime*time_between_spheres))-iboundary_spheres
+ ! the oldest of the boundary and background shells is (iboundary_spheres+nfill-1)
+ ! shell intervals old, which must be at least the age of the wind at rfill
+ nfill = ceiling(tfill/(utime*time_between_spheres))-iboundary_spheres+1
  if (nfill < 0) call fatal(label,'number of background shells < 0: increase rfill',ival=isink)
  if (id==master) print "(a,i0,a,i0)",' sink ',isink,': number of background shells = ',nfill
 

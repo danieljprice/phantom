@@ -645,6 +645,29 @@ subroutine amuse_get_sink_luminosity(i, luminosity)
  luminosity = xyzmh_ptmass(iLum, -i)
 end subroutine amuse_get_sink_luminosity
 
+! the wind of a sink particle (code units): mass loss rate, wind speed
+! (0 for a trans-sonic wind) and wind temperature (0 for the sink Teff)
+subroutine amuse_get_sink_mass_loss_rate(i, mdot)
+ use part, only:xyzmh_ptmass, imloss
+ integer(kind=index_length), intent(in) :: i
+ double precision :: mdot
+ mdot = xyzmh_ptmass(imloss, -i)
+end subroutine amuse_get_sink_mass_loss_rate
+
+subroutine amuse_get_sink_wind_velocity(i, vwind)
+ use part, only:xyzmh_ptmass, ivwind
+ integer(kind=index_length), intent(in) :: i
+ double precision :: vwind
+ vwind = xyzmh_ptmass(ivwind, -i)
+end subroutine amuse_get_sink_wind_velocity
+
+subroutine amuse_get_sink_wind_temperature(i, Twind)
+ use part, only:xyzmh_ptmass, iTwind
+ integer(kind=index_length), intent(in) :: i
+ double precision :: Twind
+ Twind = xyzmh_ptmass(iTwind, -i)
+end subroutine amuse_get_sink_wind_temperature
+
 subroutine amuse_get_position(i, x, y, z)
  use part, only:xyzh, xyzmh_ptmass
  integer(kind=index_length), intent(inout) :: i
@@ -969,6 +992,28 @@ subroutine amuse_set_sink_luminosity(i, luminosity)
  double precision :: luminosity
  xyzmh_ptmass(iLum, -i) = luminosity
 end subroutine amuse_set_sink_luminosity
+
+! the wind of a sink particle (code units), set before the particles are committed
+subroutine amuse_set_sink_mass_loss_rate(i, mdot)
+ use part, only:xyzmh_ptmass, imloss
+ integer(kind=index_length), intent(in) :: i
+ double precision :: mdot
+ xyzmh_ptmass(imloss, -i) = mdot
+end subroutine amuse_set_sink_mass_loss_rate
+
+subroutine amuse_set_sink_wind_velocity(i, vwind)
+ use part, only:xyzmh_ptmass, ivwind
+ integer(kind=index_length), intent(in) :: i
+ double precision :: vwind
+ xyzmh_ptmass(ivwind, -i) = vwind
+end subroutine amuse_set_sink_wind_velocity
+
+subroutine amuse_set_sink_wind_temperature(i, Twind)
+ use part, only:xyzmh_ptmass, iTwind
+ integer(kind=index_length), intent(in) :: i
+ double precision :: Twind
+ xyzmh_ptmass(iTwind, -i) = Twind
+end subroutine amuse_set_sink_wind_temperature
 
 subroutine amuse_set_internal_energy(i, u)
  use dim, only:maxvxyzu

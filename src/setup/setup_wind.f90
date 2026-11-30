@@ -148,9 +148,8 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use mpidomain,        only:i_belong
  use io,               only:master,fatal
  use eos,              only:ieos,X_in,Z_in,use_var_comp
- use infile_utils,     only:get_options
+ use infile_utils,     only:get_options,infile_exists
  use kernel,           only:hfact_default
- use ptmass_radiation, only:isink_radiation
  integer,          intent(in)    :: id
  integer,          intent(inout) :: npart
  integer,          intent(out)   :: npartoftype(:)
@@ -181,14 +180,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     'stars in the wind setup are point masses (iprofile = 0): use SETUP=binary for stars made of gas')
 
 !
-!--the wind alpha parameters are ignored unless radiation pressure from sinks is switched on
-!
- if (any(star(1:nstar)%alpha > 0.) .and. isink_radiation == 0) then
-    isink_radiation = 1
-    if (id==master) print "(a)",' wind alpha > 0: setting isink_radiation = 1 in the .in file'
- endif
-
-!
 !--space available for injected gas particles
 !
  npart = 0
@@ -207,6 +198,8 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  xyzmh_star1 = 0.
  ierr = 0
  call set_sink_star_properties(star(1),0.,xyzmh_star1,ierr)
+ if (isothermal .and. iwind == 3 .and. xyzmh_star1(iTeff) <= 0.) call fatal('setup',&
+    'iwind = 3 uses the effective temperature of star 1: give star 1 a wind')
  call set_wind_eos(xyzmh_star1(iTeff),gamma,polyk)
 
 !
@@ -231,14 +224,15 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  if (ierr /= 0) call fatal('setup','error placing stars on their orbits')
 
  call shift_stars(nstar,star(1:nstar),xyzmh_ptmass_in,vxyz_ptmass_in,xyzh,vxyzu,&
-                  xyzmh_ptmass,vxyz_ptmass,npart,npartoftype,nptmass)
+                  xyzmh_ptmass,vxyz_ptmass,npart,npartoftype,nptmass,ierr=ierr)
+ if (ierr /= 0) call fatal('setup','error setting the properties of the stars')
  if (all(xyzmh_ptmass(imloss,1:nptmass) <= 0.)) call fatal('setup',&
     'no winds in the simulation: set mdot > 0 for at least one star')
 
 !
-!--particles far from the stars are removed (unless rkill is set in the .in file)
+!--particles far from the stars are removed, unless set otherwise in an existing .in file
 !
- if (rkill <= 0.) rkill = rkill_default_au * (au / udist)
+ if (.not.infile_exists(fileprefix)) rkill = rkill_default_au * (au / udist)
 
 !
 !--the magnetic field is that of the winds, set on the wind particles
@@ -430,7 +424,8 @@ subroutine write_setupfile(filename)
     wind_gamma = 1.
     call write_inopt(iwind,'iwind','isothermal wind: 2=constant temperature, 3=T(r) profile from Teff of star 1',iunit)
     if (iwind == 3) then
-       call write_inopt(temp_exponent,'temp_exponent','temperature profile T(r) = Teff*(r/Rinj)^(-temp_exponent)',iunit)
+       call write_inopt(temp_exponent,'temp_exponent',&
+                        'temperature profile T(r) = Teff*(r/1 au)^(-temp_exponent), r from star 1',iunit)
     else
        call write_inopt(T_wind,'T_wind','wind temperature (K)',iunit)
     endif

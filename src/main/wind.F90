@@ -219,10 +219,10 @@ subroutine get_wind_solution(xyzmh_ptmassi,wind_type,xyzmh,params,rsonic)
  rsonic = 0.
  call get_params_from_sink(xyzmh,wind_type,params)
  xyzmh(iReff) = real(params%Rinject/udist)
- if (wind_type == 1 .or. xyzmh(ivwind) <= 0.) then
-    call solve_wind(xyzmh,wind_type,params,rsonic,tsonic)
-    if (xyzmh(ivwind) <= 0.) xyzmh(ivwind) = real(params%vwind/unit_velocity)
- endif
+ if (wind_type == 1 .or. xyzmh(ivwind) <= 0.) call solve_wind(xyzmh,wind_type,params,rsonic,tsonic)
+ ! the injection speed, which differs from the speed given on the sink for
+ ! trans-sonic winds and with isink_radiation = 4
+ xyzmh(ivwind) = real(params%vwind/unit_velocity)
 
 end subroutine get_wind_solution
 
