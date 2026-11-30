@@ -1214,7 +1214,7 @@ subroutine read_options_H2R(db,nerr)
  if (iH2R > 0) then
     call read_inopt(Mmin,'Mmin',db,errcount=nerr,min=8.)
     call read_inopt(Rmax,'Rmax',db,errcount=nerr,min=10.)
-    call read_inopt(C_HII,'C_HII',db,errcount=nerr,min=0.,default=0.3)
+    call read_inopt(C_HII,'C_HII',db,errcount=nerr,min=epsilon(C_HII),default=0.3)
     if (iH2R == 4) then
        call read_inopt(nside_H2R,'nsideH2R',db,errcount=nerr,min=1,default=1)
        if (iand(nside_H2R,nside_H2R-1) /= 0) then

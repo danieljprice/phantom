@@ -191,6 +191,7 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  !
  ! Sink creation
  !
+ newstars = .false.
  if (gravity .and. icreate_sinks > 0) then
     newstars = (icreate_sinks == 2 .and. ipart_createstars /= 0)
     call ptmass_create_and_update_forces(time,dtextforce)
