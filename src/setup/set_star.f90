@@ -514,6 +514,7 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
  use eos_piecewise, only:init_eos_piecewise_preset
  use io,            only:error
  use part,          only:igas
+ use gravwaveutils, only:calc_gravitwaves
  type(star_t),    intent(inout) :: star(:)
  integer,         intent(in)    :: id,master,nstars
  integer,         intent(inout) :: npart,npartoftype(:),nptmass
@@ -558,6 +559,9 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
 
  call finish_eos(ieos,ierr)
  call set_particle_mass(nstars,star,massoftype(igas),ierr)
+
+ ! calculate the gravitational wave strain from the stars by default (gw = T in the .in file)
+ if (nstars > 0) calc_gravitwaves = .true.
 
 end subroutine set_stars
 
