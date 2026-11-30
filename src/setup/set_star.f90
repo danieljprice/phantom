@@ -563,16 +563,18 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
  enddo
 
  call finish_eos(ieos,ierr)
- call set_particle_mass(nstars,star,massoftype(igas),ierr)
 
- ! calculate the gravitational wave strain from the stars by default (gw = T in the .in file)
- if (nstars > 0) calc_gravitwaves = .true.
-
- ! the wind acceleration parameter alpha needs radiation pressure from the sinks
+ ! the wind acceleration parameter alpha needs radiation pressure from the sinks,
+ ! which also sets the wind solution used for the particle mass
  if (any(star(1:nstars)%alpha > 0.) .and. isink_radiation == 0) then
     isink_radiation = 1
     if (id==master) print "(a)",' wind alpha > 0: setting isink_radiation = 1 in the .in file'
  endif
+
+ call set_particle_mass(nstars,star,massoftype(igas),ierr)
+
+ ! calculate the gravitational wave strain from the stars by default (gw = T in the .in file)
+ if (nstars > 0) calc_gravitwaves = .true.
 
 end subroutine set_stars
 

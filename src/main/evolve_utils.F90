@@ -556,6 +556,7 @@ subroutine inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
     ! the injector may reset its own count of old particles: keep the count
     ! from before the winds, so that the wind particles are also updated below
     npart_old_inject = npart
+    dtinject_parts   = huge(dtinject_parts)  ! some injectors return early without setting it
     call inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,&
                           npart,npart_old_inject,npartoftype,dtinject_parts)
     npart_old = min(npart_old,npart_old_inject)
