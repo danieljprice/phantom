@@ -121,7 +121,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  !--Define remaining variables using the inputs
  cs2           = kboltz*Temperature/(mu*mass_proton_cgs)*(utime/udist)**2
  polyk         = gamma*cs2
- if (ieos_in == 21) polyk = cs2
+ if (ieos_in == 21 .or. ieos==21) polyk = cs2
  rmax          = Rcloud_pc*(pc/udist)
  r2            = rmax*rmax
  totmass       = Mcloud_msun*(solarm/umass)
