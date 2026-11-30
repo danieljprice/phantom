@@ -85,7 +85,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real,             intent(inout) :: time
  character(len=*), intent(in)    :: fileprefix
  integer                      :: i,ierr
- real                         :: r2,totmass,epotgrav,t_ff,psep
+ real                         :: r2,totmass,epotgrav,t_ff,psep,cs2
  character(len=20), parameter :: filevx = 'cube_v1.dat'
  character(len=20), parameter :: filevy = 'cube_v2.dat'
  character(len=20), parameter :: filevz = 'cube_v3.dat'
@@ -97,14 +97,18 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
 
  !--Set default values
  np          = size(xyzh(1,:))
- gamma       = 1.0           ! irrelevant for ieos = 1,8
+ gamma       = 5./3.         ! irrelevant for ieos = 1,8
  Temperature = 10.0          ! Temperature in Kelvin (required for polyK only)
  Rsink_au    = 5.            ! Sink radius [au]
  mu          = 2.46          ! Mean molecular weight (required for polyK only)
  relax       = .false.
  dist_fac    = 1.0
  mass_fac    = 1.0
- ieos_in     = 8
+ ieos_in     = 2
+ if (maxvxyzu < 4) then
+    gamma = 1.
+    ieos_in = 1
+ endif
 
  !--Read values from .setup
  call get_options(trim(fileprefix)//'.setup',id==master,ierr,&
@@ -115,7 +119,9 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  call set_units(dist=dist_fac*pc,mass=mass_fac*solarm,G=1.d0)
 
  !--Define remaining variables using the inputs
- polyk         = gamma*kboltz*Temperature/(mu*mass_proton_cgs)*(utime/udist)**2
+ cs2           = kboltz*Temperature/(mu*mass_proton_cgs)*(utime/udist)**2
+ polyk         = gamma*cs2
+ if (ieos_in == 21) polyk = cs2
  rmax          = Rcloud_pc*(pc/udist)
  r2            = rmax*rmax
  totmass       = Mcloud_msun*(solarm/umass)
@@ -155,17 +161,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  call normalise_vfield(npart,vxyzu,ierr,ke=epotgrav)
  if (ierr /= 0) call fatal('setup','error normalising velocity field')
 
- if (maxvxyzu >= 4) then
-    if (gamma > 1.) then
-       vxyzu(4,:) = polyk/(gamma*(gamma-1.))
-    else
-       vxyzu(4,:) = 1.5*polyk
-    endif
-    ! the two phase HII model needs the adiabatic index of the gas; gamma is stored
-    ! in the dump, so it is set here and not only with a new .in file. polyk stays
-    ! the isothermal c_s^2 = kT/mu the HII eos expects
-    if (Mcloud_msun >= 1e4 .and. Rcloud_pc > 5.) gamma = 5./3.
- endif
+ if (maxvxyzu >= 4) vxyzu(4,:) = cs2/(gamma-1.)
 
  !--Setting the centre of mass of the cloud to be zero
  call reset_centreofmass(npart,xyzh,vxyzu)
@@ -190,9 +186,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
        use_regnbody    = .true.
        r_neigh         = 5e-2*h_acc
        f_crit_override = 3000.
-       if (ieos_in == 21) then
-          gamma   = 5./3.
-       endif
     else
        r_crit        = 2.*h_acc
        icreate_sinks = 1
@@ -248,7 +241,11 @@ subroutine get_defaults_cluster(icluster,default_cluster)
     Rsink_au    = 4000.   ! Sink radius [au]
     mu          = 2.35    ! mean molecular weight
     iH2R_in     = 1       ! switch HII regions
-    if (maxvxyzu >= 4) Temperature = 40.
+    Temperature = 10.
+    if (maxvxyzu < 4) then
+       ieos_in = 1        ! no HII regions without the thermal energy
+       iH2R_in = 0
+    endif
  case(2)
     ! Bate (2009, 2012)
     default_cluster = "Bate (2009, 2012)"

@@ -46,6 +46,7 @@ subroutine init_eos_HIIR(gamma,polyk,gmw,temperature_coef,X,Z,ierr)
  integer, intent(out) :: ierr
  real,    intent(in)  :: gamma,polyk,gmw,temperature_coef,X,Z
 
+ if (X <= 0. .or. Z < 0. .or. X + Z > 1.) call fatal('eos_HIIR','ieos=21 needs X > 0, Z >= 0 and X + Z <= 1',var='X',val=X)
  !-- H fully ionised, He singly ionised (O stars give few photons above 54.4 eV), metals neglected
  muion     = 1./(2.*X + 0.5*(1. - X - Z))
  polykion  = (kb_on_mh*Tion/muion)/(unit_velocity**2)

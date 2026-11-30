@@ -1941,7 +1941,7 @@ subroutine test_HII_exp(ntests,npass)
 
  nfailed(:) = 0
  !-- ionised hydrogen: n_e = n_p = rho/m_p
- call checkval(mH,mass_proton_cgs/umass,1.e-14,nfailed(15),'mass per recombining pair')
+ call checkval(mH,real(mass_proton_cgs/umass),1.e-14,nfailed(15),'mass per recombining pair')
  do itest = 1,4
     !-- itest 3: bounded neighbours from scratch, itest 4: warm start from the radius of itest 3
     iH2R = min(itest,3)
@@ -2228,8 +2228,7 @@ end subroutine measure_HII_region
 subroutine setup_HII_sphere(logQ,rho0)
  use dim,            only:maxp,maxphase,maxvxyzu
  use io,             only:id,master,iverbose
- use eos_HIIR,       only:init_eos_HIIR
- use eos,            only:gmw,ieos,polyk,gamma,temperature_coef,X_in,Z_in
+ use eos,            only:gmw,ieos,polyk,gamma,init_eos,X_in,Z_in
  use part,           only:nptmass,xyzmh_ptmass,vxyz_ptmass,npart,irstrom,xyzh,vxyzu,&
                           hfact,igas,npartoftype,fxyzu,massoftype,init_part,&
                           iphase,isetphase,irateion
@@ -2310,8 +2309,8 @@ subroutine setup_HII_sphere(logQ,rho0)
 
  xyzmh_ptmass(irstrom,1) = -1.
 
- polyk = (kboltz*temp)/(gmw*mass_proton_cgs)*((unit_velocity)**2)
- call init_eos_HIIR(gamma,polyk,gmw,temperature_coef,X_in,Z_in,ierr)
+ polyk = (kboltz*temp)/(gmw*mass_proton_cgs)/unit_velocity**2
+ call init_eos(ieos,ierr)
  vxyzu(:,:) = 0.
  fxyzu(:,:) = 0.
  if (maxvxyzu >= 4) vxyzu(4,:) = polyk/(gamma - 1.)  ! cold phase

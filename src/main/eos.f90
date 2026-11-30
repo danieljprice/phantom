@@ -1665,7 +1665,7 @@ end function eos_allows_shock_and_work
 logical function eos_requires_polyk(ieos)
  integer, intent(in) :: ieos
 
- eos_requires_polyk = eos_requires_isothermal(ieos) .or. ieos==9
+ eos_requires_polyk = eos_requires_isothermal(ieos) .or. ieos==9 .or. ieos==21
 
 end function eos_requires_polyk
 
