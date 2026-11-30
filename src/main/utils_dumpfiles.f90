@@ -2649,26 +2649,19 @@ subroutine read_array_from_file_r8(iunit,filename,tag,array,ierr,use_block,iprin
  do iblock = 1,nblocks
     call read_block_header(narraylengths,number8,nums,iunit,ierr)
     do j=1,narraylengths
-       if (j==my_block) then
-          do i=1,ndatatypes
-             !print*,' data type ',i,' arrays = ',nums(i,j)
-             do k=1,nums(i,j)
-                if (i==i_real) then
-                   read(iunit,iostat=ierr) mytag
-                   if (trim(mytag)==trim(tag)) then
-                      read(iunit,iostat=ierr) array(1:min(int(number8(j)),size(array)))
-                      if (iprint) print*,'->',mytag
-                   else
-                      if (iprint) print*,'  ',mytag
-                      read(iunit,iostat=ierr)
-                   endif
-                else
-                   read(iunit,iostat=ierr) mytag ! tag
-                   read(iunit,iostat=ierr) ! array
-                endif
-             enddo
+       do i=1,ndatatypes
+          do k=1,nums(i,j)
+             read(iunit,iostat=ierr) mytag
+             ! arrays of other lengths or types are skipped
+             if (j==my_block .and. is_real_kind(i,8) .and. trim(mytag)==trim(tag)) then
+                read(iunit,iostat=ierr) array(1:min(int(number8(j)),size(array)))
+                if (iprint) print*,'->',mytag
+             else
+                if (iprint .and. j==my_block) print*,'  ',mytag
+                read(iunit,iostat=ierr)
+             endif
           enddo
-       endif
+       enddo
     enddo
  enddo
 
@@ -2720,32 +2713,43 @@ subroutine read_array_from_file_r4(iunit,filename,tag,array,ierr,use_block,iprin
  do iblock = 1,nblocks
     call read_block_header(narraylengths,number8,nums,iunit,ierr)
     do j=1,narraylengths
-       if (j==my_block) then
-          do i=1,ndatatypes
-             !print*,' data type ',i,' arrays = ',nums(i,j)
-             do k=1,nums(i,j)
-                if (i==i_real4) then
-                   read(iunit,iostat=ierr) mytag
-                   if (trim(mytag)==trim(tag)) then
-                      read(iunit,iostat=ierr) array(1:min(int(number8(j)),size(array)))
-                      if (iprint) print*,'->',mytag
-                   else
-                      if (iprint) print*,'  ',mytag
-                      read(iunit,iostat=ierr)
-                   endif
-                else
-                   read(iunit,iostat=ierr) mytag ! tag
-                   read(iunit,iostat=ierr) ! array
-                endif
-             enddo
+       do i=1,ndatatypes
+          do k=1,nums(i,j)
+             read(iunit,iostat=ierr) mytag
+             ! arrays of other lengths or types are skipped
+             if (j==my_block .and. is_real_kind(i,4) .and. trim(mytag)==trim(tag)) then
+                read(iunit,iostat=ierr) array(1:min(int(number8(j)),size(array)))
+                if (iprint) print*,'->',mytag
+             else
+                if (iprint .and. j==my_block) print*,'  ',mytag
+                read(iunit,iostat=ierr)
+             endif
           enddo
-       endif
+       enddo
     enddo
  enddo
 
  close(iunit)
 
 end subroutine read_array_from_file_r4
+
+!-------------------------------------------------------
+!+
+!  whether data type i in a dump file holds reals of a
+!  given kind (4 or 8), including the default real type
+!+
+!-------------------------------------------------------
+logical function is_real_kind(i,ikind)
+ integer, intent(in) :: i,ikind
+
+ select case(ikind)
+ case(4)
+    is_real_kind = (i==i_real4 .or. (i==i_real .and. kind(0.)==4))
+ case default
+    is_real_kind = (i==i_real8 .or. (i==i_real .and. kind(0.)==8))
+ end select
+
+end function is_real_kind
 
 !-------------------------------------------------------
 !+
