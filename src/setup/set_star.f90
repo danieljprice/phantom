@@ -69,11 +69,15 @@ module setstar
  ! is made of gas particles) is set directly (iresolution=0), from the number of
  ! particles per shell (1) or the particle spacings to the sonic point (2) of the
  ! first star with a wind. Background shells fill the domain out to rfill_domain
- integer, public :: iresolution = 0, particles_per_shell = 1000, nzones_sonic_point = 8
- character(len=20), public :: particle_mass = '1.e-10 msun', rfill_domain = '0 au'
+ integer, public :: iresolution = 0
+ integer, public :: particles_per_shell = 1000
+ integer, public :: nzones_sonic_point = 8
+ character(len=20), public :: particle_mass = '1.e-10 msun'
+ character(len=20), public :: rfill_domain = '0 au'
 
  ! relax the stars made of gas into equilibrium, and write their density profiles to file
- logical, public :: relax = .true., write_rho_to_file = .true.
+ logical, public :: relax = .true.
+ logical, public :: write_rho_to_file = .true.
 
  public :: star_t
  public :: set_star,set_stars
