@@ -64,6 +64,11 @@ subroutine test_growth(ntests,npass)
  call update_test_scores(ntests,nfailed,npass)
 
  !
+ ! initial conditions for growth from dust nucleation
+ !
+ call test_nucleation_to_growth(ntests,npass)
+
+ !
  ! The return of the dustybox test
  !
  call test_dustybox(ntests,npass)
@@ -83,10 +88,58 @@ subroutine test_growth(ntests,npass)
 
 end subroutine test_growth
 
-!-------------------
-!-------------------
-!-------------------
+!-----------------------------------------------------------------------
+!+
+!   Check that dust fraction and grain properties are correctly set
+!   from the moments of the dust nucleation model
+!+
+!-----------------------------------------------------------------------
+subroutine test_nucleation_to_growth(ntests,npass)
+ use growth,  only:set_dustprop_from_nucleation,get_size
+ use part,    only:n_nucleation,idK0,idK1,idK3
+ use physcon, only:rho_Cdust,a0_carbon,mass_carbon
+ use units,   only:udist,unit_density
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: np = 3
+ real, parameter :: mass_per_H = 2.3e-24, amincgs = 1.e-8
+ real    :: nucleation(n_nucleation,np),dustfrac(1,np),dustprop(2,np)
+ real    :: aexact(np),fracexact(np)
+ integer :: i,nfailed(3*np)
 
+ if (id==master) write(*,"(/,a)") '--> testing initial conditions for growth from dust nucleation'
+
+ nucleation = 0.
+ !--particle 1: no grains formed, so minimum size and zero dust fraction
+ aexact(1) = amincgs
+ !--particle 2: mean grain radius a0 K1/K0 of 1000 monomers
+ nucleation(idK0,2) = 1.e-12
+ nucleation(idK1,2) = 1.e3*nucleation(idK0,2)
+ nucleation(idK3,2) = 1.e-4
+ aexact(2) = 1.e3*a0_carbon
+ !--particle 3: grains smaller than the minimum size are set to the minimum size
+ nucleation(idK0,3) = 1.e-12
+ nucleation(idK1,3) = 0.5*nucleation(idK0,3)
+ nucleation(idK3,3) = 1.e-5
+ aexact(3) = amincgs
+ fracexact = nucleation(idK3,:)*mass_carbon/mass_per_H
+
+ call set_dustprop_from_nucleation(np,nucleation,mass_per_H,amincgs/udist,dustfrac,dustprop)
+
+ nfailed = 0
+ do i=1,np
+    call checkval(dustfrac(1,i),fracexact(i),1.e-14,nfailed(3*i-2),'dust fraction from K3')
+    call checkval(dustprop(2,i)*unit_density/rho_Cdust,1.,1.e-14,nfailed(3*i-1),'grain density')
+    call checkval(get_size(dustprop(1,i),dustprop(2,i))*udist/aexact(i),1.,1.e-14,nfailed(3*i),'grain size from K1/K0')
+ enddo
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_nucleation_to_growth
+
+!-----------------------------------------------------------------------
+!+
+!   Dust growth in a periodic box (farmingbox test)
+!+
+!-----------------------------------------------------------------------
 subroutine test_farmingbox(ntests,npass,frag,onefluid)
  use boundary,       only:set_boundary,xmin,xmax,ymin,ymax,zmin,zmax,dxbound,dybound,dzbound
  use kernel,         only:hfact_default

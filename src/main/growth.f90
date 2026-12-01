@@ -79,6 +79,7 @@ module growth
  public                 :: write_options_growth,read_options_growth,print_growthinfo,init_growth
  public                 :: vrelative,read_growth_setup_options,write_growth_setup_options
  public                 :: comp_snow_line,bin_to_multi,convert_to_twofluid,get_size
+ public                 :: set_dustprop_from_nucleation
 
 contains
 
@@ -221,7 +222,8 @@ end subroutine print_growthinfo
 !-----------------------------------------------------------------------
 subroutine get_growth_rate(npart,xyzh,vxyzu,rho,dustgasprop,VrelVf,dustprop,filfac,dmdt,Vrel_disp)
  use part,            only:idust,igas,iamtype,iphase,isdead_or_accreted,&
-                           Omega_k,dustfrac,tstop,deltav
+                           dustfrac,tstop,deltav,nucleation,idmu,idgamma
+ use dim,             only:do_nucleation
  use options,         only:use_dustfrac,use_porosity
  use physcon,         only:fourpi
  use eos,             only:ieos,get_spsound
@@ -236,7 +238,7 @@ subroutine get_growth_rate(npart,xyzh,vxyzu,rho,dustgasprop,VrelVf,dustprop,filf
  integer, intent(in)    :: npart
  real                     :: rhog,rhod,vrel,rhoi,sdust
  real                     :: massgrain,rhograin,filfaci
- real                     :: dtarb,frac_masschange,att_factor
+ real                     :: dtarb,frac_masschange,att_factor,mui,gammai
  integer                  :: i,iam
 
  vrel = 0.
@@ -249,8 +251,8 @@ subroutine get_growth_rate(npart,xyzh,vxyzu,rho,dustgasprop,VrelVf,dustprop,filf
  !$omp parallel do default(none) &
  !$omp shared(npart,iphase,ieos,use_dustfrac,dustfrac,use_porosity,grainsizemin,rho) &
  !$omp shared(ifrag,ieros,utime,umass,dsize,cohacc,dtmax) &
- !$omp shared(xyzh,vxyzu,dustprop,dustgasprop,dmdt,filfac,VrelVf,tstop,deltav,Vrel_disp) &
- !$omp private(i,iam,rhoi,rhog,rhod,vrel,sdust) &
+ !$omp shared(xyzh,vxyzu,dustprop,dustgasprop,dmdt,filfac,VrelVf,tstop,deltav,Vrel_disp,nucleation,do_nucleation) &
+ !$omp private(i,iam,rhoi,rhog,rhod,vrel,sdust,mui,gammai) &
  !$omp private(massgrain,rhograin,dtarb,frac_masschange,att_factor) &
  !$omp firstprivate(filfaci)
  do i=1,npart
@@ -264,9 +266,16 @@ subroutine get_growth_rate(npart,xyzh,vxyzu,rho,dustgasprop,VrelVf,dustprop,filf
              rhoi             = rho(i)
              rhog             = rhoi*(1-dustfrac(1,i))
              rhod             = rhoi*dustfrac(1,i)
-             dustgasprop(1,i) = get_spsound(ieos,xyzh(:,i),rhog,vxyzu(:,i))
+             if (do_nucleation) then
+                !- use local mean molecular weight and adiabatic index
+                mui    = nucleation(idmu,i)
+                gammai = nucleation(idgamma,i)
+                dustgasprop(1,i) = get_spsound(ieos,xyzh(:,i),rhog,vxyzu(:,i),gammai,mui)
+             else
+                dustgasprop(1,i) = get_spsound(ieos,xyzh(:,i),rhog,vxyzu(:,i))
+             endif
              dustgasprop(2,i) = rhog
-             dustgasprop(3,i) = tstop(1,i) * Omega_k(i)
+             dustgasprop(3,i) = tstop(1,i) * get_dynamical_frequency(i)
              dustgasprop(4,i) = sqrt(deltav(1,1,i)**2 + deltav(2,1,i)**2 + deltav(3,1,i)**2)
           else
              rhod = rho(i)
@@ -1069,5 +1078,63 @@ real function get_size(mass,dens,filfac)
  endif
 
 end function get_size
+
+!-----------------------------------------------------------------------
+!+
+!  Characteristic dynamical frequency used to compute the Stokes number:
+!  the Keplerian frequency in discs, or the inverse crossing time of
+!  the stellar radius by the wind (v_wind/R_eff of the first sink)
+!  for dust nucleation in stellar winds
+!+
+!-----------------------------------------------------------------------
+real function get_dynamical_frequency(i) result(omega)
+ use part, only:Omega_k,ivwind,iReff
+ use dim,  only:do_nucleation
+ integer, intent(in) :: i
+
+ if (do_nucleation .and. nptmass >= 1) then
+    if (xyzmh_ptmass(iReff,1) > 0.) then
+       omega = xyzmh_ptmass(ivwind,1)/xyzmh_ptmass(iReff,1)
+       return
+    endif
+ endif
+ omega = Omega_k(i)
+
+end function get_dynamical_frequency
+
+!-----------------------------------------------------------------------
+!+
+!  Initialise one-fluid dust fraction and grain properties from the
+!  normalised moments of the dust nucleation model, giving initial
+!  conditions for a dust growth calculation:
+!    dust fraction = K3 m_C / mass_per_H
+!    grain size    = a0 K1/K0  (mean grain radius)
+!  Input/output quantities are in code units, except mass_per_H (g)
+!+
+!-----------------------------------------------------------------------
+subroutine set_dustprop_from_nucleation(npart,nucleation,mass_per_H,amin,dustfrac,dustprop)
+ use part,    only:idK0,idK1,idK3
+ use physcon, only:fourpi,rho_Cdust,a0_carbon,mass_carbon
+ integer, intent(in)    :: npart
+ real,    intent(in)    :: nucleation(:,:),mass_per_H,amin
+ real,    intent(inout) :: dustfrac(:,:),dustprop(:,:)
+ real, parameter :: K0min = 1.e-30  ! threshold in grains per H atom below which no grains have formed
+ real :: agrain
+ integer :: i
+
+ do i=1,npart
+    dustfrac(:,i) = 0.
+    dustfrac(1,i) = max(nucleation(idK3,i)*mass_carbon/mass_per_H,0.)
+    dustprop(:,i) = 0.
+    dustprop(2,i) = rho_Cdust/unit_density
+    if (nucleation(idK0,i) > K0min) then
+       agrain = a0_carbon*nucleation(idK1,i)/nucleation(idK0,i)/udist
+    else
+       agrain = amin
+    endif
+    dustprop(1,i) = fourpi/3.*dustprop(2,i)*max(agrain,amin)**3
+ enddo
+
+end subroutine set_dustprop_from_nucleation
 
 end module growth
