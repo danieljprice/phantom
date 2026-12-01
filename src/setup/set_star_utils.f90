@@ -894,7 +894,7 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
  real    :: buoyreg,underdense,superad_max
  integer :: i,n,istart,ierr,nskip,nempty
  character(len=13) :: criterion
- character(len=:), allocatable :: msg  ! formatted before writing, since formatreal does an internal write
+ character(len=200) :: msg  ! formatted before writing, since formatreal does an internal write
 
  nunstable = 0
  rinner = 0.
@@ -965,7 +965,7 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
                 formatreal((min(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' < m < '//&
                 formatreal((max(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' Msun): '//&
                 formatreal(100.*underdense,sigfigs=3,width=4)//'% underdense -> '//trim(adjustl(instability_label(underdense)))
-          write(*,"(a)") msg
+          write(*,"(a)") trim(msg)
        endif
        istart = 0
     endif
@@ -973,7 +973,7 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
 
  if (nunstable > 0) then
     msg = ' WARNING: star will expand after relaxation for r > '//formatreal(rinner*udist/solarr,sigfigs=3)//' Rsun'
-    write(*,"(/,a)") msg
+    write(*,"(/,a)") trim(msg)
     write(*,"(a)") '          (unstable regions convect, and since nothing removes heat at the stellar surface', &
                    '           the convected energy can only be released by expanding the star)'
     write(*,"(a)")
