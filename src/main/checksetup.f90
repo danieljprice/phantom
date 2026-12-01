@@ -14,10 +14,10 @@ module checksetup
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: HIIRegion, apr, boundary, boundary_dyn, centreofmass, dim,
-!   dust, dust_formation, eos, externalforces, inject, io, metric,
-!   metric_tools, nicil, options, part, physcon, ptmass, ptmass_radiation,
-!   sortutils, timestep, units, utils_gr
+! :Dependencies: HIIRegion, apr, boundary, boundary_dyn, centreofmass,
+!   cooling, dim, dust, dust_formation, eos, externalforces, inject, io,
+!   metric, metric_tools, nicil, orbital_freq, options, part, physcon,
+!   ptmass, ptmass_radiation, sortutils, timestep, units, utils_gr
 !
  implicit none
  public :: check_setup
@@ -52,7 +52,9 @@ subroutine check_setup(nerror,nwarn,restart)
  use apr,             only:sync_aprmassoftype
  use options,         only:ieos,iexternalforce,use_dustfrac,use_hybrid,ireconav
  use io,              only:id,master
- use externalforces,  only:accrete_particles,update_externalforce,accradius1,iext_star
+ use externalforces,  only:accrete_particles,update_externalforce,accradius1,iext_star,mass1
+ use orbital_freq,    only:check_omega_options
+ use cooling,         only:cooling_needs_omega
  use timestep,        only:time
  use units,           only:G_is_unity,get_G_code,set_units
  use boundary,        only:xmin,xmax,ymin,ymax,zmin,zmax
@@ -462,6 +464,10 @@ subroutine check_setup(nerror,nwarn,restart)
 !--check dust growth arrays
 !
  if (use_dustgrowth) call check_setup_growth(npart,nerror)
+!
+!--check the method for computing the orbital frequency, if needed
+!
+ if (use_dustgrowth .or. cooling_needs_omega()) call check_omega_options(nptmass,mass1,nerror,nwarn)
 !
 !--check dust nucleation arrays
 !

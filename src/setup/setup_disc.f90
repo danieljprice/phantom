@@ -86,11 +86,11 @@ module setup
 ! :Dependencies: boundary, centreofmass, datafiles, dim, eos,
 !   eos_stamatellos, extern_binary, extern_corotate, extern_lensethirring,
 !   externalforces, fileutils, grids_for_setup, growth, infile_utils, io,
-!   io_control, kernel, memory, mpidomain, mpiutils, options, orbits, part,
-!   partinject, physcon, prompting, radiation_utils, set_dust,
-!   set_dust_options, setbinary, setdisc, sethier_utils, sethierarchical,
-!   setorbit, setunits, shock_capturing, spherical, timestep, unifdis,
-!   units, vectorutils, velfield
+!   io_control, kernel, memory, mpidomain, mpiutils, orbital_freq, options,
+!   orbits, part, partinject, physcon, prompting, radiation_utils,
+!   set_dust, set_dust_options, setbinary, setdisc, sethier_utils,
+!   sethierarchical, setorbit, setunits, shock_capturing, spherical,
+!   timestep, unifdis, units, vectorutils, velfield
 !
  use dim,              only:use_dust,maxalpha,use_dustgrowth,maxdusttypes,&
                             maxdustlarge,maxdustsmall,compiled_with_mcfost,gr
@@ -988,11 +988,18 @@ subroutine setup_central_objects(fileprefix)
  use sethierarchical,      only:set_hierarchical,set_multiple
  use setorbit,             only:set_orbit
  use setunits,             only:dist_unit,mass_unit
+ use orbital_freq,         only:iomega,iomega_origin,iomega_sinks
  character(len=*), intent(in) :: fileprefix
 
  integer :: i,ierr
 
  mcentral = m1
+ !--orbital frequency from the central potential or from the sink particles
+ if (icentral == 0) then
+    iomega = iomega_origin
+ else
+    iomega = iomega_sinks
+ endif
  select case (icentral)
  case (0)
     select case (ipotential)

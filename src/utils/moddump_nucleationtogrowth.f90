@@ -13,12 +13,12 @@ module moddump
 !
 ! :References: None
 !
-! :Owner: Antoine Alaguero
+! :Owner: Daniel Price
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: dim, dust, dust_formation, growth, io, options, part,
-!   physcon, units
+! :Dependencies: dim, dust, dust_formation, growth, io, orbital_freq,
+!   options, part, physcon, units
 !
  implicit none
  character(len=*), parameter, public :: moddump_flags = ''
@@ -35,6 +35,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  use dust,           only:grainsizecgs,graindenscgs
  use dust_formation, only:set_abundances,mass_per_H
  use growth,         only:set_dustprop_from_nucleation,ifrag,iporosity,ivrelkin,gsizemincgs
+ use orbital_freq,   only:iomega,iomega_wind,isink_omega
  use physcon,        only:rho_Cdust
  use units,          only:udist,unit_density
  use io,             only:fatal
@@ -52,6 +53,10 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  iporosity   = 0         ! no porosity
  ivrelkin    = 0         ! no relative dust motions from one-fluid
  gsizemincgs = amincgs
+
+ !--Stokes number from the wind crossing time of the stellar radius
+ iomega      = iomega_wind
+ isink_omega = 1
 
  !--single population of carbon grains, treated as a mixture
  use_dustfrac = .true.

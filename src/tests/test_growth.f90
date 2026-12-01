@@ -15,8 +15,8 @@ module testgrowth
 ! :Runtime parameters: None
 !
 ! :Dependencies: boundary, checksetup, deriv, dim, dust, energies, eos,
-!   growth, io, kernel, mpidomain, mpiutils, options, part, physcon,
-!   step_lf_global, testdust, testutils, timestep, unifdis, units
+!   growth, io, kernel, mpidomain, mpiutils, orbital_freq, options, part,
+!   physcon, step_lf_global, testdust, testutils, timestep, unifdis, units
 !
  use testutils, only:checkval,update_test_scores
  use io,        only:id,master
@@ -67,6 +67,11 @@ subroutine test_growth(ntests,npass)
  ! initial conditions for growth from dust nucleation
  !
  call test_nucleation_to_growth(ntests,npass)
+
+ !
+ ! orbital frequency options
+ !
+ call test_omega(ntests,npass)
 
  !
  ! The return of the dustybox test
@@ -137,17 +142,65 @@ end subroutine test_nucleation_to_growth
 
 !-----------------------------------------------------------------------
 !+
+!   Check the different options for computing the orbital frequency
+!+
+!-----------------------------------------------------------------------
+subroutine test_omega(ntests,npass)
+ use orbital_freq, only:get_omega,iomega,isink_omega,iomega_origin,iomega_sink,iomega_sinks,iomega_wind
+ use part,         only:ivwind,iReff
+ use dim,          only:nsinkproperties
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: nsinks = 2
+ real    :: xyzmh_ptmass(nsinkproperties,nsinks),x,y,z
+ integer :: nfailed(5),iomega_prev,isink_prev
+ real, parameter :: tol = 1.e-14
+
+ if (id==master) write(*,"(/,a)") '--> testing orbital frequency options'
+
+ iomega_prev = iomega
+ isink_prev  = isink_omega
+ xyzmh_ptmass = 0.
+ xyzmh_ptmass(1:4,1) = (/0.,0.,0.,2./)    ! star of mass 2 at the origin
+ xyzmh_ptmass(1:4,2) = (/3.,0.,0.,0.5/)   ! companion of mass 0.5 at x=3
+ xyzmh_ptmass(iReff,1)  = 0.5
+ xyzmh_ptmass(ivwind,1) = 4.
+ x = 1.; y = 0.; z = 0.
+
+ nfailed = 0
+ iomega = iomega_origin
+ call checkval(get_omega(x,y,z,xyzmh_ptmass,nsinks,4.),2.,tol,nfailed(1),'Omega from central potential')
+ !--far from the binary, Omega is Keplerian about the total mass at the centre of mass (x=0.6)
+ iomega = iomega_sinks
+ call checkval(get_omega(0.6,0.,1.e3,xyzmh_ptmass,nsinks,1.),sqrt(2.5/1.e9),1.e-5,nfailed(2),'Omega far from binary')
+ iomega = iomega_sink
+ isink_omega = 2
+ call checkval(get_omega(x,y,z,xyzmh_ptmass,nsinks,1.),sqrt(0.5/8.),tol,nfailed(3),'Omega about a given sink')
+ iomega = iomega_sinks
+ call checkval(get_omega(x,y,z,xyzmh_ptmass,nsinks,1.),sqrt(2. + 0.5/8.),tol,nfailed(4),'Omega summed over all sinks')
+ iomega = iomega_wind
+ isink_omega = 1
+ call checkval(get_omega(x,y,z,xyzmh_ptmass,nsinks,1.),8.,tol,nfailed(5),'Omega from wind crossing time')
+ call update_test_scores(ntests,nfailed,npass)
+
+ iomega = iomega_prev
+ isink_omega = isink_prev
+
+end subroutine test_omega
+
+!-----------------------------------------------------------------------
+!+
 !   Dust growth in a periodic box (farmingbox test)
 !+
 !-----------------------------------------------------------------------
 subroutine test_farmingbox(ntests,npass,frag,onefluid)
  use boundary,       only:set_boundary,xmin,xmax,ymin,ymax,zmin,zmax,dxbound,dybound,dzbound
  use kernel,         only:hfact_default
+ use growth,         only:Omega_k
  use part,           only:init_part,igas,idust,npart,xyzh,vxyzu,npartoftype,&
                           massoftype,set_particle_type,&
                           fxyzu,fext,Bevol,dBevol,dustprop,ddustprop,&
                           dustfrac,dustevol,ddustevol,iphase,maxtypes,&
-                          VrelVf,dustgasprop,Omega_k,alphaind,iamtype,&
+                          VrelVf,dustgasprop,alphaind,iamtype,&
                           ndustlarge,ndustsmall,deltav,this_is_a_test,periodic, &
                           npartoftypetot,update_npartoftypetot
  use step_lf_global, only:step,init_step

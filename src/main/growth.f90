@@ -21,7 +21,6 @@ module growth
 !   - bin_per_dex   : *(mcfost) number of bins of sizes per dex*
 !   - cohacc        : *strength of the cohesive acceleration in g/s^2*
 !   - dsize         : *size of ejected grain during erosion in cm*
-!   - flyby         : *use primary for keplerian freq. calculation*
 !   - force_smax    : *(mcfost) set manually maximum size for binning*
 !   - grainsizemin  : *minimum allowed grain size in cm*
 !   - ieros         : *erosion of dust (0=off,1=on)*
@@ -36,12 +35,13 @@ module growth
 !   - vfragin       : *inward fragmentation threshold in m/s*
 !   - vfragout      : *outward fragmentation threshold in m/s*
 !
-! :Dependencies: checkconserved, dim, dust, eos, infile_utils, io, options,
-!   part, physcon, table_utils, timestep, units, viscosity
+! :Dependencies: checkconserved, dim, dust, eos, externalforces,
+!   infile_utils, io, orbital_freq, options, part, physcon, table_utils,
+!   timestep, units, viscosity
 !
  use units,        only:udist,umass,utime,unit_density,unit_velocity
  use physcon,      only:au,Ro
- use part,         only:xyzmh_ptmass,nptmass,this_is_a_flyby
+ use part,         only:xyzmh_ptmass,nptmass
  use options,      only:use_mcfost
  implicit none
 
@@ -79,7 +79,7 @@ module growth
  public                 :: write_options_growth,read_options_growth,print_growthinfo,init_growth
  public                 :: vrelative,read_growth_setup_options,write_growth_setup_options
  public                 :: comp_snow_line,bin_to_multi,convert_to_twofluid,get_size
- public                 :: set_dustprop_from_nucleation
+ public                 :: set_dustprop_from_nucleation,Omega_k
 
 contains
 
@@ -275,7 +275,7 @@ subroutine get_growth_rate(npart,xyzh,vxyzu,rho,dustgasprop,VrelVf,dustprop,filf
                 dustgasprop(1,i) = get_spsound(ieos,xyzh(:,i),rhog,vxyzu(:,i))
              endif
              dustgasprop(2,i) = rhog
-             dustgasprop(3,i) = tstop(1,i) * get_dynamical_frequency(i)
+             dustgasprop(3,i) = tstop(1,i) * Omega_k(i)
              dustgasprop(4,i) = sqrt(deltav(1,1,i)**2 + deltav(2,1,i)**2 + deltav(3,1,i)**2)
           else
              rhod = rho(i)
@@ -434,7 +434,6 @@ subroutine write_options_growth(iunit)
  integer, intent(in) :: iunit
 
  write(iunit,"(/,a)") '# options controlling growth'
- if (nptmass > 1) call write_inopt(this_is_a_flyby,'flyby','use primary for keplerian freq. calculation',iunit)
  call write_inopt(ifrag,'ifrag','dust fragmentation (0=off,1=on,2=Kobayashi)',iunit)
  call write_inopt(ieros,'ieros','erosion of dust (0=off,1=on)',iunit)
  call write_inopt(iporosity,'iporosity','porosity (0=off,1=on) ',iunit)
@@ -480,7 +479,6 @@ subroutine read_options_growth(db,nerr)
  type(inopts), intent(inout) :: db(:)
  integer,      intent(inout) :: nerr
 
- if (nptmass > 1) call read_inopt(this_is_a_flyby,'flyby',db,errcount=nerr,default=this_is_a_flyby)
  call read_inopt(ifrag,'ifrag',db,min=-1,max=2,errcount=nerr)
  call read_inopt(ieros,'ieros',db,min=0,max=1,errcount=nerr)
  call read_inopt(iporosity,'iporosity',db,min=-1,max=1,errcount=nerr,default=0)
@@ -593,7 +591,7 @@ end subroutine read_growth_setup_options
 !+
 !-----------------------------------------------------------------------
 subroutine check_dustprop(npart,dustprop,filfac,mprev,filfacprev)
- use part,    only:iamtype,iphase,idust,igas,dustgasprop,Omega_k
+ use part,    only:iamtype,iphase,idust,igas,dustgasprop
  use options, only:use_dustfrac,use_porosity
  use io,      only:fatal
  use physcon, only:fourpi
@@ -1081,26 +1079,19 @@ end function get_size
 
 !-----------------------------------------------------------------------
 !+
-!  Characteristic dynamical frequency used to compute the Stokes number:
-!  the Keplerian frequency in discs, or the inverse crossing time of
-!  the stellar radius by the wind (v_wind/R_eff of the first sink)
-!  for dust nucleation in stellar winds
+!  Orbital frequency at the position of particle i, used to compute
+!  the Stokes number (method set by iomega in the input file)
 !+
 !-----------------------------------------------------------------------
-real function get_dynamical_frequency(i) result(omega)
- use part, only:Omega_k,ivwind,iReff
- use dim,  only:do_nucleation
+real function Omega_k(i)
+ use part,           only:xyzh
+ use externalforces, only:mass1
+ use orbital_freq,   only:get_omega
  integer, intent(in) :: i
 
- if (do_nucleation .and. nptmass >= 1) then
-    if (xyzmh_ptmass(iReff,1) > 0.) then
-       omega = xyzmh_ptmass(ivwind,1)/xyzmh_ptmass(iReff,1)
-       return
-    endif
- endif
- omega = Omega_k(i)
+ Omega_k = get_omega(xyzh(1,i),xyzh(2,i),xyzh(3,i),xyzmh_ptmass,nptmass,mass1)
 
-end function get_dynamical_frequency
+end function Omega_k
 
 !-----------------------------------------------------------------------
 !+

@@ -2795,7 +2795,7 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
  use growth,         only:get_size
  use dust,           only:idrag,get_ts
  use physcon,        only:fourpi
- use part,           only:Omega_k
+ use growth,         only:Omega_k
  use io,             only:warning
  use physcon,        only:c,kboltz
  use eos_stamatellos,only:duSPH,gradP_cool
