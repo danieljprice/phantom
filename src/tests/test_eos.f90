@@ -505,6 +505,8 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
  case(10)
     tol  = 1.e-2  ! Gamma_1 is tabulated, so only approximately consistent with P
     tmin = 1.e4   ! below the MESA tables at these densities
+ case(20)
+    tol  = 1.e-5  ! sound speed is itself computed by one-sided differences
  case(23)
     tmin = 1.e4   ! Tillotson imposes a minimum sound speed in cold, expanded states
  end select
