@@ -726,13 +726,14 @@ real function stromgren_guess(xi,yi,zi,hacc,log_Qi,xyzh,rho,rbound) result(rs)
  integer, parameter :: maxc = 128
  real    :: xyzcache(3,maxc)
  integer :: k,j,nneigh,itypej
- real    :: rq,dr2,d2loc,d2min,rholoc,rhonear,nH,Q
+ real    :: rq,dr2,d2loc,d2min,rholoc,rhonear,nH,Q,xpos(3)
  logical :: isactive,isgas,isdust
 
  rs = rbound
  rq = max(hacc,1.e-3*rbound)
  do while (rq < rbound)
-    call getneigh_pos((/xi,yi,zi/),0.,rq,listneigh,nneigh,xyzcache,maxc,leaf_is_active)
+    xpos = (/xi,yi,zi/)
+    call getneigh_pos(xpos,0.,rq,listneigh,nneigh,xyzcache,maxc,leaf_is_active)
     d2loc  = huge(d2loc)
     rholoc = 0.
     do k=1,nneigh
@@ -809,7 +810,7 @@ subroutine HII_Knn(nptmass,npart,xyzh,xyzmh_ptmass,vxyzu,rho,eos_vars)
  real, save :: xyzcache(3,maxc)
  integer            :: i,k,j,npartin,nneigh,itypej,its
  real               :: pmass,Ndot,DNdot,DNratio,logNdiff,taud,mHII,r,r_in,hcheck
- real               :: xi,yi,zi,log_Qi,xj,yj,zj,dx,dy,dz,vkx,vky,vkz
+ real               :: xi,yi,zi,log_Qi,xj,yj,zj,dx,dy,dz,vkx,vky,vkz,xpos(3)
  logical            :: momflag,isactive,isgas,isdust,converged,max_search
 
  momflag = .false.
@@ -848,7 +849,8 @@ subroutine HII_Knn(nptmass,npart,xyzh,xyzmh_ptmass,vxyzu,rho,eos_vars)
 
           its = its + 1
 
-          call getneigh_pos((/xi,yi,zi/),0.,hcheck,listneigh,nneigh,xyzcache,maxc,leaf_is_active)
+          xpos = (/xi,yi,zi/)
+          call getneigh_pos(xpos,0.,hcheck,listneigh,nneigh,xyzcache,maxc,leaf_is_active)
           call Knnfunc(nneigh,(/xi,yi,zi/),xyzh,listneigh)
 
           if (nneigh > 0) then
@@ -942,7 +944,7 @@ subroutine HII_ray(nptmass,npart,xyzh,xyzmh_ptmass,vxyzu,rho,eos_vars)
  real,    intent(inout) :: xyzmh_ptmass(:,:),vxyzu(:,:)
  real,    intent(inout) :: eos_vars(:,:)
  real, save         :: xyzcache(4,maxcache)
- real               :: pmass,log_Qi,fluxi,xj,yj,zj,rsrci
+ real               :: pmass,log_Qi,fluxi,srcpos(3),rsrci
  logical            :: isactive,isgas,isdust
  integer            :: i,j,itypei,noverlapi,k
  !$omp threadprivate(xyzcache)
@@ -957,7 +959,7 @@ subroutine HII_ray(nptmass,npart,xyzh,xyzmh_ptmass,vxyzu,rho,eos_vars)
 !$omp parallel default(none)&
 !$omp shared(npart,nptmass,xyzh,vxyzu,xyzmh_ptmass,eos_vars,noverlap,rho)&
 !$omp shared(pmass,iphase,iH2R,uIon,gmw)&
-!$omp private(log_Qi,i,j,xj,yj,zj,fluxi,itypei,rsrci,isgas,isdust)&
+!$omp private(log_Qi,i,j,srcpos,fluxi,itypei,rsrci,isgas,isdust)&
 !$omp private(isactive,noverlapi)&
 !$omp reduction(+:k)
 !$omp do
@@ -971,10 +973,8 @@ subroutine HII_ray(nptmass,npart,xyzh,xyzmh_ptmass,vxyzu,rho,eos_vars)
              do j=1,nptmass
                 log_Qi = xyzmh_ptmass(irateion,j)
                 if (log_Qi <= 0.) cycle
-                xj = xyzmh_ptmass(1,j)
-                yj = xyzmh_ptmass(2,j)
-                zj = xyzmh_ptmass(3,j)
-                call inversed_raytracing(i,(/xj,yj,zj/),xyzh,rho,xyzcache,noverlap,&
+                srcpos = xyzmh_ptmass(1:3,j)
+                call inversed_raytracing(i,srcpos,xyzh,rho,xyzcache,noverlap,&
                                             pmass,log_Qi,fluxi,rsrci)
                 if (fluxi > 0.) then
                    call ionise_particle(eos_vars,vxyzu,i,1.)
@@ -1016,7 +1016,7 @@ subroutine inversed_raytracing(itarg,srcpos,xyzh,rho,xyzcache,noverlap,pmass,log
  real, intent(out) :: flux,rsrc
  real, parameter :: thetalim2 = 0.0025
  real            :: rayx,rayy,rayz,drisrc1,drisrc,dr,hpmass1,lumS,recvol
- real            :: xij,yij,zij,xi,yi,zi,hi,hj,drproj,dr2toray,icoeff
+ real            :: xij,yij,zij,xi,yi,zi,hi,hj,drproj,dr2toray,icoeff,xpos(3)
  real            :: dr2ij,dr2toraymin,intensity,hi2,drprojmin,hcheck
  integer         :: nneigh,k,i,j,knext,inext,itypei,noverlapj
  logical         :: isactive,isgas,isdust,unreached
@@ -1050,7 +1050,8 @@ subroutine inversed_raytracing(itarg,srcpos,xyzh,rho,xyzcache,noverlap,pmass,log
  rsrc = drisrc
 
  reachsrc:do while (unreached)
-    call getneigh_pos((/xi,yi,zi/),0.,hcheck,listneigh,&
+    xpos = (/xi,yi,zi/)
+    call getneigh_pos(xpos,0.,hcheck,listneigh,&
                       nneigh,xyzcache,maxcache,leaf_is_active)
     hi2 = (hi*radkern)**2
     dr2toraymin = huge(dr2ij)
