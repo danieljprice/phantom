@@ -29,18 +29,18 @@ contains
 !-----------------------------------------------------------------------
 !+
 !  EoS from HORMONE (Hirai et al., 2020).
-!  Note: eint is internal energy per unit volume, xi must be included
-!  to include Trad term in sound speed
+!  Note: eint is internal energy per unit volume. With radiation
+!  hydrodynamics the sound speed is for the gas only; the radiation
+!  contribution to the signal speed is added in the force calculation
 !+
 !-----------------------------------------------------------------------
-subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,do_radiation,xi)
+subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,do_radiation)
  use ionization_mod, only:get_erec_cveff,get_imurec
  use physcon,        only:radconst,Rg
  use io,             only:fatal
  real,    intent(in)    :: d,eint,X,Y
  real,    intent(inout) :: T,imu ! imu is 1/mu, an output
  real,    intent(out)   :: p,cf,gamma_eff
- real,    intent(in),  optional :: xi
  logical, intent(in),  optional :: do_radiation
  real,    intent(out), optional :: cveff_out
  real                :: corr,erec,derecdT,Tdot,logd,dt,Tguess,cveff,dcveffdlnT,cs2
@@ -93,11 +93,7 @@ subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,d
  else
     p = ( Rg*imu*d + radconst*T**3/3. )*T
  endif
- if (present(xi)) then
-    cs2 = get_cs2(d,T,X,Y,p,eint/d,do_radiation_local,xi)  ! not used at the moment
- else
-    cs2 = get_cs2(d,T,X,Y,p,eint/d,do_radiation_local)
- endif
+ cs2 = get_cs2(d,T,X,Y,p,eint/d,do_radiation_local)
  gamma_eff=cs2*d/p
  cf = sqrt(cs2)
  if (present(cveff_out)) cveff_out = cveff
@@ -110,9 +106,8 @@ end subroutine equationofstate_gasradrec
 !  specific internal energy u already computed at (d,T)
 !+
 !-----------------------------------------------------------------------
-function get_cs2(d,T,X,Y,p,u,do_radiation,xi) result(cs2)
+function get_cs2(d,T,X,Y,p,u,do_radiation) result(cs2)
  real,    intent(in) :: d,T,X,Y,p,u
- real,    intent(in), optional :: xi
  logical, intent(in), optional :: do_radiation
  real, parameter :: eps = 1.e-7
  logical :: do_radiation_local
@@ -136,7 +131,6 @@ function get_cs2(d,T,X,Y,p,u,do_radiation,xi) result(cs2)
  ! for Gamma_1, this does not assume u(rho,T) and P(rho,T) are thermodynamically
  ! consistent, which the fits for the ionisation state are not
  cs2 = dPdrho + dPdT*(p/d**2 - dudrho)/dudT
- if (do_radiation_local .and. present(xi)) cs2 = cs2 + 4.*xi/9.  ! need xi for Tgas\=Trad
 
 end function get_cs2
 
