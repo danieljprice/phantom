@@ -81,7 +81,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  use kernel,             only:radkern
  use part,               only:do_radiation
  use rho_profile,        only:rho_uniform,rho_polytrope,rho_piecewise_polytrope,rho_evrard,func,calc_mass_enc
- use eos,                only:gmw,get_mean_molecular_weight
+ use eos,                only:gmw
  use readwrite_mesa,     only:read_mesa,write_mesa
  use readwrite_kepler,   only:read_kepler_file
  use setsoftenedcore,    only:set_softened_core
@@ -156,14 +156,17 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
           eos_type = ieos
        endif
        regrid_core = (isoftcore==2)  ! uniform grid for the fixed-entropy softened region
+       ! keep the mu profile from the file, assuming full ionisation only where it is not given
+       if (.not.allocated(mu)) allocate(mu(size(r)),source=0.)
+       call fill_mu_from_composition(mu,Xfrac,Yfrac)
        mcore = mcore * umass / solarm ! mcore and rcore needed in solar units for set softened star
        rcore = rcore * udist / solarr
-       call set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,mcore,r,den,pres,mtab,Xfrac,Yfrac,ierr)
+       call set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,mcore,r,den,pres,mtab,Xfrac,Yfrac,mu,ierr)
        mcore = mcore * solarm / umass
        rcore = rcore * solarr / udist
        hsoft = rcore/radkern
 
-       call solve_uT_profiles(eos_type,r,den,pres,Xfrac,Yfrac,regrid_core,temp,en,mu)
+       call solve_uT_profiles(eos_type,r,den,pres,regrid_core,temp,en,mu)
        if (trim(outputfilename) == trim(input_profile)) call fatal('setup','softened profile '//&
           trim(outputfilename)//' would overwrite the input profile: set a different outputfilename')
        if (iprofile == iaton) then
@@ -222,11 +225,27 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
     Xfrac = X_in
     Yfrac = 1. - X_in - Z_in
  endif
+ call fill_mu_from_composition(mu,Xfrac,Yfrac)
+
+end subroutine read_star_profile
+
+!-----------------------------------------------------------------------
+!+
+!  set mean molecular weight from the composition, assuming full
+!  ionisation, wherever it has not been set (mu <= 0)
+!+
+!-----------------------------------------------------------------------
+subroutine fill_mu_from_composition(mu,Xfrac,Yfrac)
+ use eos, only:get_mean_molecular_weight
+ real, intent(inout) :: mu(:)
+ real, intent(in)    :: Xfrac(:),Yfrac(:)
+ integer :: i
+
  do i=1,size(mu)
     if (mu(i) <= 0.) mu(i) = get_mean_molecular_weight(Xfrac(i),1.-Xfrac(i)-Yfrac(i))
  enddo
 
-end subroutine read_star_profile
+end subroutine fill_mu_from_composition
 
 !-------------------------------------------------------------------------------
 !+
@@ -634,26 +653,26 @@ end subroutine set_star_thermalenergy
 
 !-----------------------------------------------------------------------
 !+
-!  Solve for u, T profiles given rho, P
+!  Solve for u, T profiles given rho, P and the mu profile
+!  (mu is used if ieos==2,12 and is an output if ieos==20)
 !+
 !-----------------------------------------------------------------------
-subroutine solve_uT_profiles(eos_type,r,den,pres,Xfrac,Yfrac,regrid_core,temp,en,mu)
- use eos,     only:get_mean_molecular_weight,calc_temp_and_ene
+subroutine solve_uT_profiles(eos_type,r,den,pres,regrid_core,temp,en,mu)
+ use eos,     only:calc_temp_and_ene
  use physcon, only:radconst,Rg
  integer,           intent(in)    :: eos_type
- real,              intent(in)    :: r(:),den(:),pres(:),Xfrac(:),Yfrac(:)
+ real,              intent(in)    :: r(:),den(:),pres(:)
  logical,           intent(in)    :: regrid_core
  real, allocatable, intent(inout) :: temp(:),en(:),mu(:)
  integer             :: i,ierr
  real                :: guessene,tempi,eni
 
- if (regrid_core) then  ! lengths of rho, P arrays have changed, so need to resize temp, en, and mu
-    deallocate(temp,en,mu)
-    allocate(temp(size(r)),en(size(r)),mu(size(r)))
+ if (regrid_core) then  ! lengths of rho, P arrays have changed, so need to resize temp and en
+    deallocate(temp,en)
+    allocate(temp(size(r)),en(size(r)))
  endif
 
  do i=1,size(r)
-    mu(i) = get_mean_molecular_weight(Xfrac(i),1.-Xfrac(i)-Yfrac(i))  ! only used in u, T calculation if ieos==2,12
     if (i==1) then
        guessene = 1.5*pres(i)/den(i)  ! initial guess
        tempi = min((3.*pres(i)/radconst)**0.25, pres(i)*mu(i)/(den(i)*Rg)) ! guess for temperature
