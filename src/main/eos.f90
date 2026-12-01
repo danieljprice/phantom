@@ -918,33 +918,40 @@ end function get_local_u_internal
 
 !-----------------------------------------------------------------------
 !+
-!  get u from rho, T
+!  get u from rho, T and mean molecular weight. Optional gamma_local
+!  overrides the global adiabatic index
 !+
 !-----------------------------------------------------------------------
-real function get_u_from_rhoT(rho,temp,eos_type,uguess) result(u)
+real function get_u_from_rhoT(rho,temp,mu,eos_type,gamma_local) result(u)
  use eos_mesa,         only:get_eos_u_from_rhoT_mesa
  use eos_idealplusrad, only:get_idealplusrad_enfromtemp
+ use eos_gasradrec,    only:calc_uP_from_rhoT_gasradrec
  use units,            only:unit_density,unit_ergg
  integer, intent(in) :: eos_type
- real,    intent(in) :: rho,temp
- real,    intent(in), optional :: uguess
+ real,    intent(in) :: rho,temp,mu
+ real,    intent(in), optional :: gamma_local
+ real :: pres_cgs,imu,gam
+
+ gam = gamma
+ if (present(gamma_local)) gam = gamma_local
 
  ! rho and u are in code units, temperature in K
  select case (eos_type)
  case(10) ! MESA EoS, tables are in cgs units
-    if (present(uguess)) then
-       call get_eos_u_from_rhoT_mesa(real(rho*unit_density),temp,u,real(uguess*unit_ergg))
-    else
-       call get_eos_u_from_rhoT_mesa(real(rho*unit_density),temp,u)
-    endif
+    call get_eos_u_from_rhoT_mesa(real(rho*unit_density),temp,u)
     u = u/unit_ergg
 
  case(12) ! ideal gas plus radiation
-    call get_idealplusrad_enfromtemp(real(rho*unit_density),temp,gmw,u)
+    call get_idealplusrad_enfromtemp(real(rho*unit_density),temp,mu,u)
+    u = u/unit_ergg
+
+ case(20) ! gas + radiation + recombination, at fixed composition
+    call calc_uP_from_rhoT_gasradrec(rho*unit_density,temp,X_in,1.-X_in-Z_in,u,pres_cgs,imu,&
+                                     do_radiation=do_radiation)
     u = u/unit_ergg
 
  case default
-    u = temp/(gmw*temperature_coef*(gamma-1.))
+    u = temp/(mu*temperature_coef*(gam-1.))
  end select
 
 end function get_u_from_rhoT
@@ -1380,23 +1387,22 @@ end function get_mean_molecular_weight
 ! (see comments for definition of u)
 !+
 !---------------------------------------------------------
-real function get_cv(cv_type,rho,u,mu_local,X_local,Z_local,gamma_local) result(cv)
+real function get_cv(cv_type,rho,u,mu,X_local,Z_local,gamma_local) result(cv)
  use mesa_microphysics, only:getvalue_mesa
  use units,             only:unit_ergg,unit_density
  use physcon,           only:Rg,radconst
  use eos_gasradrec,     only:equationofstate_gasradrec
  use ionization_mod,    only:get_erec_cveff
  integer, intent(in) :: cv_type
- real,    intent(in), optional :: rho,u,X_local,Z_local,mu_local,gamma_local
- real :: rho_cgs,u_cgs,temp,imu,X,Z,pres_cgs,cs_cgs,gamma_eff,mu,u_gasrec,cveff,erec,gam
+ real,    intent(in) :: rho,u,mu
+ real,    intent(in), optional :: X_local,Z_local,gamma_local
+ real :: rho_cgs,u_cgs,temp,imu,X,Z,pres_cgs,cs_cgs,gamma_eff,u_gasrec,cveff,erec,gam
 
  X = X_in
  Z = Z_in
- mu = gmw
  gam = gamma
  if (present(X_local)) X = X_local
  if (present(Z_local)) Z = Z_local
- if (present(mu_local)) mu = mu_local
  if (present(gamma_local)) gam = gamma_local
 
  select case (cv_type)

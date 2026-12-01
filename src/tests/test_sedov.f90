@@ -122,7 +122,7 @@ subroutine test_sedov(ntests,npass)
        temp = Tgas_from_ugas(enblast,gamma,gmw)
     endif
     cv_type = 0
-    cv = get_cv(cv_type)
+    cv = get_cv(cv_type,denszero,enblast,gmw)
     prblast  = gam1*cv*temp/(4./3.*pi*rblast**3)
     npart    = 0
 
@@ -142,7 +142,7 @@ subroutine test_sedov(ntests,npass)
        vxyzu(:,i) = 0.
        if ((xyzh(1,i)**2 + xyzh(2,i)**2 + xyzh(3,i)**2) < rblast*rblast) then
           cv_type = 0
-          cvi = get_cv(cv_type)
+          cvi = get_cv(cv_type,denszero,enblast,gmw)
           vxyzu(iu,i) = cvi*temp!prblast/(gam1*denszero)
        else
           vxyzu(iu,i) = 0.

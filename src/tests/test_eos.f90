@@ -404,7 +404,7 @@ subroutine test_hormone(ntests, npass)
        call equationofstate(ieos,ponrhoi,csound,rhocodei,0.,0.,0.,tempi,eni_code,&
                             mu_local=mu2,Xlocal=X,Zlocal=Z,gamma_local=gamma_eff)  ! mu and gamma_eff are outputs
        pres2 = ponrhoi * rhocodei * unit_pressure
-       cv2 = get_cv(20,rhocodei,eni_code,dum,X,Z)
+       cv2 = get_cv(20,rhocodei,eni_code,mu,X,Z)
        cv3 = eni_code/tempi
        call checkvalbuf(mu2,mu,tol,'mu from rho, u',nfail(1),ncheck(1),errmax(1),use_rel_tol)
        call checkvalbuf(tempi,Tgrid(j),tol,'T from rho, u',nfail(2),ncheck(2),errmax(2),use_rel_tol)
