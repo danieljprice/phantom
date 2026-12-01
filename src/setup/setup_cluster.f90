@@ -21,15 +21,15 @@ module setup
 !   - Temperature : *Temperature*
 !   - dist_fac    : *distance unit in pc*
 !   - iH2R_in     : *HII feedback algorithm id*
-!   - ieos_in     : *eq. of state (1: isothermal, 2: adiabatic, 8: barotropic, 21/22: HII region)*
+!   - ieos_in     : *eq. of state (1: isothermal, 2: adiabatic, 8: barotropic, 21: HII region)*
 !   - mass_fac    : *mass unit in Msun*
 !   - mu          : *mean molecular weight*
 !   - np          : *number of particles in sphere*
 !   - relax       : *relax the cloud?*
 !
 ! :Dependencies: HIIRegion, centreofmass, cooling, datafiles, dim, eos,
-!   infile_utils, io, kernel, mpidomain, options, part, physcon, prompting,
-!   ptmass, setup_params, setvfield, spherical, subgroup, timestep, units,
+!   infile_utils, io, kernel, mpidomain, part, physcon, prompting, ptmass,
+!   setup_params, setvfield, spherical, subgroup, timestep, units,
 !   utils_shuffleparticles, velfield
 !
  use dim, only:maxvxyzu,mhd
@@ -73,8 +73,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use mpidomain,    only:i_belong
  use HIIRegion,    only:iH2R
  use subgroup,     only:r_neigh
- use cooling,      only:Tfloor
- use options,      only:icooling
  use infile_utils, only:get_options,infile_exists
  use utils_shuffleparticles, only:shuffleparticles
  integer,          intent(in)    :: id
@@ -87,7 +85,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real,             intent(inout) :: time
  character(len=*), intent(in)    :: fileprefix
  integer                      :: i,ierr
- real                         :: r2,totmass,epotgrav,t_ff,psep
+ real                         :: r2,totmass,epotgrav,t_ff,psep,cs2
  character(len=20), parameter :: filevx = 'cube_v1.dat'
  character(len=20), parameter :: filevy = 'cube_v2.dat'
  character(len=20), parameter :: filevz = 'cube_v3.dat'
@@ -99,14 +97,18 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
 
  !--Set default values
  np          = size(xyzh(1,:))
- gamma       = 1.0           ! irrelevant for ieos = 1,8
+ gamma       = 5./3.         ! irrelevant for ieos = 1,8
  Temperature = 10.0          ! Temperature in Kelvin (required for polyK only)
  Rsink_au    = 5.            ! Sink radius [au]
  mu          = 2.46          ! Mean molecular weight (required for polyK only)
  relax       = .false.
  dist_fac    = 1.0
  mass_fac    = 1.0
- ieos_in     = 8
+ ieos_in     = 2
+ if (maxvxyzu < 4) then
+    gamma = 1.
+    ieos_in = 1
+ endif
 
  !--Read values from .setup
  call get_options(trim(fileprefix)//'.setup',id==master,ierr,&
@@ -117,7 +119,9 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  call set_units(dist=dist_fac*pc,mass=mass_fac*solarm,G=1.d0)
 
  !--Define remaining variables using the inputs
- polyk         = gamma*kboltz*Temperature/(mu*mass_proton_cgs)*(utime/udist)**2
+ cs2           = kboltz*Temperature/(mu*mass_proton_cgs)*(utime/udist)**2
+ polyk         = gamma*cs2
+ if (ieos_in == 21 .or. ieos==21) polyk = cs2
  rmax          = Rcloud_pc*(pc/udist)
  r2            = rmax*rmax
  totmass       = Mcloud_msun*(solarm/umass)
@@ -157,17 +161,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  call normalise_vfield(npart,vxyzu,ierr,ke=epotgrav)
  if (ierr /= 0) call fatal('setup','error normalising velocity field')
 
- if (maxvxyzu >= 4) then
-    if (gamma > 1.) then
-       vxyzu(4,:) = polyk/(gamma*(gamma-1.))
-    else
-       vxyzu(4,:) = 1.5*polyk
-    endif
-    ! the two phase HII model needs the adiabatic index of the gas; gamma is stored
-    ! in the dump, so it is set here and not only with a new .in file. polyk stays
-    ! the isothermal c_s^2 = kT/mu the HII eos expects
-    if (Mcloud_msun >= 1e4 .and. Rcloud_pc > 5.) gamma = 5./3.
- endif
+ if (maxvxyzu >= 4) vxyzu(4,:) = cs2/(gamma-1.)
 
  !--Setting the centre of mass of the cloud to be zero
  call reset_centreofmass(npart,xyzh,vxyzu)
@@ -192,11 +186,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
        use_regnbody    = .true.
        r_neigh         = 5e-2*h_acc
        f_crit_override = 3000.
-       if (maxvxyzu >= 4) then
-          gamma   = 5./3.
-          Tfloor  = 6.
-          icooling = 10  ! HII regions: two phase relaxation of the thermal energy
-       endif
     else
        r_crit        = 2.*h_acc
        icreate_sinks = 1
@@ -246,15 +235,16 @@ subroutine get_defaults_cluster(icluster,default_cluster)
     default_cluster = "Embedded cluster"
     Rcloud_pc   = 10.0    ! Input radius [pc]
     Mcloud_msun = 1.0d4   ! Input mass [Msun]
-    ieos_in     = 21      ! Isothermal equation of state + HII
+    ieos_in     = 21      ! two phase HII region eos (needs ISOTHERMAL=no)
     mass_fac    = 1.0d4   ! mass code unit: mass_fac * solarm
     dist_fac    = 1.0     ! distance code unit: dist_fac * pc
     Rsink_au    = 4000.   ! Sink radius [au]
     mu          = 2.35    ! mean molecular weight
     iH2R_in     = 1       ! switch HII regions
-    if (maxvxyzu >= 4) then
-       ieos_in = 2 ! Adiabatic equation of state + HII (with icooling=10)
-       Temperature = 40.
+    Temperature = 10.
+    if (maxvxyzu < 4) then
+       ieos_in = 1        ! no HII regions without the thermal energy
+       iH2R_in = 0
     endif
  case(2)
     ! Bate (2009, 2012)
@@ -303,7 +293,7 @@ subroutine get_input_from_prompts()
  call prompt('Enter the temperature of the cloud (used for initial sound speed)',Temperature)
  call prompt('Enter the mean molecular weight (used for initial sound speed)',mu)
  call prompt('Do you want to relax the cloud?',relax)
- if (maxvxyzu < 4) call prompt('Enter the EOS id (1: isothermal, 8: barotropic, 21: HII region expansion)',ieos_in)
+ if (maxvxyzu < 4) call prompt('Enter the EOS id (1: isothermal, 8: barotropic)',ieos_in)
 
 end subroutine get_input_from_prompts
 !----------------------------------------------------------------
@@ -331,7 +321,7 @@ subroutine write_setupfile(filename)
  write(iunit,"(/,a)") '# options for initial sound speed'
  call write_inopt(Temperature,'Temperature','Temperature',iunit)
  call write_inopt(mu,'mu','mean molecular weight',iunit)
- call write_inopt(ieos_in,'ieos_in','eq. of state (1: isothermal, 2: adiabatic, 8: barotropic, 21/22: HII region)'//&
+ call write_inopt(ieos_in,'ieos_in','eq. of state (1: isothermal, 2: adiabatic, 8: barotropic, 21: HII region)'//&
                    ' [if .in file does not exist]',iunit)
  write(iunit,"(/,a)") '# options for sink particles'
  call write_inopt(Rsink_au,'Rsink_au','sink radius in au',iunit)
