@@ -181,7 +181,8 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
           call read_mesa(outputfilename,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
        endif
        profile_filename = outputfilename
-       if (iprofile == ikepler) call regrid_composition(composition,r_orig,r,rcore)
+       ! put the composition table onto the softened grid (read errors are reported below)
+       if (ierr == 0 .and. iprofile == ikepler) call regrid_composition(composition,r_orig,r,rcore)
     else
        if (iprofile == imesa) then
           call read_mesa(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
@@ -734,15 +735,15 @@ end subroutine solve_uT_profiles
 function get_softened_profile_filename(input_profile) result(filename)
  use fileutils, only:basename
  character(len=*), intent(in) :: input_profile
- character(len=120) :: filename
+ character(len=:), allocatable :: filename
  integer :: n
 
- filename = basename(input_profile)
- n = len_trim(filename)
+ filename = trim(basename(input_profile))
+ n = len(filename)
  if (n > 5 .and. filename(max(n-4,1):n) == '.data') then
     filename = filename(1:n-5)//'-softened.data'
  else
-    filename = trim(filename)//'.softened'
+    filename = filename//'.softened'
  endif
 
 end function get_softened_profile_filename
