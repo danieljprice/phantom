@@ -44,7 +44,7 @@ subroutine set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,
  real,              intent(inout) :: rcore,mcore
  real, allocatable, intent(inout) :: r(:),den(:),m(:),pres(:),X(:),Y(:),mu(:)
  integer             :: core_index,ierr,npts,Ncore
- real                :: Xcore,Zcore,mucore,rc
+ real                :: Xcore,Ycore,Zcore,mucore,rc
  logical             :: isort_decreasing,iexclude_core_mass
  real, allocatable   :: r1(:),den1(:),pres1(:),m1(:),X1(:),Y1(:),mu1(:)
 
@@ -76,16 +76,13 @@ subroutine set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,
  ! set fixed composition (X, Z, mu) of softened region (take on values at the core boundary)
  rc = rcore*solarr ! convert to cm
  Xcore = yinterp(X,r,rc)
- Zcore = 1.-Xcore-yinterp(Y,r,rc)
+ Ycore = yinterp(Y,r,rc)
+ Zcore = 1.-Xcore-Ycore
  mucore = yinterp(mu,r,rc)
  gmw = mucore  ! global mu, used for the whole star if composition is not variable
 
  write(*,'(1x,3(a,f7.5),a,g10.3,a)') 'Using composition at core boundary: X = ',Xcore, &
                                      ', Z = ',Zcore,', mu = ',mucore,' rc = ',rc/solarr,' Rsun'
- call interpolator(r,rc,core_index)  ! find index of core
- X(1:core_index) = Xcore
- Y(1:core_index) = yinterp(Y,r,rc)
- mu(1:core_index) = mucore
  if (eos_type==10) then
     X_in = Xcore
     Z_in = Zcore
@@ -105,12 +102,16 @@ subroutine set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,
     Y1 = Y
     mu1 = mu
     Ncore = 5000  ! number of grid points in softened region (hardwired for now)
-    call calc_regrid_core(Ncore,core_index,r1,den1,pres1,m1,X1,Y1,mu1,r,den,pres,m,X,Y,mu)
-    ! softened region has the composition at the core boundary
-    X(1:core_index) = Xcore
-    Y(1:core_index) = Y(core_index)
-    mu(1:core_index) = mucore
+    call calc_regrid_core(Ncore,rc,r1,den1,pres1,m1,X1,Y1,mu1,r,den,pres,m,X,Y,mu)
+    core_index = Ncore  ! the regridded core ends exactly at rc
+ else
+    call interpolator(r,rc,core_index)  ! find index of the zone closest to rc
  endif
+
+ ! softened region has the composition at the core boundary
+ X(1:core_index)  = Xcore
+ Y(1:core_index)  = Ycore
+ mu(1:core_index) = mucore
 
  ! call core-softening subroutines
  select case(isoftcore) ! choose type of core-softening
@@ -141,36 +142,41 @@ end subroutine set_softened_core
 !-----------------------------------------------------------------------
 !+
 !  Increase number of grid points in softened region to help converge in
-!  shooting. Currently, use linear grid points
+!  shooting. Currently, use linear grid points, ending exactly at the
+!  core radius, with the original profile interpolated onto them. The
+!  original grid points outside the core radius are retained
 !
 !  Ncore: No. of grid points to use in softened region
+!  rc:    core radius (cm)
 !+
 !-----------------------------------------------------------------------
-subroutine calc_regrid_core(Ncore,icore,r1,den1,pres1,m1,X1,Y1,mu1,r2,den2,pres2,m2,X2,Y2,mu2)
+subroutine calc_regrid_core(Ncore,rc,r1,den1,pres1,m1,X1,Y1,mu1,r2,den2,pres2,m2,X2,Y2,mu2)
  use table_utils, only:yinterp
- integer,           intent(in)    :: Ncore
- integer,           intent(inout) :: icore
- real,              intent(in)    :: r1(:),den1(:),pres1(:),m1(:),X1(:),Y1(:),mu1(:)
- real, allocatable, intent(out)   :: r2(:),den2(:),pres2(:),m2(:),X2(:),Y2(:),mu2(:)
- integer                        :: npts,npts_old,i
- real                           :: dr
+ integer,           intent(in)  :: Ncore
+ real,              intent(in)  :: rc
+ real,              intent(in)  :: r1(:),den1(:),pres1(:),m1(:),X1(:),Y1(:),mu1(:)
+ real, allocatable, intent(out) :: r2(:),den2(:),pres2(:),m2(:),X2(:),Y2(:),mu2(:)
+ integer :: npts,npts_old,nenv,ienv,i
+ real    :: dr
 
+ ! original points outside the core radius (r1 increases outwards)
  npts_old = size(r1)
- npts = npts_old - icore + Ncore
+ nenv = count(r1 > rc)
+ ienv = npts_old - nenv + 1
+ npts = Ncore + nenv
 
  allocate(r2(npts),den2(npts),pres2(npts),m2(npts),X2(npts),Y2(npts),mu2(npts))
- r2(Ncore:npts)    = r1(icore:npts_old)
- den2(Ncore:npts)  = den1(icore:npts_old)
- pres2(Ncore:npts) = pres1(icore:npts_old)
- m2(Ncore:npts)    = m1(icore:npts_old)
- X2(Ncore:npts)    = X1(icore:npts_old)
- Y2(Ncore:npts)    = Y1(icore:npts_old)
- mu2(Ncore:npts)   = mu1(icore:npts_old)
+ r2(Ncore+1:npts)    = r1(ienv:npts_old)
+ den2(Ncore+1:npts)  = den1(ienv:npts_old)
+ pres2(Ncore+1:npts) = pres1(ienv:npts_old)
+ m2(Ncore+1:npts)    = m1(ienv:npts_old)
+ X2(Ncore+1:npts)    = X1(ienv:npts_old)
+ Y2(Ncore+1:npts)    = Y1(ienv:npts_old)
+ mu2(Ncore+1:npts)   = mu1(ienv:npts_old)
 
- ! Set uniform r grid in softened region, ending at the zone closest to rcore,
- ! interpolating the original profile onto it
- dr = r1(icore)/real(Ncore)
- do i = 1,Ncore-1
+ ! uniform r grid in softened region ending at rc, interpolating the original profile
+ dr = rc/real(Ncore)
+ do i = 1,Ncore
     r2(i)    = real(i)*dr
     den2(i)  = yinterp(den1,r1,r2(i))
     pres2(i) = yinterp(pres1,r1,r2(i))
@@ -179,8 +185,7 @@ subroutine calc_regrid_core(Ncore,icore,r1,den1,pres1,m1,X1,Y1,mu1,r2,den2,pres2
     Y2(i)    = yinterp(Y1,r1,r2(i))
     mu2(i)   = yinterp(mu1,r1,r2(i))
  enddo
-
- icore = Ncore
+ r2(Ncore) = rc  ! avoid round-off in the endpoint
 
 end subroutine calc_regrid_core
 

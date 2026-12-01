@@ -160,7 +160,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
        ! keep the mu profile from the file, assuming full ionisation only where it is not given
        if (.not.allocated(mu)) allocate(mu(size(r)),source=0.)
        call fill_mu_from_composition(mu,Xfrac,Yfrac)
-       if (iprofile == ikepler) r_orig = r/udist  ! original grid of the composition table, in code units
+       r_orig = r/udist  ! original grid, in code units, used to regrid the composition table
        mcore = mcore * umass / solarm ! mcore and rcore needed in solar units for set softened star
        rcore = rcore * udist / solarr
        call set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,mcore,r,den,pres,mtab,Xfrac,Yfrac,mu,ierr)
@@ -254,21 +254,31 @@ end subroutine fill_mu_from_composition
 !+
 !  interpolate a composition table (one column per species) from its
 !  original radial grid onto the grid of the softened profile, giving
-!  the softened region (r < rcore) the composition at the core boundary
+!  the softened region the composition at the core boundary. As in
+!  set_softened_core, the softened region extends to the zone closest
+!  to rcore
 !+
 !-----------------------------------------------------------------------
 subroutine regrid_composition(composition,r_old,r_new,rcore)
- use table_utils, only:yinterp
+ use table_utils, only:yinterp,interpolator
  real, allocatable, intent(inout) :: composition(:,:)
  real,              intent(in)    :: r_old(:),r_new(:),rcore
  real, allocatable :: comp_old(:,:)
- integer :: i,j
+ integer :: i,j,icore
+ real    :: rbound
+
+ call interpolator(r_new,rcore,icore)
+ rbound = r_new(icore)
 
  call move_alloc(composition,comp_old)
  allocate(composition(size(r_new),size(comp_old,2)))
  do j=1,size(comp_old,2)
     do i=1,size(r_new)
-       composition(i,j) = yinterp(comp_old(:,j),r_old,max(r_new(i),rcore))
+       if (r_new(i) <= rbound) then
+          composition(i,j) = yinterp(comp_old(:,j),r_old,rcore)
+       else
+          composition(i,j) = yinterp(comp_old(:,j),r_old,r_new(i))
+       endif
     enddo
  enddo
 

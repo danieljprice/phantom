@@ -49,6 +49,9 @@ subroutine test_setstar(ntests,npass)
  call test_spin_options(ntests,npass)
  call test_convective_stability(ntests,npass)
 
+ ! test that the regridded softened core ends exactly at the core radius
+ call test_regrid_core(ntests,npass)
+
  ! test that a star moved onto a circular orbit is set corotating
  call test_shift_star_corotate(ntests,npass)
 
@@ -65,6 +68,53 @@ subroutine test_setstar(ntests,npass)
  call test_read_aton(ntests,npass)
 
 end subroutine test_setstar
+
+!-----------------------------------------------------------------------
+!+
+!   Check that the uniform grid in the softened core ends exactly at the
+!   requested core radius, with the profile interpolated there, and that
+!   only the original grid points outside the core radius are retained.
+!   Profiles are linear in r, so linear interpolation is exact
+!+
+!-----------------------------------------------------------------------
+subroutine test_regrid_core(ntests,npass)
+ use setsoftenedcore, only:calc_regrid_core
+ use table_utils,     only:linspace
+ use io,              only:id,master
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: npts = 10, Ncore = 100
+ real,    parameter :: rc_test(2) = (/4.6e10,4.e10/)  ! between grid points (nearer 5e10), and on a grid point
+ character(len=*), parameter :: label(2) = (/'rc between grid points','rc on a grid point    '/)
+ real, allocatable :: r2(:),den2(:),pres2(:),m2(:),X2(:),Y2(:),mu2(:)
+ real    :: r1(npts),den1(npts),pres1(npts),m1(npts),X1(npts),Y1(npts),mu1(npts),rc,frac
+ integer :: i,nfail(7)
+
+ if (id==master) write(*,"(/,a,/)") '--> testing regrid of softened core'
+
+ call linspace(r1,1.e10,1.e11)
+ call linspace(den1,9.,0.)
+ call linspace(pres1,2.,20.)
+ call linspace(m1,3.,30.)
+ call linspace(X1,0.74,0.65)
+ call linspace(Y1,0.24,0.33)
+ call linspace(mu1,0.62,0.8)
+
+ do i=1,size(rc_test)
+    rc = rc_test(i)
+    frac = (rc - r1(1))/(r1(npts) - r1(1))  ! fractional position of rc along the linear profiles
+    call calc_regrid_core(Ncore,rc,r1,den1,pres1,m1,X1,Y1,mu1,r2,den2,pres2,m2,X2,Y2,mu2)
+    nfail = 0
+    call checkval(size(r2),Ncore+count(r1 > rc),0,nfail(1),'number of points, '//trim(label(i)))
+    call checkval(r2(Ncore),rc,0.,nfail(2),'core grid ends at rc, '//trim(label(i)))
+    call checkval(den2(Ncore),9.*(1.-frac),1.e-14,nfail(3),'density at rc, '//trim(label(i)))
+    call checkval(m2(Ncore),3.+27.*frac,1.e-14,nfail(4),'mass at rc, '//trim(label(i)))
+    call checkval(mu2(Ncore),0.62+0.18*frac,1.e-14,nfail(5),'mu at rc, '//trim(label(i)))
+    call checkval(count(r1 > rc),r2(Ncore+1:),pack(r1,r1 > rc),0.,nfail(6),'envelope points retained, '//trim(label(i)))
+    call checkval(count(r2(2:) <= r2(1:size(r2)-1)),0,0,nfail(7),'radius increasing, '//trim(label(i)))
+    call update_test_scores(ntests,nfail,npass)
+ enddo
+
+end subroutine test_regrid_core
 
 !-----------------------------------------------------------------------
 !+
