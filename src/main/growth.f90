@@ -36,7 +36,7 @@ module growth
 !   - vfragout      : *outward fragmentation threshold in m/s*
 !
 ! :Dependencies: checkconserved, dim, dust, eos, externalforces,
-!   infile_utils, io, orbital_freq, options, part, physcon, table_utils,
+!   infile_utils, io, options, orbital_freq, part, physcon, table_utils,
 !   timestep, units, viscosity
 !
  use units,        only:udist,umass,utime,unit_density,unit_velocity

@@ -17,8 +17,8 @@ module moddump
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: dim, dust, dust_formation, growth, io, orbital_freq,
-!   options, part, physcon, units
+! :Dependencies: dim, dust, dust_formation, growth, io, options,
+!   orbital_freq, part, physcon, units
 !
  implicit none
  character(len=*), parameter, public :: moddump_flags = ''

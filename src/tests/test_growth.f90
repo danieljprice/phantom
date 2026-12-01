@@ -15,7 +15,7 @@ module testgrowth
 ! :Runtime parameters: None
 !
 ! :Dependencies: boundary, checksetup, deriv, dim, dust, energies, eos,
-!   growth, io, kernel, mpidomain, mpiutils, orbital_freq, options, part,
+!   growth, io, kernel, mpidomain, mpiutils, options, orbital_freq, part,
 !   physcon, step_lf_global, testdust, testutils, timestep, unifdis, units
 !
  use testutils, only:checkval,update_test_scores

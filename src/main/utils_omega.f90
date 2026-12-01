@@ -12,7 +12,7 @@ module orbital_freq
 !
 ! :References: None
 !
-! :Owner: Not Committed Yet
+! :Owner: Daniel Price
 !
 ! :Runtime parameters:
 !   - iomega      : *Omega from (0=origin,1=one sink,2=all sinks,3=stellar wind)*

@@ -86,7 +86,7 @@ module setup
 ! :Dependencies: boundary, centreofmass, datafiles, dim, eos,
 !   eos_stamatellos, extern_binary, extern_corotate, extern_lensethirring,
 !   externalforces, fileutils, grids_for_setup, growth, infile_utils, io,
-!   io_control, kernel, memory, mpidomain, mpiutils, orbital_freq, options,
+!   io_control, kernel, memory, mpidomain, mpiutils, options, orbital_freq,
 !   orbits, part, partinject, physcon, prompting, radiation_utils,
 !   set_dust, set_dust_options, setbinary, setdisc, sethier_utils,
 !   sethierarchical, setorbit, setunits, shock_capturing, spherical,
