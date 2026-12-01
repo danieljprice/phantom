@@ -105,6 +105,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  real,                           intent(in)    :: hfact
  integer :: ierr,eos_type
  logical :: calc_polyk,iexist,regrid_core
+ real, allocatable :: r_orig(:)
  procedure(func), pointer :: get_dPdrho
  !
  ! set up tabulated density profile
@@ -159,6 +160,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
        ! keep the mu profile from the file, assuming full ionisation only where it is not given
        if (.not.allocated(mu)) allocate(mu(size(r)),source=0.)
        call fill_mu_from_composition(mu,Xfrac,Yfrac)
+       if (iprofile == ikepler) r_orig = r/udist  ! original grid of the composition table, in code units
        mcore = mcore * umass / solarm ! mcore and rcore needed in solar units for set softened star
        rcore = rcore * udist / solarr
        call set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,mcore,r,den,pres,mtab,Xfrac,Yfrac,mu,ierr)
@@ -179,6 +181,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
           call read_mesa(outputfilename,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
        endif
        profile_filename = outputfilename
+       if (iprofile == ikepler) call regrid_composition(composition,r_orig,r,rcore)
     else
        if (iprofile == imesa) then
           call read_mesa(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
@@ -217,8 +220,8 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  !
  if (all(mtab(1:npts) < tiny(0.))) call calc_mass_enc(npts,r,den,mtab=mtab(1:npts))
  if (.not.allocated(mu)) then
-    allocate(mu(size(r)))
-    mu = gmw
+    allocate(mu(size(r)),source=gmw)
+    if (iprofile == ikepler) mu = 0.  ! set from the composition read from file
  endif
  if (.not.allocated(Xfrac)) then
     allocate(Xfrac(size(r)),Yfrac(size(r)))
@@ -246,6 +249,30 @@ subroutine fill_mu_from_composition(mu,Xfrac,Yfrac)
  enddo
 
 end subroutine fill_mu_from_composition
+
+!-----------------------------------------------------------------------
+!+
+!  interpolate a composition table (one column per species) from its
+!  original radial grid onto the grid of the softened profile, giving
+!  the softened region (r < rcore) the composition at the core boundary
+!+
+!-----------------------------------------------------------------------
+subroutine regrid_composition(composition,r_old,r_new,rcore)
+ use table_utils, only:yinterp
+ real, allocatable, intent(inout) :: composition(:,:)
+ real,              intent(in)    :: r_old(:),r_new(:),rcore
+ real, allocatable :: comp_old(:,:)
+ integer :: i,j
+
+ call move_alloc(composition,comp_old)
+ allocate(composition(size(r_new),size(comp_old,2)))
+ do j=1,size(comp_old,2)
+    do i=1,size(r_new)
+       composition(i,j) = yinterp(comp_old(:,j),r_old,max(r_new(i),rcore))
+    enddo
+ enddo
+
+end subroutine regrid_composition
 
 !-------------------------------------------------------------------------------
 !+
@@ -770,6 +797,9 @@ end subroutine find_dense_core
 !                   at rcore, i.e. rcore > radkern*h(rcore)
 !   rcore_rec     : as above but with hsoft > 2h(rcore)
 !
+!  rcore_min and rcore_rec are returned as zero if they cannot be
+!  attained with np particles anywhere in the profile.
+!
 !  The smoothing length is estimated from the density of the original
 !  profile, h = hfact*(mpart/rho)^(1/3). The local density is used because
 !  almost all of the mass inside rcore is given to the sink when the core
@@ -800,8 +830,8 @@ subroutine get_core_softening_hints(r,m,den,np,hfact,r_core,m_core,rcore_min,rco
  if (mpart > 0.) where (r > r_core .and. den > 0.) ratio = r/(radkern*hfact*(mpart/den)**(1./3.))
  ipeak = maxloc(ratio,1)
 
- rcore_min = r(ipeak)
- rcore_rec = r(ipeak)
+ rcore_min = 0.
+ rcore_rec = 0.
  do i=ipeak,1,-1
     if (ratio(i) < 1.) exit
     rcore_min = r(i)
@@ -810,8 +840,8 @@ subroutine get_core_softening_hints(r,m,den,np,hfact,r_core,m_core,rcore_min,rco
     if (ratio(i) < 2.) exit
     rcore_rec = r(i)
  enddo
- rcore_min = max(rcore_min,r_core)
- rcore_rec = max(rcore_rec,rcore_min)
+ if (rcore_min > 0.) rcore_min = max(rcore_min,r_core)
+ if (rcore_rec > 0.) rcore_rec = max(rcore_rec,rcore_min)
 
 end subroutine get_core_softening_hints
 
@@ -850,6 +880,10 @@ subroutine print_core_softening_hints(r,m,den,np,hfact,rcore,mcore)
  if (rcore > 0. .and. rcore < rcore_min) then
     msg = ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//' Rsun unresolved with np = '//&
           formatint(np)//' particles, need rcore > '//formatreal(rcore_min/solarr,sigfigs=3)
+    write(*,"(/,a)") msg
+ elseif (rcore > 0. .and. rcore_min <= 0.) then
+    msg = ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//' Rsun unresolved with np = '//&
+          formatint(np)//' particles'
     write(*,"(/,a)") msg
  endif
  if (mcore > m(size(m))) write(*,"(/,a)") ' WARNING: mcore > stellar mass'
@@ -892,7 +926,7 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
  real, parameter   :: tol = 1.e-3  ! ignore regions where the buoyancy of a rising parcel is < tol
  real, allocatable :: gamma1(:),buoy(:),superad(:)
  real    :: buoyreg,underdense,superad_max
- integer :: i,n,istart,ierr,nskip,nempty
+ integer :: i,n,istart,ierr,nskip,nempty,neval
  character(len=13) :: criterion
  character(len=200) :: msg  ! formatted before writing, since formatreal does an internal write
 
@@ -915,10 +949,6 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
                            X_local=Xfrac(i),Z_local=1.-Xfrac(i)-Yfrac(i))
     if (ierr /= 0) nskip = nskip + 1
  enddo
- if (nskip + nempty==n) then
-    write(*,"(/,a,i0,/)") ' Convective stability check not available for ieos=',ieos
-    return
- endif
 
  ! log density contrast acquired by a parcel displaced adiabatically from zone i to i+1:
  ! positive if the parcel is less dense than its surroundings (buoyant). Dividing by the
@@ -926,14 +956,21 @@ subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,
  ! nabla - nabla_ad for an ideal gas of uniform composition
  buoy = 0.
  superad = 0.
+ neval = 0
  do i=1,n-1
     if (min(gamma1(i),gamma1(i+1),den(i),den(i+1),pres(i),pres(i+1)) <= 0.) cycle
     if (pres(i+1)==pres(i)) cycle
+    neval = neval + 1
     buoy(i) = log(den(i+1)/den(i)) - log(pres(i+1)/pres(i))/(0.5*(gamma1(i) + gamma1(i+1)))
     superad(i) = buoy(i)/abs(log(pres(i+1)/pres(i)))
     if (r(i+1) < r(i)) buoy(i) = -buoy(i)  ! profile ordered surface to centre
     if (r(i+1) < r(i)) superad(i) = -superad(i)
  enddo
+ ! no interface between valid zones where the gradient could be evaluated
+ if (neval==0) then
+    write(*,"(/,a,i0,/)") ' Convective stability check not available for ieos=',ieos
+    return
+ endif
 
  criterion = 'Schwarzschild'
  if (maxval(mu(1:n)) - minval(mu(1:n)) > epsilon(0.)*maxval(mu(1:n))) criterion = 'Ledoux'

@@ -45,7 +45,6 @@ subroutine set_fixedS_softened_core(eos_type,mcore,rcore,rho,r,pres,m,mucore,ier
  real                 :: mc,msoft,rc
  integer              :: icore,iverbose
 
- ierr = 0
  rc = rcore*solarr  ! convert to cm
  mc = mcore*solarm  ! convert to g
  call interpolator(r,rc,icore)  ! find index in r closest to rc
@@ -75,13 +74,14 @@ subroutine set_fixedS_softened_core(eos_type,mcore,rcore,rho,r,pres,m,mucore,ier
  allocate(pres_alloc(0:icore+1))
  pres_alloc(icore:icore+1) = pres(icore:icore+1)
  iverbose = 0
- call calc_rho_and_pres(r_alloc,mc,m(icore),rho_alloc,pres_alloc,mucore,iverbose)
+ call calc_rho_and_pres(r_alloc,mc,m(icore),rho_alloc,pres_alloc,mucore,iverbose,ierr)
  mcore = mc / solarm
  write(*,'(1x,a,f12.5,a)') 'Obtained core mass of ',mcore,' Msun'
  write(*,'(1x,a,f12.5,a)') 'Softened mass is ',m(icore)/solarm-mcore,' Msun'
- ! a shot that stops early (negative mass or pressure inversion) leaves the inner zones unset
- if (any(rho_alloc(1:icore) <= 0.)) call fatal('setup','fixed entropy softened core did not reach '//&
-    'the centre: try a different rcore or initial mcore')
+ ! a shot that stops early (negative mass or pressure inversion) did not reach the centre
+ if (ierr == ierr_mass .or. ierr == ierr_pres .or. any(rho_alloc(1:icore) <= 0.)) &
+    call fatal('setup','fixed entropy softened core did not reach the centre: try a different rcore or initial mcore')
+ ierr = 0  ! a density inversion in the final shot is not an error
  rho(1:icore)  = rho_alloc(1:icore)
  pres(1:icore) = pres_alloc(1:icore)
  call calc_mass_from_rho(r(1:icore),rho(1:icore),m(1:icore))
@@ -94,14 +94,15 @@ end subroutine set_fixedS_softened_core
 !  Returns softened core profile with fixed entropy
 !+
 !-----------------------------------------------------------------------
-subroutine calc_rho_and_pres(r,mcore,mh,rho,pres,mucore,iverbose)
+subroutine calc_rho_and_pres(r,mcore,mh,rho,pres,mucore,iverbose,ierr)
  use eos, only:entropy
  real, allocatable, intent(in)    :: r(:)
  integer,           intent(in)    :: iverbose
+ integer,           intent(out)   :: ierr  ! status of the final shot
  real,              intent(in)    :: mh,mucore
  real,              intent(inout) :: mcore
  real, allocatable, intent(inout) :: rho(:),pres(:)
- integer                                        :: Nmax,it,ierr
+ integer                                        :: Nmax,it
  real                                           :: Sc,mass,mold,msoft,fac,mu
  integer, parameter :: it_max = 5001
 

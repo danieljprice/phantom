@@ -733,6 +733,7 @@ subroutine set_star_interactive(star)
  use units,         only:in_code_units
  type(star_t), intent(inout) :: star
  integer :: i
+ logical :: have_hints
 
  ! Select sphere & set default values
  do i = 0, nprofile_opts
@@ -765,7 +766,7 @@ subroutine set_star_interactive(star)
  select case (star%iprofile)
  case(imesa,ikepler,iaton)
     star%outputfilename = get_softened_profile_filename(star%input_profile)
-    call set_core_defaults_from_profile(star)
+    call set_core_defaults_from_profile(star,have_hints)
     print*,'Soften the core density profile and add a sink particle core?'
     print "(3(/,a))",'0: Do not soften profile', &
                      '1: Use cubic softened density profile', &
@@ -806,7 +807,7 @@ subroutine set_star_interactive(star)
     case(2)
        star%isinkcore = .true. ! Create sink particle core automatically
        print*,'Specify core radius and initial guess for mass of sink particle core'
-       print*,'(defaults are suggested from the input profile, see hints above)'
+       if (have_hints) print*,'(defaults are suggested from the input profile, see hints above)'
        call prompt('Enter core radius (e.g. 0.1*rsun): ',star%rcore)
        call prompt('Enter guess for core mass (e.g. 0.1*Msun): ',star%mcore)
        call prompt('Enter sink particle luminosity (e.g. 1.*lsun',star%lcore)
@@ -824,10 +825,11 @@ end subroutine set_star_interactive
 !+
 !  read the input MESA profile and use it to set sensible defaults
 !  for the core softening radius, core mass and sink softening length,
-!  printing hints on how to choose these
+!  printing hints on how to choose these. have_hints is returned as
+!  false if no defaults could be suggested
 !+
 !-----------------------------------------------------------------------
-subroutine set_core_defaults_from_profile(star)
+subroutine set_core_defaults_from_profile(star,have_hints)
  use setstar_utils,  only:get_core_softening_hints,print_core_softening_hints
  use readwrite_mesa, only:read_mesa
  use eos,            only:X_in,Z_in
@@ -835,20 +837,24 @@ subroutine set_core_defaults_from_profile(star)
  use units,          only:udist,umass
  use io,             only:formatreal
  type(star_t), intent(inout) :: star
+ logical,      intent(out)   :: have_hints
  real, allocatable :: r(:),den(:),pres(:),mtab(:),en(:),temp(:),Xfrac(:),Yfrac(:),mu(:)
  real    :: Mstar,r_core,m_core,rcore_min,rcore_rec
  integer :: ierr
 
+ have_hints = .false.
  if (star%iprofile /= imesa) return
  call read_mesa(star%input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits=.true.)
  if (ierr /= 0) return
 
  call print_core_softening_hints(r,mtab,den,star%np,hfact_default,0.,0.)
  call get_core_softening_hints(r,mtab,den,star%np,hfact_default,r_core,m_core,rcore_min,rcore_rec)
+ if (rcore_rec <= 0.) return  ! recommended core radius not attainable with np particles
  ! defaults given in code units
  star%rcore = formatreal(rcore_rec/udist,sigfigs=3)
  star%hsoft = formatreal(rcore_rec/udist/radkern,sigfigs=3)
  if (m_core > 0.) star%mcore = formatreal(m_core/umass,sigfigs=3)
+ have_hints = .true.
 
 end subroutine set_core_defaults_from_profile
 

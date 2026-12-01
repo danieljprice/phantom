@@ -186,9 +186,10 @@ function formatreal8(val,precision,sigfigs,width) result(string)
     if (val == 0.) then
        tmp = '0'
     elseif (abs(val) >= 1.e-2 .and. abs(val) < 1.e3) then
-       ndec = max(0,sigfigs - 1 - floor(log10(abs(val))))  ! decimal places for sigfigs significant figures
-       if (ndec == 0) then
-          write(tmp,"(i0)",iostat=ierr) nint(val)
+       ndec = sigfigs - 1 - floor(log10(abs(val)))  ! decimal places for sigfigs significant figures
+       if (ndec <= 0) then
+          ! round to the nearest 10**(-ndec), e.g. 123 -> 120 for sigfigs=2
+          write(tmp,"(i0)",iostat=ierr) nint(val/10.d0**(-ndec))*10**(-ndec)
        else
           write(fmtstring,"('(f0.',i0,')')") ndec
           write(tmp,fmtstring,iostat=ierr) val

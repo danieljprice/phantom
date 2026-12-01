@@ -387,7 +387,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
     cgseni       = eni * unit_ergg
     call get_idealplusrad_temp(cgsrhoi,cgseni,mui,temperaturei,ierr)
     call get_idealplusrad_pres(cgsrhoi,temperaturei,mui,cgspresi)
-    call get_idealplusrad_spsoundi(cgsrhoi,cgspresi,cgseni,spsoundi,gammai)
+    call get_idealplusrad_spsoundi(cgsrhoi,cgspresi,cgseni,temperaturei,mui,spsoundi,gammai)
     if (present(gamma_local)) gamma_local = gammai ! gamma is an output
     spsoundi = spsoundi / unit_velocity
     presi    = cgspresi / unit_pressure
