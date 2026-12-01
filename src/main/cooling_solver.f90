@@ -27,7 +27,7 @@ module cooling_solver
 !   - relax_stefan   : *radiative relaxation (1=on/0=off)*
 !   - shock_problem  : *piecewise formulation for analytic shock solution (1=on/0=off)*
 !
-! :Dependencies: cooling_functions, infile_utils, io, physcon, timestep,
+! :Dependencies: cooling_functions, eos, infile_utils, io, physcon, timestep,
 !   units
 !
  use cooling_functions, only:bowen_Cprime,lambda_shock_cgs,T0_value,T1_factor
@@ -55,10 +55,16 @@ contains
 !+
 !-----------------------------------------------------------------------
 subroutine init_cooling_solver(ierr)
- use io, only:error
+ use io,  only:error
+ use eos, only:ieos,eos_is_non_ideal
  integer, intent(out) :: ierr
 
  ierr = 0
+ !the solvers need u(rho,T), which is only implemented for these non-ideal equations of state
+ if (eos_is_non_ideal(ieos) .and. all(ieos /= [10,12,20])) then
+    call error(label,'cooling library not implemented for this equation of state',var='ieos',ival=ieos)
+    ierr = 3
+ endif
  !you can't have cool_relaxation_Stefan and cool_relaxation_Bowen at the same time
  if (relax_Bowen == 1 .and. relax_Stefan == 1) then
     call error(label,'you can"t have bowen and stefan cooling at the same time')
@@ -76,20 +82,24 @@ end subroutine init_cooling_solver
 !-----------------------------------------------------------------------
 !+
 !   Get right hand side of energy equation for the desired
-!   cooling prescription and choice of solver
+!   cooling prescription and choice of solver. The Townsend (2009)
+!   exact method assumes u is proportional to T, so for non-ideal
+!   equations of state we use the implicit solver instead
 !+
 !-----------------------------------------------------------------------
-subroutine energ_cooling_solver(ui,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
+subroutine energ_cooling_solver(ui,Tgas,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
+ use eos, only:ieos,eos_is_non_ideal
  real, intent(in)  :: ui,rho,dt                ! in code units
+ real, intent(in)  :: Tgas                     ! gas temperature from the equation of state
  real, intent(in)  :: Tdust,mu,gamma,K2,kappa  ! in cgs
  real, intent(out) :: dudt                     ! in code units
 
- if (icool_method == 2) then
+ if (icool_method == 2 .and. .not.eos_is_non_ideal(ieos)) then
     call exact_cooling(ui,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
- elseif (icool_method == 0) then
-    call implicit_cooling(ui,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
+ elseif (icool_method == 1) then
+    call explicit_cooling(ui,Tgas,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
  else
-    call explicit_cooling(ui,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
+    call implicit_cooling(ui,Tgas,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
  endif
 
 end subroutine energ_cooling_solver
@@ -99,26 +109,20 @@ end subroutine energ_cooling_solver
 !   explicit cooling
 !+
 !-----------------------------------------------------------------------
-subroutine explicit_cooling (ui, dudt, rho, dt, mu, gamma, Tdust, K2, kappa)
-
- use physcon, only:Rg
- use units,   only:unit_ergg
-
- real, intent(in)  :: ui, rho, dt, Tdust, mu, gamma !code units
+subroutine explicit_cooling(ui, Tgas, dudt, rho, dt, mu, gamma, Tdust, K2, kappa)
+ use eos, only:ieos,get_u_from_rhoT
+ real, intent(in)  :: ui, Tgas, rho, dt, Tdust, mu, gamma !code units
  real, intent(in)  :: K2, kappa
  real, intent(out) :: dudt                         !code units
+ real              :: u,Q,dlnQ_dlnT
 
- real              :: u,Q,dlnQ_dlnT,T,T_on_u
-
- T_on_u = (gamma-1.)*mu*unit_ergg/Rg
- T      = T_on_u*ui
- call calc_cooling_rate(Q, dlnQ_dlnT, rho, T, Tdust, mu, gamma, K2, kappa)
+ call calc_cooling_rate(Q, dlnQ_dlnT, rho, Tgas, Tdust, mu, gamma, K2, kappa)
  if (ui + Q*dt < 0.) then   ! assume thermal equilibrium
     if (Townsend_test) then
        !special fix for Townsend benchmark
-       u = Tcap/T_on_u
+       u = get_u_from_rhoT(rho,Tcap,mu,ieos,gamma)
     else
-       u = Tdust/T_on_u     ! set T=Tdust
+       u = get_u_from_rhoT(rho,Tdust,mu,ieos,gamma)     ! set T=Tdust
     endif
     dudt = (u-ui)/dt
  else
@@ -129,75 +133,81 @@ end subroutine explicit_cooling
 
 !-----------------------------------------------------------------------
 !+
-!   implicit cooling
+!   implicit (backward Euler) cooling. We solve for the new temperature
+!   T such that f(T) = u(rho,T) - u^n - Q(T) dt = 0, with u(rho,T) from
+!   the equation of state, so that energy absorbed or released by changes
+!   in ionisation or dissociation is accounted for. The root is found
+!   with Newton-Raphson, using the analytic dQ/dT and a secant estimate
+!   of du/dT from the previous iterate, falling back to bisection if a
+!   step leaves the interval known to contain the root
 !+
 !-----------------------------------------------------------------------
-subroutine implicit_cooling (ui, dudt, rho, dt, mu, gamma, Tdust, K2, kappa)
-
+subroutine implicit_cooling(ui, Tgas, dudt, rho, dt, mu, gamma, Tdust, K2, kappa)
  use, intrinsic :: ieee_arithmetic, only:ieee_is_nan
- use physcon, only:Rg
- use units,   only:unit_ergg
-
- real, intent(in)  :: ui, rho, dt, mu, gamma
+ use eos, only:ieos,get_u_from_rhoT
+ real, intent(in)  :: ui, Tgas, rho, dt, mu, gamma
  real, intent(in)  :: Tdust, K2, kappa
  real, intent(out) :: dudt
 
- real, parameter    :: tol = 1.d-6, Tmin = 1.
- integer, parameter :: iter_max = 40
- real               :: u,Q,dlnQ_dlnT,T_on_u,Qi,f0,fi,fmid,T,T0,dx,Tmid
+ real, parameter    :: tol = 1.e-6, Tmin = 1.
+ integer, parameter :: iter_max = 50
+ real               :: u,Q,dlnQ_dlnT,T,Tlo,Thi,Tnew,f,du_dT,df_dT,T_last,u_last
  integer            :: iter
 
- u       = ui
- T_on_u  = (gamma-1.)*mu*unit_ergg/Rg
- T       = ui*T_on_u
- call calc_cooling_rate(Q,dlnQ_dlnT, rho, T, Tdust, mu, gamma, K2, kappa)
+ call calc_cooling_rate(Q,dlnQ_dlnT, rho, Tgas, Tdust, mu, gamma, K2, kappa)
  !cooling negligible, return
  if (abs(Q) < tiny(0.)) then
     dudt = 0.
     return
  endif
- T0   = T
- f0   = -Q*dt*T_on_u
- fi   = f0
- iter = 0
- !define bisection interval for function f(T) = T^(n+1)-T^n-Q*dt*T_on_u
- do while (((f0 > 0. .and. fi > 0.) .or. (f0 < 0. .and. fi < 0.)) .and. iter < iter_max)
-    Tmid = max(T+Q*dt*T_on_u,Tmin)
-    call calc_cooling_rate(Qi,dlnQ_dlnT, rho, Tmid, Tdust, mu, gamma, K2, kappa)
-    fi = Tmid-T0-Qi*dt*T_on_u
-    T  = Tmid
-    iter = iter+1
- enddo
- !Temperature is between T0 and Tmid
- if (iter > iter_max) stop '[implicit_cooling] cannot bracket cooling function'
- iter = 0
- if (Tmid > T0) then
-    T = T0
+
+ !f(Tgas) = -Q dt, so the root lies below Tgas when cooling and above when heating
+ if (Q < 0.) then
+    Tlo = Tmin
+    Thi = Tgas
  else
-    if (Townsend_test) then
-       !special fix for Townsend benchmark
-       T = max(Tcap,Tmid)
-    else
-       T = Tmid
-    endif
+    Tlo = Tgas
+    Thi = huge(Thi)
  endif
- dx = abs(Tmid-T0)
- do while (dx/T0 > tol .and. iter < iter_max)
-    dx = dx*.5
-    Tmid = T+dx
-    call calc_cooling_rate(Qi,dlnQ_dlnT, rho, Tmid, Tdust, mu, gamma, K2, kappa)
-    fmid = Tmid-T0-Qi*dt*T_on_u
-    if (Townsend_test) then
-       !special fix for Townsend benchmark
-       if (fmid <= 0.) Tmid = max(Tcap,Tmid)
+ !special fix for Townsend benchmark
+ if (Townsend_test) Tlo = min(max(Tlo,Tcap),Thi)
+
+ !initial guess from an explicit step, using the local T/u
+ T = min(max(Tgas + Q*dt*Tgas/ui,Tlo),Thi)
+ T_last = Tgas
+ u_last = ui
+
+ do iter=1,iter_max
+    u = get_u_from_rhoT(rho,T,mu,ieos,gamma)
+    call calc_cooling_rate(Q,dlnQ_dlnT, rho, T, Tdust, mu, gamma, K2, kappa)
+    f = u - ui - Q*dt
+    if (abs(f) < tol*u) exit
+
+    !shrink the interval containing the root
+    if (f > 0.) then
+       Thi = T
     else
-       if (fmid <= 0.) T = Tmid
+       Tlo = T
     endif
-    iter = iter + 1
-    !print *,iter,fmid,T,Tmid
+
+    !Newton-Raphson step, with du/dT at fixed rho from the secant through the last iterate
+    if (abs(T-T_last) > epsilon(T)*T) then
+       du_dT = (u-u_last)/(T-T_last)
+    else
+       du_dT = u/T
+    endif
+    T_last = T
+    u_last = u
+    df_dT = du_dT - dt*Q*dlnQ_dlnT/T
+    Tnew = T - f/df_dT
+
+    !bisect if the Newton step fails (the interval is unbounded above when heating)
+    if (df_dT <= 0. .or. Tnew <= Tlo .or. Tnew >= Thi) Tnew = 0.5*(Tlo + min(Thi,2.*Tlo))
+    T = Tnew
  enddo
- u = Tmid/T_on_u
- dudt =(u-ui)/dt
+
+ u = get_u_from_rhoT(rho,T,mu,ieos,gamma)
+ dudt = (u-ui)/dt
  if (u < 0. .or. ieee_is_nan(u)) then
     print *,u
     stop '[implicit_cooling] u<0'

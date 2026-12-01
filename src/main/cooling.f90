@@ -198,7 +198,7 @@ subroutine energ_cooling(xi,yi,zi,ui,rho,dt,divv,dudt,Tdust_in,mu_in,gamma_in,K2
  case (10)
     call relax_HIIR(ui,xyzh(4,ipart),mui,gammai,dt,dudt)
  case default
-    call energ_cooling_solver(ui,dudt,rho,dt,mui,gammai,Tdust,K2,kappa)
+    call energ_cooling_solver(ui,Tgas,dudt,rho,dt,mui,gammai,Tdust,K2,kappa)
  end select
 
 end subroutine energ_cooling
