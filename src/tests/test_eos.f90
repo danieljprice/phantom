@@ -62,6 +62,7 @@ subroutine test_eos(ntests,npass)
  if (.not.gr .or. eos_works_with_gr(20)) then
     do irecomb = 0,3
        call test_hormone(ntests,npass)
+       call test_cs_is_dpdrho(ntests,npass,20)
     enddo
  endif
 
@@ -135,6 +136,10 @@ subroutine test_all(ntests, npass)
     !--check pressure is a continuous function
     !
     call test_p_is_continuous(ntests,npass,ieos)
+    !
+    !--check sound speed is consistent with the pressure
+    !
+    if (.not.gr) call test_cs_is_dpdrho(ntests,npass,ieos)
  enddo
 
 end subroutine test_all
@@ -463,6 +468,98 @@ subroutine get_rhoT_grid(npts,rhogrid,Tgrid)
  enddo
 
 end subroutine get_rhoT_grid
+
+!----------------------------------------------------------------------------
+!+
+!  test that the sound speed returned by the equation of state is the
+!  adiabatic sound speed implied by the pressure, using central differences.
+!  For an equation of state P(rho,u), along an adiabat du = P/rho^2 drho, so
+!
+!    cs^2 = (dP/drho)_u + P/rho^2 (dP/du)_rho
+!
+!  which holds whether or not the equation of state is thermodynamically
+!  consistent. For isothermal or barotropic equations of state cs^2 = dP/drho
+!+
+!----------------------------------------------------------------------------
+subroutine test_cs_is_dpdrho(ntests,npass,ieos)
+ use eos,       only:eos_requires_isothermal,get_u_from_rhoT,gmw
+ use testutils, only:checkvalbuf,checkvalbuf_end,update_test_scores
+ use units,     only:unit_density
+ integer, intent(inout) :: ntests,npass
+ integer, intent(in)    :: ieos
+ real,    parameter :: rho_cgs(3) = (/1.e-12,1.e-9,1.e-6/), temp(4) = (/1.e3,1.e4,1.e5,1.e6/)
+ real,    parameter :: eps = 1.e-4
+ integer :: i,j,nfailed(1),ncheck
+ real    :: rhoi,ui,p0,cs,pp,pm,cs_dummy,dpdrho,dpdu,cs2_fd,errmax,tol,tmin
+ logical :: isothermal
+
+ tol  = 1.e-6
+ tmin = 0.
+ select case(ieos)
+ case(4)
+    return  ! isothermal eos for GR, where cs is defined relativistically
+ case(11)
+    return  ! P = 0, with cs set to sqrt(polyk)
+ case(15,16)
+    return  ! Helmholtz and Shen tables do not cover these densities
+ case(10)
+    tol  = 1.e-2  ! Gamma_1 is tabulated, so only approximately consistent with P
+    tmin = 1.e4   ! below the MESA tables at these densities
+ case(23)
+    tmin = 1.e4   ! Tillotson imposes a minimum sound speed in cold, expanded states
+ end select
+
+ isothermal = eos_requires_isothermal(ieos)
+ nfailed = 0
+ ncheck  = 0
+ errmax  = 0.
+ do i=1,size(rho_cgs)
+    do j=1,size(temp)
+       if (temp(j) < tmin) cycle
+       rhoi = rho_cgs(i)/unit_density
+       ui   = get_u_from_rhoT(rhoi,temp(j),gmw,ieos)
+       call get_p_and_cs(ieos,isothermal,rhoi,ui,temp(j),p0,cs)
+       call get_p_and_cs(ieos,isothermal,rhoi*(1.+eps),ui,temp(j),pp,cs_dummy)
+       call get_p_and_cs(ieos,isothermal,rhoi*(1.-eps),ui,temp(j),pm,cs_dummy)
+       dpdrho = (pp - pm)/(2.*eps*rhoi)
+       cs2_fd = dpdrho
+       if (.not.isothermal) then
+          call get_p_and_cs(ieos,isothermal,rhoi,ui*(1.+eps),temp(j),pp,cs_dummy)
+          call get_p_and_cs(ieos,isothermal,rhoi,ui*(1.-eps),temp(j),pm,cs_dummy)
+          dpdu   = (pp - pm)/(2.*eps*ui)
+          cs2_fd = cs2_fd + p0/rhoi**2*dpdu
+       endif
+       call checkvalbuf(cs**2,cs2_fd,tol,'cs^2 = dP/drho',nfailed(1),ncheck,errmax)
+    enddo
+ enddo
+ call checkvalbuf_end('cs^2 = dP/drho',ncheck,nfailed(1),errmax,tol)
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_cs_is_dpdrho
+
+!----------------------------------------------------------------------------
+!+
+!  pressure and sound speed from density and specific internal energy,
+!  at a fixed position, starting the temperature iteration (if any) at tguess
+!+
+!----------------------------------------------------------------------------
+subroutine get_p_and_cs(ieos,isothermal,rhoi,ui,tguess,presi,spsoundi)
+ use eos, only:equationofstate
+ integer, intent(in)  :: ieos
+ logical, intent(in)  :: isothermal
+ real,    intent(in)  :: rhoi,ui,tguess
+ real,    intent(out) :: presi,spsoundi
+ real :: ponrhoi,tempi
+
+ tempi = tguess
+ if (isothermal) then
+    call equationofstate(ieos,ponrhoi,spsoundi,rhoi,3.,2.,1.,tempi)
+ else
+    call equationofstate(ieos,ponrhoi,spsoundi,rhoi,3.,2.,1.,tempi,ui)
+ endif
+ presi = ponrhoi*rhoi
+
+end subroutine get_p_and_cs
 
 !----------------------------------------------------------------------------
 !+
