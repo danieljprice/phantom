@@ -643,7 +643,7 @@ SRCSETUP= utils_omp.f90 setup_params.f90 \
           ${SRCSETSTAR} set_dust_options.f90 set_units.f90 \
           set_slab.f90 utils_filenames.f90 utils_tables.f90 \
           grids_for_setup.f90 set_disc.f90 \
-          velfield_fromcubes.f90 set_vfield.f90 set_Bfield.f90 \
+          velfield_fromcubes.f90 velfield_turb.f90 set_vfield.f90 set_Bfield.f90 \
           ${SETUPFILE}
 
 OBJSETSTAR= $(SRCSETSTAR:.f90=.o)

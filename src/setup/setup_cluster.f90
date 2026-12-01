@@ -7,7 +7,7 @@
 module setup
 !
 ! Setup for star cluster formation calculations following
-!   Bate, Bonnell & Bromm (2003). Requires pre-calculated velocity cubes.
+!   Bate, Bonnell & Bromm (2003), with a turbulent velocity field generated on the fly.
 !   This is open boundary conditions, so not valid for MHD
 !
 ! :References: None
@@ -55,18 +55,17 @@ contains
 !----------------------------------------------------------------
 subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,time,fileprefix)
  use physcon,      only:pi,solarm,pc,years,kboltz,mass_proton_cgs,au,myr
- use velfield,     only:set_velfield_from_cubes
+ use velfield_turb, only:set_velfield_turb
  use setup_params, only:rmax,rhozero,npart_total
  use spherical,    only:set_sphere
- use part,         only:igas,set_particle_type,rho,init_rho_from_h
- use io,           only:fatal,master,iprint
+ use part,         only:igas,set_particle_type,init_rho_from_h
+ use io,           only:fatal,master
  use units,        only:umass,udist,utime,set_units
  use setvfield,    only:normalise_vfield
  use timestep,     only:dtmax,tmax
  use centreofmass, only:reset_centreofmass
  use ptmass,       only:h_acc,r_crit,rho_crit_cgs,icreate_sinks,tmax_acc,h_soft_sinkgas, &
                         r_merge_uncond,use_regnbody,f_crit_override,tseeds
- use datafiles,    only:find_phantom_datafile
  use eos,          only:ieos,gmw
  use kernel,       only:hfact_default
  use mpidomain,    only:i_belong
@@ -84,11 +83,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  character(len=*), intent(in)    :: fileprefix
  integer                      :: i,ierr
  real                         :: r2,totmass,epotgrav,t_ff,psep,cs2
- character(len=20), parameter :: filevx = 'cube_v1.dat'
- character(len=20), parameter :: filevy = 'cube_v2.dat'
- character(len=20), parameter :: filevz = 'cube_v3.dat'
  character(len=16)            :: lattice
- character(len=120)           :: filex,filey,filez
 
  !--ensure this is pure hydro
  if (mhd) call fatal('setup_cluster','This setup is not consistent with MHD.')
@@ -139,14 +134,10 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     call set_particle_type(i,igas)
  enddo
 
- !--Set velocities (from pre-made velocity cubes)
+ !--Set velocities (turbulent velocity field generated on the fly)
  write(*,"(1x,a)") 'Setting up velocity field on the particles...'
  vxyzu(:,:) = 0.
- filex = find_phantom_datafile(filevx,'velfield')
- filey = find_phantom_datafile(filevy,'velfield')
- filez = find_phantom_datafile(filevz,'velfield')
-
- call set_velfield_from_cubes(xyzh,vxyzu,npartoftype(igas),filex,filey,filez,1.,rmax,.false.,ierr)
+ call set_velfield_turb(npart,xyzh,vxyzu,rmax,ierr)
  if (ierr /= 0) call fatal('setup','error setting up velocity field')
 
  !--Normalise the energy
@@ -294,7 +285,8 @@ end subroutine get_input_from_prompts
 !+
 !----------------------------------------------------------------
 subroutine write_setupfile(filename)
- use infile_utils, only:write_inopt
+ use infile_utils,  only:write_inopt
+ use velfield_turb, only:write_options_turb
  character(len=*), intent(in) :: filename
  integer, parameter           :: iunit = 20
 
@@ -316,6 +308,7 @@ subroutine write_setupfile(filename)
                    ' [if .in file does not exist]',iunit)
  write(iunit,"(/,a)") '# options for sink particles'
  call write_inopt(Rsink_au,'Rsink_au','sink radius in au',iunit)
+ call write_options_turb(iunit)
  write(iunit,"(/,a)") '# options for HII feedback'
  call write_inopt(iH2R_in, 'iH2R_in','HII feedback algorithm id', iunit)
  close(iunit)
@@ -329,6 +322,7 @@ end subroutine write_setupfile
 !----------------------------------------------------------------
 subroutine read_setupfile(filename,ierr)
  use infile_utils, only:open_db_from_file,inopts,read_inopt,close_db
+ use velfield_turb, only:read_options_turb
  use io,           only: error
  use units,        only: select_unit
  character(len=*), intent(in)  :: filename
@@ -348,11 +342,11 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(Mcloud_msun,'M_cloud',db,errcount=nerr)
  call read_inopt(Rcloud_pc,'R_cloud',db,errcount=nerr)
  call read_inopt(Temperature,'Temperature',db,errcount=nerr)
- call read_inopt(relax, 'relax',db,errcount=nerr)
  call read_inopt(mu,'mu',db,errcount=nerr)
  call read_inopt(iH2R_in,'iH2R_in',db,errcount=nerr)
  call read_inopt(ieos_in,'ieos_in',db,errcount=nerr)
  call read_inopt(Rsink_au,'Rsink_au',db,errcount=nerr)
+ call read_options_turb(db,nerr)
  call close_db(db)
 
  if (ierr > 0 .or. nerr > 0) then
