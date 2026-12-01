@@ -160,7 +160,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
        ! keep the mu profile from the file, assuming full ionisation only where it is not given
        if (.not.allocated(mu)) allocate(mu(size(r)),source=0.)
        call fill_mu_from_composition(mu,Xfrac,Yfrac)
-       if (iprofile == ikepler) r_orig = r/udist  ! original grid of the composition table, in code units
+       r_orig = r/udist  ! original grid, in code units, used to regrid the composition table
        mcore = mcore * umass / solarm ! mcore and rcore needed in solar units for set softened star
        rcore = rcore * udist / solarr
        call set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,mcore,r,den,pres,mtab,Xfrac,Yfrac,mu,ierr)
