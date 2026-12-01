@@ -40,7 +40,6 @@ module setup
  integer           :: np,ieos_in,iH2R_in
  real              :: Rsink_au,Rcloud_pc,Mcloud_msun,Temperature,mu
  real(kind=8)      :: mass_fac,dist_fac
- logical           :: relax
  character(len=*), parameter, public :: cluster_preset(4) = &
     (/'Bate, Bonnell & Bromm (2003)     : 50 Msun,      R=0.1875 pc', &
       'Bate (2009, 2012)                : 500 Msun,     R=0.404 pc ', &
@@ -74,7 +73,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use HIIRegion,    only:iH2R
  use subgroup,     only:r_neigh
  use infile_utils, only:get_options,infile_exists
- use utils_shuffleparticles, only:shuffleparticles
  integer,          intent(in)    :: id
  integer,          intent(out)   :: npart
  integer,          intent(out)   :: npartoftype(:)
@@ -101,7 +99,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  Temperature = 10.0          ! Temperature in Kelvin (required for polyK only)
  Rsink_au    = 5.            ! Sink radius [au]
  mu          = 2.46          ! Mean molecular weight (required for polyK only)
- relax       = .false.
  dist_fac    = 1.0
  mass_fac    = 1.0
  ieos_in     = 2
@@ -129,7 +126,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  hfact         = hfact_default
  t_ff          = sqrt(3.*pi/(32.*rhozero))  ! free-fall time (the characteristic timescale)
  epotgrav      = 3./5.*totmass**2/rmax      ! Gravitational potential energy
- lattice       = 'random'
+ lattice       = 'closepacked'
 
  !--Set positions
  call set_sphere(trim(lattice),id,master,0.,rmax,psep,hfact,npart,xyzh,nptot=npart_total, &
@@ -142,10 +139,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     call set_particle_type(i,igas)
  enddo
 
- if (relax) then
-    call shuffleparticles(iprint,npart,xyzh,massoftype(1),rho,rsphere=rmax,dsphere=rhozero,dmedium=0.,&
-                          is_setup=.true.,prefix=trim(fileprefix))
- endif
  !--Set velocities (from pre-made velocity cubes)
  write(*,"(1x,a)") 'Setting up velocity field on the particles...'
  vxyzu(:,:) = 0.
@@ -292,7 +285,6 @@ subroutine get_input_from_prompts()
  call prompt('Enter the radius of the sink particles (in au)',Rsink_au)
  call prompt('Enter the temperature of the cloud (used for initial sound speed)',Temperature)
  call prompt('Enter the mean molecular weight (used for initial sound speed)',mu)
- call prompt('Do you want to relax the cloud?',relax)
  if (maxvxyzu < 4) call prompt('Enter the EOS id (1: isothermal, 8: barotropic)',ieos_in)
 
 end subroutine get_input_from_prompts
@@ -317,7 +309,6 @@ subroutine write_setupfile(filename)
  write(iunit,"(/,a)") '# options for sphere'
  call write_inopt(Mcloud_msun,'M_cloud','mass of cloud in solar masses',iunit)
  call write_inopt(Rcloud_pc,'R_cloud','radius of cloud in pc',iunit)
- call write_inopt(relax, 'relax', 'relax the cloud?', iunit)
  write(iunit,"(/,a)") '# options for initial sound speed'
  call write_inopt(Temperature,'Temperature','Temperature',iunit)
  call write_inopt(mu,'mu','mean molecular weight',iunit)
