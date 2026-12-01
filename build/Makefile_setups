@@ -781,7 +781,6 @@ ifeq ($(SETUP), cluster)
     SETUPFILE= setup_cluster.f90
     MODFILE= moddump_default.f90
     ANALYSIS= phantom_pdfs.o analysis_MWpdf.f90 #analysis_sinkmass.f90
-    ISOTHERMAL=yes
     GRAVITY=yes
     IND_TIMESTEPS=yes
     KNOWN_SETUP=yes
