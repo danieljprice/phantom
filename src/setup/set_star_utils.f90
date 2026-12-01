@@ -103,7 +103,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  character(len=20), allocatable, intent(out)   :: comp_label(:)
  integer,                        intent(in)    :: np
  real,                           intent(in)    :: hfact
- integer :: ierr,eos_type,i
+ integer :: ierr,eos_type
  logical :: calc_polyk,iexist,regrid_core
  procedure(func), pointer :: get_dPdrho
  !

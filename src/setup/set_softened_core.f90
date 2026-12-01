@@ -44,7 +44,7 @@ subroutine set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,
  real,              intent(inout) :: rcore,mcore
  real, allocatable, intent(inout) :: r(:),den(:),m(:),pres(:),X(:),Y(:),mu(:)
  integer             :: core_index,ierr,npts,Ncore
- real                :: Xcore,Zcore,rc
+ real                :: Xcore,Zcore,mucore,rc
  logical             :: isort_decreasing,iexclude_core_mass
  real, allocatable   :: r1(:),den1(:),pres1(:),m1(:),X1(:),Y1(:),mu1(:)
 
@@ -77,14 +77,15 @@ subroutine set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,
  rc = rcore*solarr ! convert to cm
  Xcore = yinterp(X,r,rc)
  Zcore = 1.-Xcore-yinterp(Y,r,rc)
- gmw = yinterp(mu,r,rc)
+ mucore = yinterp(mu,r,rc)
+ gmw = mucore  ! global mu, used for the whole star if composition is not variable
 
  write(*,'(1x,3(a,f7.5),a,g10.3,a)') 'Using composition at core boundary: X = ',Xcore, &
-                                     ', Z = ',Zcore,', mu = ',gmw,' rc = ',rc/solarr,' Rsun'
+                                     ', Z = ',Zcore,', mu = ',mucore,' rc = ',rc/solarr,' Rsun'
  call interpolator(r,rc,core_index)  ! find index of core
  X(1:core_index) = Xcore
  Y(1:core_index) = yinterp(Y,r,rc)
- mu(1:core_index) = gmw
+ mu(1:core_index) = mucore
  if (eos_type==10) then
     X_in = Xcore
     Z_in = Zcore
@@ -108,7 +109,7 @@ subroutine set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,
     ! softened region has the composition at the core boundary
     X(1:core_index) = Xcore
     Y(1:core_index) = Y(core_index)
-    mu(1:core_index) = gmw
+    mu(1:core_index) = mucore
  endif
 
  ! call core-softening subroutines
@@ -116,7 +117,7 @@ subroutine set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,
  case(1)
     call set_cubic_core(mcore,rcore,den,r,pres,m)
  case(2)
-    call set_fixedS_softened_core(eos_type,mcore,rcore,den,r,pres,m,Xcore,1.-Xcore-Zcore,ierr)
+    call set_fixedS_softened_core(eos_type,mcore,rcore,den,r,pres,m,mucore,ierr)
     if (ierr /= 0) call fatal('setup','could not set fixed entropy softened core')
  end select
 

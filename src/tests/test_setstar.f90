@@ -443,7 +443,7 @@ subroutine test_read_aton(ntests,npass)
  real, allocatable :: r(:),den(:),pres(:),temp(:),en(:),m(:),Xfrac(:),Yfrac(:),mu(:)
  real, allocatable :: r2(:),den2(:),pres2(:),temp2(:),en2(:),m2(:),Xfrac2(:),Yfrac2(:),mu2(:)
  real    :: Mstar,Mstar2
- integer :: ierr,n,nfail(9)
+ integer :: ierr,ierr_del,n,iunit,nfail(9)
  logical :: iexist
 
  if (id==master) write(*,"(/,a,/)") '--> testing read of ATON stellar profile'
@@ -472,10 +472,12 @@ subroutine test_read_aton(ntests,npass)
  call checkval(count(r(2:n) <= r(1:n-1) .or. m(2:n) < m(1:n-1)),0,0,nfail(9),'r and m increase outwards')
  call update_test_scores(ntests,nfail,npass)
 
- ! write the profile and read it back
- fileout = 'test_aton_profile.txt'
+ ! write the profile and read it back, using a separate file on each MPI rank
+ write(fileout,"(a,i0,a)") 'test_aton_profile_',id,'.txt'
  call write_aton(fileout,m,pres,temp,r,den,en,Xfrac,Yfrac,mu=mu)
  call read_aton(fileout,den2,r2,pres2,m2,en2,temp2,0.7,0.02,Xfrac2,Yfrac2,mu2,Mstar2,ierr,cgsunits=.true.)
+ open(newunit=iunit,file=fileout,status='old',iostat=ierr_del)
+ if (ierr_del==0) close(iunit,status='delete')
  nfail = 0
  call checkval(ierr,0,0,nfail(1),'read_aton error code after write_aton')
  call update_test_scores(ntests,nfail(1:1),npass)
@@ -493,8 +495,6 @@ subroutine test_read_aton(ntests,npass)
  call checkval(n,Yfrac2,Yfrac,tol,nfail(8),'helium after write/read')
  call checkval(n,mu2,mu,tol,nfail(9),'mean molecular weight after write/read')
  call update_test_scores(ntests,nfail,npass)
- open(newunit=n,file=fileout,status='old',iostat=ierr)
- if (ierr==0) close(n,status='delete')
 
 end subroutine test_read_aton
 

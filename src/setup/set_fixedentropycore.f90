@@ -32,14 +32,14 @@ contains
 !  Main subroutine that calculates the constant entropy softened profile
 !+
 !-----------------------------------------------------------------------
-subroutine set_fixedS_softened_core(eos_type,mcore,rcore,rho,r,pres,m,Xcore,Ycore,ierr)
+subroutine set_fixedS_softened_core(eos_type,mcore,rcore,rho,r,pres,m,mucore,ierr)
  use dim,         only:do_radiation
  use physcon,     only:pi,gg,solarm,solarr
  use table_utils, only:interpolator
  use io,          only:fatal
  integer, intent(in)    :: eos_type
  real,    intent(inout) :: r(:),rho(:),m(:),pres(:),mcore
- real,    intent(in)    :: rcore,Xcore,Ycore
+ real,    intent(in)    :: rcore,mucore
  integer, intent(out)   :: ierr
  real, allocatable    :: r_alloc(:),rho_alloc(:),pres_alloc(:)
  real                 :: mc,msoft,rc
@@ -75,7 +75,7 @@ subroutine set_fixedS_softened_core(eos_type,mcore,rcore,rho,r,pres,m,Xcore,Ycor
  allocate(pres_alloc(0:icore+1))
  pres_alloc(icore:icore+1) = pres(icore:icore+1)
  iverbose = 0
- call calc_rho_and_pres(r_alloc,mc,m(icore),rho_alloc,pres_alloc,Xcore,Ycore,iverbose)
+ call calc_rho_and_pres(r_alloc,mc,m(icore),rho_alloc,pres_alloc,mucore,iverbose)
  mcore = mc / solarm
  write(*,'(1x,a,f12.5,a)') 'Obtained core mass of ',mcore,' Msun'
  write(*,'(1x,a,f12.5,a)') 'Softened mass is ',m(icore)/solarm-mcore,' Msun'
@@ -94,11 +94,11 @@ end subroutine set_fixedS_softened_core
 !  Returns softened core profile with fixed entropy
 !+
 !-----------------------------------------------------------------------
-subroutine calc_rho_and_pres(r,mcore,mh,rho,pres,Xcore,Ycore,iverbose)
- use eos, only:entropy,get_mean_molecular_weight
+subroutine calc_rho_and_pres(r,mcore,mh,rho,pres,mucore,iverbose)
+ use eos, only:entropy
  real, allocatable, intent(in)    :: r(:)
  integer,           intent(in)    :: iverbose
- real,              intent(in)    :: mh,Xcore,Ycore
+ real,              intent(in)    :: mh,mucore
  real,              intent(inout) :: mcore
  real, allocatable, intent(inout) :: rho(:),pres(:)
  integer                                        :: Nmax,it,ierr
@@ -117,7 +117,7 @@ subroutine calc_rho_and_pres(r,mcore,mh,rho,pres,Xcore,Ycore,iverbose)
 
  msoft = mh - mcore
  Nmax  = size(rho)-1 ! Index corresponding to r = h
- mu = get_mean_molecular_weight(Xcore,1.-Xcore-Ycore)
+ mu = mucore  ! mean molecular weight at the core boundary
  Sc = entropy(rho(Nmax),pres(Nmax),mu,ientropy)
 
  ! Start shooting method
