@@ -40,7 +40,7 @@ module cooling
  implicit none
  character(len=*), parameter :: label = 'cooling'
 
- public :: init_cooling,energ_cooling
+ public :: init_cooling,energ_cooling,apply_ufloor
  public :: write_options_cooling,read_options_cooling
 
  logical, public :: cooling_in_step  = .false.
@@ -115,7 +115,8 @@ subroutine init_cooling(id,master,iprint,ierr)
     call init_cooling_solver(ierr)
  end select
 
- !--calculate the energy floor in code units
+ !--calculate the energy floor in code units; for non-ideal equations of
+ !  state the floor depends on density so is computed per particle in apply_ufloor
  if (icooling == 9) then
     ufloor = 0. ! because we calculate & use umin separately
  elseif (Tfloor > 0.) then
@@ -130,6 +131,32 @@ subroutine init_cooling(id,master,iprint,ierr)
  endif
 
 end subroutine init_cooling
+
+!-----------------------------------------------------------------------
+!+
+!  apply the temperature floor to the specific internal energy, given
+!  the particle's mean molecular weight, using the equation of state to
+!  get u(rho,Tfloor) if non-ideal
+!+
+!-----------------------------------------------------------------------
+subroutine apply_ufloor(ui,rhoi,mui,nfloor)
+ use eos, only:ieos,gmw,eos_is_non_ideal,get_u_from_rhoT
+ real,    intent(inout) :: ui
+ real,    intent(in)    :: rhoi,mui
+ integer, intent(inout) :: nfloor
+ real :: umin
+
+ if (eos_is_non_ideal(ieos)) then
+    umin = get_u_from_rhoT(rhoi,Tfloor,mui,ieos)
+ else
+    umin = ufloor*gmw/mui  ! ufloor is computed for the global mean molecular weight
+ endif
+ if (ui < umin) then
+    ui = umin
+    nfloor = nfloor + 1
+ endif
+
+end subroutine apply_ufloor
 
 !-----------------------------------------------------------------------
 !

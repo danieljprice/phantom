@@ -58,13 +58,13 @@ end subroutine test_cooling
 !+
 !-----------------------------------------------------------------------
 subroutine test_cooling_solver(ntests,npass)
- use cooling,        only:energ_cooling
+ use cooling,        only:energ_cooling,apply_ufloor,Tfloor
  use cooling_solver, only:excitation_HI,icool_method,init_cooling_solver
  use eos,            only:ieos,gamma,gmw,icooling,init_eos,get_u_from_rhoT,get_temperature_from_u
  use physcon,        only:solarm,solarr,Rg
  use units,          only:set_units,unit_density,unit_ergg,utime
  integer, intent(inout) :: ntests,npass
- integer :: nfail(10),imethod,ierr,ieos_prev,icooling_prev,iexcite_prev,imethod_prev
+ integer :: nfail(11),imethod,ierr,nfloor,ieos_prev,icooling_prev,iexcite_prev,imethod_prev
  real    :: gamma_prev,gmw_prev,rho,T0,T1,u0,u1,Q,dt,dudt,k,unew,Tnew
  real(kind=4), parameter :: divv = 0.
  real, parameter :: tol(0:2) = [1.e-5,1.e-8,1.e-8]  ! implicit solver converges to 1e-6
@@ -132,6 +132,15 @@ subroutine test_cooling_solver(ntests,npass)
  unew = u0 + dudt*dt
  Tnew = get_temperature_from_u(ieos,0.,0.,0.,rho,unew)
  call checkval(unew,u0-1.e7*Tnew/(unit_ergg/utime)*dt,tol(0),nfail(10),'gasradrec, Q=-aT, implicit')
+
+ ! temperature floor with gas+radiation+recombination: u below the floor is reset to u(rho,Tfloor)
+ Tfloor = 1.e3
+ nfloor = 0
+ unew = 0.5*get_u_from_rhoT(rho,Tfloor,gmw,ieos)
+ call apply_ufloor(unew,rho,gmw,nfloor)
+ Tnew = get_temperature_from_u(ieos,0.,0.,0.,rho,unew)
+ call checkval(Tnew,Tfloor,tol(0),nfail(11),'gasradrec, temperature floor')
+ Tfloor = 0.
 
  call update_test_scores(ntests,nfail,npass)
 
