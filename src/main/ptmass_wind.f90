@@ -132,7 +132,8 @@ subroutine init_ptmass_wind(ierr)
  write(*,'(/,70("-"))')
  do isink = 1, nptmass
     if (xyzmh_ptmass(imloss,isink) <= 0.) cycle
-    if (ieos == 6 .and. is_pulsating(xyzmh_ptmass(:,isink))) call fatal(label,'cannot use ieos=6 with pulsation')
+    if ((ieos == 6 .or. ieos == 13) .and. is_pulsating(xyzmh_ptmass(:,isink))) &
+       call fatal(label,'cannot use a locally isothermal ieos (6 or 13) with pulsation')
     rsonic = 0.; tsonic = 0.; tboundary = 0.; tcross = 0.; tfill = 0.
 
     call get_params_from_sink(xyzmh_ptmass(:,isink),get_wind_type(xyzmh_ptmass(:,isink)),params)

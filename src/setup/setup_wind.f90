@@ -17,9 +17,10 @@ module setup
 ! :Owner: Daniel Price
 !
 ! :Runtime parameters:
-!   - T_wind     : *wind temperature (K)*
-!   - iwind      : *isothermal wind: 2=constant temperature, 3=T(r) profile from Teff of star 1*
-!   - wind_gamma : *adiabatic index (initial if Krome chemistry used)*
+!   - T_wind        : *wind temperature at 1 au from the stars (K)*
+!   - iwind         : *isothermal wind: 2=constant temperature, 3=T(r) profile around the stars*
+!   - temp_exponent : *temperature profile T(r) = T_wind*(r/1 au)^(-temp_exponent)*
+!   - wind_gamma    : *adiabatic index (initial if Krome chemistry used)*
 !
 ! :Dependencies: dim, eos, infile_utils, injection, io, kernel, mpidomain,
 !   part, physcon, prompting, ptmass_wind, sethier_utils, sethierarchical,
@@ -36,11 +37,14 @@ module setup
  real    :: wind_gamma,T_wind,temp_exponent
  integer :: nstar,iwind
  type(orbit_t) :: orbit
+
  ! particles outside this radius are removed (rkill in the .in file), if not set there
  real, parameter :: rkill_default_au = 30.
 
- ! presets for the stars
- integer, parameter :: itype_agb = 1, itype_transsonic = 2, itype_ms = 3
+ ! preset choices for the stars
+ integer, parameter :: itype_agb        = 1, &
+                       itype_transsonic = 2, &
+                       itype_ms         = 3
 
  integer, parameter :: maxstars = max_hier_levels
  type(star_t) :: star(maxstars)
@@ -131,19 +135,18 @@ end subroutine set_star_type
 !+
 !----------------------------------------------------------------
 subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,time,fileprefix)
- use part,             only:xyzmh_ptmass,vxyz_ptmass,nptmass,imloss,iTeff,&
-                            eos_vars,rad,nsinkproperties
- use physcon,          only:au,solarm
- use units,            only:set_units,udist
- use injection,        only:rkill
- use setorbit,         only:set_orbits
- use setstar,          only:set_stars,shift_stars,set_sink_star_properties
- use setup_params,     only:rhozero,npart_total,ihavesetupB
- use mpidomain,        only:i_belong
- use io,               only:master,fatal
- use eos,              only:ieos,X_in,Z_in,use_var_comp
- use infile_utils,     only:get_options,infile_exists
- use kernel,           only:hfact_default
+ use part,         only:xyzmh_ptmass,vxyz_ptmass,nptmass,imloss,eos_vars,rad,nsinkproperties
+ use physcon,      only:au,solarm
+ use units,        only:set_units,udist
+ use injection,    only:rkill
+ use setorbit,     only:set_orbits
+ use setstar,      only:set_stars,shift_stars
+ use setup_params, only:rhozero,npart_total,ihavesetupB
+ use mpidomain,    only:i_belong
+ use io,           only:master,error,fatal
+ use eos,          only:ieos,X_in,Z_in,use_var_comp
+ use infile_utils, only:get_options,infile_exists
+ use kernel,       only:hfact_default
  integer,          intent(in)    :: id
  integer,          intent(inout) :: npart
  integer,          intent(out)   :: npartoftype(:)
@@ -154,28 +157,21 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real,             intent(inout) :: time
  character(len=*), intent(in)    :: fileprefix
  integer :: ierr,i,nptmass_in
- real :: m(maxstars),hacc(maxstars),xyzmh_ptmass_in(nsinkproperties,maxstars),vxyz_ptmass_in(3,maxstars)
- real :: xyzmh_star1(nsinkproperties)
+ real :: m(maxstars),hacc(maxstars)
+ real :: xyzmh_ptmass_in(nsinkproperties,maxstars),vxyz_ptmass_in(3,maxstars)
 
  hfact = hfact_default
  call set_units(dist=au,mass=solarm,G=1.d0)
  call set_default_parameters_wind()
 
-!
-!--general parameters
-!
+ ! read and write .setup file
  time = 0.
  if (id==master) print "(/,65('-'),1(/,a),/,65('-'),/)",' Wind setup'
  call get_options(trim(fileprefix)//'.setup',id==master,ierr,&
       read_setupfile,write_setupfile,setup_interactive)
  if (ierr /= 0) stop 'rerun phantomsetup after editing .setup file'
 
- if (any(star(1:nstar)%iprofile /= 0)) call fatal('setup',&
-    'stars in the wind setup are point masses (iprofile = 0): use SETUP=binary for stars made of gas')
-
-!
-!--space available for injected gas particles
-!
+ ! zero the particle arrays
  npart = 0
  npartoftype(:) = 0
  massoftype(:) = 0.
@@ -184,53 +180,40 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  vxyzu(:,:) = 0.
  xyzmh_ptmass(:,:) = 0.
  nptmass = 0
+ xyzmh_ptmass_in = 0.
+ vxyz_ptmass_in  = 0.
+ nptmass_in = 0
 
-!
-!--equation of state, needed for the 1D wind solutions, using the effective
-!  temperature of the first star (which may be derived from L and R)
-!
- xyzmh_star1 = 0.
- ierr = 0
- call set_sink_star_properties(star(1),0.,xyzmh_star1,ierr)
- if (isothermal .and. iwind == 3 .and. xyzmh_star1(iTeff) <= 0.) call fatal('setup',&
-    'iwind = 3 uses the effective temperature of star 1: give star 1 a wind')
- call set_wind_eos(xyzmh_star1(iTeff),gamma,polyk)
+ ! set equation of state needed for the 1D wind solutions
+ call set_wind_eos(gamma,polyk)
 
-!
-!--point mass stars, and the particle mass of their winds
-!
+ ! set up stars as point masses, positions and velocities in xyzmh_ptmass and vxyz_ptmass
  call set_stars(id,master,nstar,star,xyzh,vxyzu,eos_vars,rad,npart,npartoftype,&
                 massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
                 X_in,Z_in,use_var_comp,rhozero,npart_total,i_belong,ierr)
  if (ierr /= 0) call fatal('setup','error setting up the stars')
 
-!
-!--place the stars on their orbits: star i is sink particle i
-!
+ ! set up orbits
  do i=1,nstar
     m(i)    = star(i)%m_code
     hacc(i) = star(i)%hacc_code
  enddo
- xyzmh_ptmass_in = 0.
- vxyz_ptmass_in  = 0.
- nptmass_in = 0
  call set_orbits(nstar,m,hacc,orbit,fileprefix,xyzmh_ptmass_in,vxyz_ptmass_in,nptmass_in,id==master,ierr)
  if (ierr /= 0) call fatal('setup','error placing stars on their orbits')
 
+ ! now move the stars to the positions from the orbital setup
  call shift_stars(nstar,star(1:nstar),xyzmh_ptmass_in,vxyz_ptmass_in,xyzh,vxyzu,&
                   xyzmh_ptmass,vxyz_ptmass,npart,npartoftype,nptmass,ierr=ierr)
  if (ierr /= 0) call fatal('setup','error setting the properties of the stars')
- if (all(xyzmh_ptmass(imloss,1:nptmass) <= 0.)) call fatal('setup',&
+
+ ! ensure at least one star has a wind, otherwise the simulation will be pointless
+ if (all(xyzmh_ptmass(imloss,1:nptmass) <= 0.)) call error('setup',&
     'no winds in the simulation: set mdot > 0 for at least one star')
 
-!
-!--particles far from the stars are removed, unless set otherwise in an existing .in file
-!
+ ! remove particles past some outer boundary
  if (.not.infile_exists(fileprefix)) rkill = rkill_default_au * (au / udist)
 
-!
-!--the magnetic field is that of the winds, set on the wind particles
-!
+ ! can have magnetic fields in the injected winds
  ihavesetupB = .true.
 
 end subroutine setpart
@@ -238,25 +221,24 @@ end subroutine setpart
 !----------------------------------------------------------------
 !+
 !  set the equation of state of the wind: adiabatic, isothermal or
-!  with a T(r) profile starting from the effective temperature Teff
+!  with a T(r) profile around the stars
 !+
 !----------------------------------------------------------------
-subroutine set_wind_eos(Teff,gamma,polyk)
+subroutine set_wind_eos(gamma,polyk)
  use physcon, only:mass_proton_cgs,kboltz
  use units,   only:unit_velocity
- use eos,     only:gmw,ieos,isink,qfacdisc,init_eos
+ use eos,     only:gmw,ieos,qfacdisc,init_eos
  use io,      only:fatal
- real, intent(in)  :: Teff
  real, intent(out) :: gamma,polyk
  integer :: ierr
 
  if (isothermal) then
     gamma = 1.
-    isink = 1
     if (iwind == 3) then
-       ieos = 6
+       ! T(r) about all the stars (generalised Farris et al. 2014), which for one star is
+       ! T = T_wind*(r/1 au)^(-temp_exponent), where polyk sets the temperature at 1 au
+       ieos = 13
        qfacdisc = 0.5*temp_exponent
-       T_wind = Teff
     else
        ieos = 1
     endif
@@ -416,10 +398,10 @@ subroutine write_setupfile(filename)
  write(iunit,"(/,a)") '# equation of state'
  if (isothermal) then
     wind_gamma = 1.
-    call write_inopt(iwind,'iwind','isothermal wind: 2=constant temperature, 3=T(r) profile from Teff of star 1',iunit)
+    call write_inopt(iwind,'iwind','isothermal wind: 2=constant temperature, 3=T(r) profile around the stars',iunit)
     if (iwind == 3) then
-       call write_inopt(temp_exponent,'temp_exponent',&
-                        'temperature profile T(r) = Teff*(r/1 au)^(-temp_exponent), r from star 1',iunit)
+       call write_inopt(T_wind,'T_wind','wind temperature at 1 au from the stars (K)',iunit)
+       call write_inopt(temp_exponent,'temp_exponent','temperature profile T(r) = T_wind*(r/1 au)^(-temp_exponent)',iunit)
     else
        call write_inopt(T_wind,'T_wind','wind temperature (K)',iunit)
     endif
@@ -467,11 +449,8 @@ subroutine read_setupfile(filename,ierr)
  if (isothermal) then
     wind_gamma = 1.
     call read_inopt(iwind,'iwind',db,min=2,max=3,errcount=nerr)
-    if (iwind == 3) then
-       call read_inopt(temp_exponent,'temp_exponent',db,min=0.,max=5.,errcount=nerr)
-    else
-       call read_inopt(T_wind,'T_wind',db,min=0.,errcount=nerr)
-    endif
+    call read_inopt(T_wind,'T_wind',db,min=0.,errcount=nerr)
+    if (iwind == 3) call read_inopt(temp_exponent,'temp_exponent',db,min=0.,max=5.,errcount=nerr)
  else
     call read_inopt(wind_gamma,'wind_gamma',db,min=1.,max=4.,errcount=nerr)
  endif
