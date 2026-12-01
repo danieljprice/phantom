@@ -566,6 +566,8 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
                      massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
                      X_in,Z_in,relax,use_var_comp,write_rho_to_file,&
                      rhozero,npart_total,mask,ierr,itype=i,x0=xstar,v0=vstar)
+       ! a point mass star is not an error: set_star has no particles to set
+       if (ierr == ierr_sink_profile) ierr = 0
        if (ierr /= 0) exit
     endif
  enddo
