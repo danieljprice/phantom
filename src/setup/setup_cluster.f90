@@ -42,6 +42,7 @@ module setup
  integer           :: np,ieos_in,iH2R_in
  real              :: Rsink_au,Rcloud_pc,Mcloud_msun,Temperature,mu,alphavir,beta_rot
  real              :: density_contrast,r_ambient,masstoflux
+ logical           :: bdy_layer
  ! critical mass-to-flux ratio of a uniform sphere in code units (Mouschovias & Spitzer 1976)
  real, parameter   :: rmasstoflux_crit = 2./3.*0.53*sqrt(5./pi)
  real(kind=8)      :: mass_fac,dist_fac
@@ -86,7 +87,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real,             intent(out)   :: massoftype(:)
  real,             intent(inout) :: time
  character(len=*), intent(in)    :: fileprefix
- integer                      :: i,ierr,npart_cloud
+ integer                      :: i,ierr,npart_cloud,nbdy
  real                         :: r2,totmass,epotgrav,t_ff,psep,cs2,omega,Bzero
  logical                      :: new_infile
  character(len=16)            :: lattice
@@ -160,7 +161,8 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
 
  !--Add a cold ambient medium at rest around the cloud, with the same particle mass
  npart_cloud = npart
- if (density_contrast > 1.) call set_ambient(id,npart,npartoftype,xyzh,vxyzu,rmax,psep,hfact)
+ nbdy        = 0
+ if (density_contrast > 1.) call set_ambient(id,npart,npartoftype,massoftype,xyzh,vxyzu,rmax,psep,hfact,nbdy)
 
  if (maxvxyzu >= 4) vxyzu(4,:) = cs2/(gamma-1.)
 
@@ -209,7 +211,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  endif
 
  !--Print the parameters and the values achieved
- call print_cluster_summary(npart,npart_cloud,xyzh,vxyzu,massoftype(igas),totmass,rmax,rhozero,epotgrav,cs2, &
+ call print_cluster_summary(npart,npart_cloud,nbdy,xyzh,vxyzu,massoftype(igas),totmass,rmax,rhozero,epotgrav,cs2, &
                             omega,t_ff,hfact,Bzero,new_infile)
 
 end subroutine setpart
@@ -223,7 +225,7 @@ end subroutine setpart
 !  (Hubber, Goodwin & Whitworth 2006)
 !+
 !----------------------------------------------------------------
-subroutine print_cluster_summary(npart,npart_cloud,xyzh,vxyzu,pmass,totmass,rmax,rhozero,epotgrav,cs2, &
+subroutine print_cluster_summary(npart,npart_cloud,nbdy,xyzh,vxyzu,pmass,totmass,rmax,rhozero,epotgrav,cs2, &
                                  omega,t_ff,hfact,Bzero,check_rhocrit)
  use mpiutils, only:reduceall_mpi
  use io,       only:id,master,warning
@@ -231,7 +233,7 @@ subroutine print_cluster_summary(npart,npart_cloud,xyzh,vxyzu,pmass,totmass,rmax
  use units,    only:umass,udist,utime,unit_Bfield
  use kernel,   only:radkern
  use ptmass,   only:rho_crit_cgs
- integer, intent(in) :: npart,npart_cloud
+ integer, intent(in) :: npart,npart_cloud,nbdy
  real,    intent(in) :: xyzh(:,:),vxyzu(:,:)
  real,    intent(in) :: pmass,totmass,rmax,rhozero,epotgrav,cs2,omega,t_ff,hfact,Bzero
  logical, intent(in) :: check_rhocrit
@@ -252,7 +254,7 @@ subroutine print_cluster_summary(npart,npart_cloud,xyzh,vxyzu,pmass,totmass,rmax
  ekin   = 0.5*pmass*reduceall_mpi('+',ekin)
  eturb  = 0.5*pmass*reduceall_mpi('+',eturb)
  erot   = 0.5*pmass*reduceall_mpi('+',erot)
- namb   = reduceall_mpi('+',real(npart - npart_cloud))
+ namb   = reduceall_mpi('+',real(npart - npart_cloud - nbdy))
  ncloud = reduceall_mpi('+',real(npart_cloud))
  eth    = 1.5*totmass*cs2
  emag   = 0.5*Bzero**2*totmass/rhozero
@@ -309,6 +311,8 @@ subroutine print_cluster_summary(npart,npart_cloud,xyzh,vxyzu,pmass,totmass,rmax
     write(*,"(3x,a,es10.3,a)") 'ambient density                    = ',rho_amb*unit_dens,' g/cm^3'
     write(*,"(3x,a,f8.3,a,f8.3,a)") 'density contrast                   = ',rhozero/rho_amb,' (requested ',density_contrast,')'
     write(*,"(3x,a,f8.3,a)") 'outer radius                       = ',r_ambient,' R_cloud'
+    if (bdy_layer) write(*,"(3x,a,i0,a)") 'frozen boundary layer outside it   = ', &
+       nint(reduceall_mpi('+',real(nbdy))),' particles'
     write(*,"(3x,a,f8.3,a)") 'free-fall time at ambient density  = ',sqrt(rhozero/rho_amb),' t_ff'
     write(*,"(3x,a,f8.3,a)") 'infall time of outer edge to Rcloud = ',t_infall/t_ff,' t_ff'
  endif
@@ -331,36 +335,53 @@ end subroutine print_cluster_summary
 !  between rmax and r_ambient*rmax, with the same particle mass as
 !  the cloud (lattice spacing scaled by density_contrast^1/3).
 !  The medium has the temperature of the cloud, as required by
-!  ieos=21, so it is not in pressure equilibrium with the cloud
+!  ieos=21, so it is not in pressure equilibrium with the cloud.
+!  With bdy_layer, the lattice is extended by one kernel radius and
+!  the particles beyond r_ambient*rmax are frozen boundary particles,
+!  so the edge of the medium has full kernels and a balanced magnetic
+!  stress. As a uniform shell, the layer exerts no gravity inside it.
 !+
 !----------------------------------------------------------------
-subroutine set_ambient(id,npart,npartoftype,xyzh,vxyzu,rmax,psep,hfact)
+subroutine set_ambient(id,npart,npartoftype,massoftype,xyzh,vxyzu,rmax,psep,hfact,nbdy)
  use spherical,    only:set_sphere
  use setup_params, only:npart_total
- use part,         only:igas,set_particle_type
+ use part,         only:igas,iboundary,set_particle_type
  use io,           only:fatal,master
  use mpidomain,    only:i_belong
+ use kernel,       only:radkern
  integer, intent(in)    :: id
  integer, intent(inout) :: npart,npartoftype(:)
- real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
+ real,    intent(inout) :: massoftype(:),xyzh(:,:),vxyzu(:,:)
  real,    intent(in)    :: rmax,psep,hfact
+ integer, intent(out)   :: nbdy
  integer :: i,npart_cloud,np_estimate
- real    :: psep_amb
+ real    :: psep_amb,r_out,r_amb2
 
  npart_cloud = npart
- np_estimate = nint(npart_cloud*(r_ambient**3 - 1.)/density_contrast)
+ psep_amb    = psep*density_contrast**(1./3.)
+ r_out       = r_ambient*rmax
+ if (bdy_layer) r_out = r_out + radkern*hfact*psep_amb
+ np_estimate = nint(npart_cloud*((r_out/rmax)**3 - 1.)/density_contrast)
  if (npart_cloud + np_estimate > size(xyzh(1,:))) &
     call fatal('setup','not enough memory for the ambient medium, increase --maxp',var='np needed', &
                ival=npart_cloud + np_estimate)
 
- psep_amb = psep*density_contrast**(1./3.)
- call set_sphere('closepacked',id,master,rmax,r_ambient*rmax,psep_amb,hfact,npart,xyzh, &
+ call set_sphere('closepacked',id,master,rmax,r_out,psep_amb,hfact,npart,xyzh, &
                  nptot=npart_total,mask=i_belong)
+ r_amb2 = (r_ambient*rmax)**2
+ nbdy   = 0
  do i=npart_cloud+1,npart
-    call set_particle_type(i,igas)
     vxyzu(1:3,i) = 0.
+    if (dot_product(xyzh(1:3,i),xyzh(1:3,i)) > r_amb2) then
+       call set_particle_type(i,iboundary)
+       nbdy = nbdy + 1
+    else
+       call set_particle_type(i,igas)
+    endif
  enddo
- npartoftype(igas) = npart
+ npartoftype(igas)      = npart - nbdy
+ npartoftype(iboundary) = nbdy
+ massoftype(iboundary)  = massoftype(igas)
 
 end subroutine set_ambient
 
@@ -376,6 +397,7 @@ subroutine get_defaults_ambient()
  density_contrast = 0.
  r_ambient        = 2.
  masstoflux       = 5.
+ bdy_layer        = .false.
  if (mhd) density_contrast = 30.
 
 end subroutine get_defaults_ambient
@@ -468,7 +490,10 @@ subroutine get_input_from_prompts()
  call prompt('Enter the turbulent virial ratio parameter (2 Ekin/Egrav) ',alphavir)
  call prompt('Enter the rotational energy ratio beta_rot = Erot/|Egrav|',beta_rot,0.)
  call prompt('Enter the cloud/ambient density contrast (<= 1: no ambient medium)',density_contrast,0.)
- if (density_contrast > 1.) call prompt('Enter the outer radius of the ambient medium (in R_cloud)',r_ambient,1.)
+ if (density_contrast > 1.) then
+    call prompt('Enter the outer radius of the ambient medium (in R_cloud)',r_ambient,1.)
+    call prompt('Surround the ambient medium with a layer of frozen boundary particles?',bdy_layer)
+ endif
  if (mhd) call prompt('Enter the mass-to-flux ratio in units of critical (0: no field)',masstoflux,0.)
  if (maxvxyzu < 4) call prompt('Enter the EOS id (1: isothermal, 8: barotropic)',ieos_in)
 
@@ -509,6 +534,7 @@ subroutine write_setupfile(filename)
  write(iunit,"(/,a)") '# options for ambient medium'
  call write_inopt(density_contrast,'density_contrast','cloud/ambient density contrast (<= 1: no ambient medium)',iunit)
  call write_inopt(r_ambient,'r_ambient','outer radius of the ambient medium in units of R_cloud',iunit)
+ call write_inopt(bdy_layer,'bdy_layer','surround the ambient medium with frozen boundary particles',iunit)
  if (mhd) then
     write(iunit,"(/,a)") '# options for magnetic field'
     call write_inopt(masstoflux,'masstoflux','mass-to-flux ratio in units of critical (uniform field along z)',iunit)
@@ -555,6 +581,7 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(beta_rot,'beta_rot',db,min=0.,errcount=nerr)
  call read_inopt(density_contrast,'density_contrast',db,min=0.,errcount=nerr)
  call read_inopt(r_ambient,'r_ambient',db,min=1.,errcount=nerr)
+ call read_inopt(bdy_layer,'bdy_layer',db,errcount=nerr)
  if (mhd) call read_inopt(masstoflux,'masstoflux',db,min=0.,errcount=nerr)
  call close_db(db)
 
