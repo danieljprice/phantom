@@ -913,22 +913,26 @@ end function get_local_u_internal
 
 !-----------------------------------------------------------------------
 !+
-!  get u from rho, T and mean molecular weight. Optional gamma_local
-!  overrides the global adiabatic index
+!  get u from rho, T and mean molecular weight. Optional gamma_local,
+!  X and Z override the global adiabatic index and composition
 !+
 !-----------------------------------------------------------------------
-real function get_u_from_rhoT(rho,temp,mu,eos_type,gamma_local) result(u)
+real function get_u_from_rhoT(rho,temp,mu,eos_type,gamma_local,X,Z) result(u)
  use eos_mesa,         only:get_eos_u_from_rhoT_mesa
  use eos_idealplusrad, only:get_idealplusrad_enfromtemp
  use eos_gasradrec,    only:calc_uP_from_rhoT_gasradrec
  use units,            only:unit_density,unit_ergg
  integer, intent(in) :: eos_type
  real,    intent(in) :: rho,temp,mu
- real,    intent(in), optional :: gamma_local
- real :: pres_cgs,imu,gam
+ real,    intent(in), optional :: gamma_local,X,Z
+ real :: pres_cgs,imu,gam,Xfrac,Zfrac
 
- gam = gamma
- if (present(gamma_local)) gam = gamma_local
+ gam   = gamma
+ Xfrac = X_in
+ Zfrac = Z_in
+ if (present(gamma_local)) gam   = gamma_local
+ if (present(X))           Xfrac = X
+ if (present(Z))           Zfrac = Z
 
  ! rho and u are in code units, temperature in K
  select case (eos_type)
@@ -940,8 +944,8 @@ real function get_u_from_rhoT(rho,temp,mu,eos_type,gamma_local) result(u)
     call get_idealplusrad_enfromtemp(real(rho*unit_density),temp,mu,u)
     u = u/unit_ergg
 
- case(20) ! gas + radiation + recombination, at fixed composition
-    call calc_uP_from_rhoT_gasradrec(real(rho*unit_density),temp,X_in,1.-X_in-Z_in,u,pres_cgs,imu,&
+ case(20) ! gas + radiation + recombination
+    call calc_uP_from_rhoT_gasradrec(real(rho*unit_density),temp,Xfrac,1.-Xfrac-Zfrac,u,pres_cgs,imu,&
                                      do_radiation=do_radiation)
     u = u/unit_ergg
 

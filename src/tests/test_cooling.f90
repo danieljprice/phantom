@@ -60,18 +60,22 @@ end subroutine test_cooling
 subroutine test_cooling_solver(ntests,npass)
  use cooling,        only:energ_cooling,apply_ufloor,Tfloor
  use cooling_solver, only:excitation_HI,icool_method,init_cooling_solver
- use eos,            only:ieos,gamma,gmw,icooling,init_eos,get_u_from_rhoT,get_temperature_from_u
+ use eos,            only:ieos,gamma,gmw,icooling,init_eos,get_u_from_rhoT,get_temperature_from_u,use_var_comp
+ use part,           only:eos_vars,imu,iX,iZ
  use physcon,        only:solarm,solarr,Rg
  use units,          only:set_units,unit_density,unit_ergg,utime
  integer, intent(inout) :: ntests,npass
- integer :: nfail(11),imethod,ierr,nfloor,ieos_prev,icooling_prev,iexcite_prev,imethod_prev
+ integer :: nfail(13),imethod,ierr,nfloor,ieos_prev,icooling_prev,iexcite_prev,imethod_prev
  real    :: gamma_prev,gmw_prev,rho,T0,T1,u0,u1,Q,dt,dudt,k,unew,Tnew
+ real, parameter :: Xvar = 0.5, Zvar = 0.02  ! composition of a particle, when variable
+ logical :: use_var_comp_prev
  real(kind=4), parameter :: divv = 0.
  real, parameter :: tol(0:2) = [1.e-5,1.e-8,1.e-8]  ! implicit solver converges to 1e-6
 
  if (id==master) write(*,"(/,a)") '--> testing cooling solvers'
 
  ieos_prev = ieos; icooling_prev = icooling; gamma_prev = gamma; gmw_prev = gmw
+ use_var_comp_prev = use_var_comp
  iexcite_prev = excitation_HI; imethod_prev = icool_method
  nfail = 0
 
@@ -136,16 +140,33 @@ subroutine test_cooling_solver(ntests,npass)
  ! temperature floor with gas+radiation+recombination: u below the floor is reset to u(rho,Tfloor)
  Tfloor = 1.e3
  nfloor = 0
+ eos_vars(imu,1) = gmw
  unew = 0.5*get_u_from_rhoT(rho,Tfloor,gmw,ieos)
- call apply_ufloor(unew,rho,gmw,nfloor)
+ call apply_ufloor(unew,rho,gmw,Xvar,Zvar,nfloor)
  Tnew = get_temperature_from_u(ieos,0.,0.,0.,rho,unew)
  call checkval(Tnew,Tfloor,tol(0),nfail(11),'gasradrec, temperature floor')
+
+ ! as above but with variable composition: cooling and the floor should use the
+ ! composition of the particle rather than the global one
+ use_var_comp = .true.
+ eos_vars(iX,1) = Xvar
+ eos_vars(iZ,1) = Zvar
+ u0 = get_u_from_rhoT(rho,T0,gmw,ieos,X=Xvar,Z=Zvar)
+ u1 = get_u_from_rhoT(rho,T1,gmw,ieos,X=Xvar,Z=Zvar)
+ dt = (u1-u0)/Q
+ call energ_cooling(0.,0.,0.,u0,rho,dt,divv,dudt,K2_in=0.,X_local=Xvar,Z_local=Zvar)
+ call checkval(u0+dudt*dt,u1,tol(0),nfail(12),'gasradrec, Q=const, variable composition')
+ unew = 0.5*get_u_from_rhoT(rho,Tfloor,gmw,ieos,X=Xvar,Z=Zvar)
+ call apply_ufloor(unew,rho,gmw,Xvar,Zvar,nfloor)
+ Tnew = get_temperature_from_u(ieos,0.,0.,0.,rho,unew,Xi=Xvar,Zi=Zvar)
+ call checkval(Tnew,Tfloor,tol(0),nfail(13),'gasradrec, temperature floor, variable composition')
  Tfloor = 0.
 
  call update_test_scores(ntests,nfail,npass)
 
  ieos = ieos_prev; icooling = icooling_prev; gamma = gamma_prev; gmw = gmw_prev
  excitation_HI = iexcite_prev; icool_method = imethod_prev
+ use_var_comp = use_var_comp_prev
  call init_eos(ieos,ierr)
 
 end subroutine test_cooling_solver

@@ -87,19 +87,20 @@ end subroutine init_cooling_solver
 !   equations of state we use the implicit solver instead
 !+
 !-----------------------------------------------------------------------
-subroutine energ_cooling_solver(ui,Tgas,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
+subroutine energ_cooling_solver(ui,Tgas,dudt,rho,dt,mu,gamma,Tdust,K2,kappa,Xlocal,Zlocal)
  use eos, only:ieos,eos_is_non_ideal
  real, intent(in)  :: ui,rho,dt                ! in code units
  real, intent(in)  :: Tgas                     ! gas temperature from the equation of state
  real, intent(in)  :: Tdust,mu,gamma,K2,kappa  ! in cgs
+ real, intent(in)  :: Xlocal,Zlocal            ! hydrogen and metal mass fractions
  real, intent(out) :: dudt                     ! in code units
 
  if (icool_method == 2 .and. .not.eos_is_non_ideal(ieos)) then
     call exact_cooling(ui,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
  elseif (icool_method == 1) then
-    call explicit_cooling(ui,Tgas,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
+    call explicit_cooling(ui,Tgas,dudt,rho,dt,mu,gamma,Tdust,K2,kappa,Xlocal,Zlocal)
  else
-    call implicit_cooling(ui,Tgas,dudt,rho,dt,mu,gamma,Tdust,K2,kappa)
+    call implicit_cooling(ui,Tgas,dudt,rho,dt,mu,gamma,Tdust,K2,kappa,Xlocal,Zlocal)
  endif
 
 end subroutine energ_cooling_solver
@@ -109,10 +110,10 @@ end subroutine energ_cooling_solver
 !   explicit cooling
 !+
 !-----------------------------------------------------------------------
-subroutine explicit_cooling(ui, Tgas, dudt, rho, dt, mu, gamma, Tdust, K2, kappa)
+subroutine explicit_cooling(ui, Tgas, dudt, rho, dt, mu, gamma, Tdust, K2, kappa, Xlocal, Zlocal)
  use eos, only:ieos,get_u_from_rhoT
  real, intent(in)  :: ui, Tgas, rho, dt, Tdust, mu, gamma !code units
- real, intent(in)  :: K2, kappa
+ real, intent(in)  :: K2, kappa, Xlocal, Zlocal
  real, intent(out) :: dudt                         !code units
  real              :: u,Q,dlnQ_dlnT
 
@@ -120,9 +121,9 @@ subroutine explicit_cooling(ui, Tgas, dudt, rho, dt, mu, gamma, Tdust, K2, kappa
  if (ui + Q*dt < 0.) then   ! assume thermal equilibrium
     if (Townsend_test) then
        !special fix for Townsend benchmark
-       u = get_u_from_rhoT(rho,Tcap,mu,ieos,gamma)
+       u = get_u_from_rhoT(rho,Tcap,mu,ieos,gamma,Xlocal,Zlocal)
     else
-       u = get_u_from_rhoT(rho,Tdust,mu,ieos,gamma)     ! set T=Tdust
+       u = get_u_from_rhoT(rho,Tdust,mu,ieos,gamma,Xlocal,Zlocal)     ! set T=Tdust
     endif
     dudt = (u-ui)/dt
  else
@@ -142,12 +143,12 @@ end subroutine explicit_cooling
 !   step leaves the interval known to contain the root
 !+
 !-----------------------------------------------------------------------
-subroutine implicit_cooling(ui, Tgas, dudt, rho, dt, mu, gamma, Tdust, K2, kappa)
+subroutine implicit_cooling(ui, Tgas, dudt, rho, dt, mu, gamma, Tdust, K2, kappa, Xlocal, Zlocal)
  use, intrinsic :: ieee_arithmetic, only:ieee_is_nan
  use eos, only:ieos,get_u_from_rhoT
  use io,  only:warning
  real, intent(in)  :: ui, Tgas, rho, dt, mu, gamma
- real, intent(in)  :: Tdust, K2, kappa
+ real, intent(in)  :: Tdust, K2, kappa, Xlocal, Zlocal
  real, intent(out) :: dudt
 
  real, parameter    :: tol = 1.e-6, Tmin = 1.
@@ -181,7 +182,7 @@ subroutine implicit_cooling(ui, Tgas, dudt, rho, dt, mu, gamma, Tdust, K2, kappa
 
  converged = .false.
  do iter=1,iter_max
-    u = get_u_from_rhoT(rho,T,mu,ieos,gamma)
+    u = get_u_from_rhoT(rho,T,mu,ieos,gamma,Xlocal,Zlocal)
     call calc_cooling_rate(Q,dlnQ_dlnT, rho, T, Tdust, mu, gamma, K2, kappa)
     f = u - ui - Q*dt
     converged = (abs(f) < tol*u)
@@ -211,7 +212,7 @@ subroutine implicit_cooling(ui, Tgas, dudt, rho, dt, mu, gamma, Tdust, K2, kappa
  enddo
 
  if (.not.converged) call warning('implicit_cooling','solution did not converge',var='T',val=T)
- u = get_u_from_rhoT(rho,T,mu,ieos,gamma)
+ u = get_u_from_rhoT(rho,T,mu,ieos,gamma,Xlocal,Zlocal)
  dudt = (u-ui)/dt
  if (u < 0. .or. ieee_is_nan(u)) then
     print *,u

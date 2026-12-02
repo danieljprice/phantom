@@ -102,7 +102,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                           iphase,iamtype,maxphase,igas,idust,mhd,&
                           iamboundary,get_ntypes,npartoftypetot,apr_level,&
                           dustfrac,dustevol,ddustevol,eos_vars,alphaind,nptmass,&
-                          dustprop,ddustprop,dustproppred,pxyzu,dens,metrics,ics,imu,&
+                          dustprop,ddustprop,dustproppred,pxyzu,dens,metrics,ics,imu,iX,iZ,&
                           filfac,filfacpred,mprev,filfacprev,&
                           fxyz_ptmass_tree
  use part,           only:nptmass,xyzmh_ptmass,vxyz_ptmass,fxyz_ptmass, &
@@ -220,7 +220,8 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
        endif
 
        !--floor the thermal energy if requested and required
-       if (ufloor > 0. .and. icooling /= 9) call apply_ufloor(vxyzu(4,i),rho(i),eos_vars(imu,i),nvfloorp)
+       if (ufloor > 0. .and. icooling /= 9) call apply_ufloor(vxyzu(4,i),rho(i),&
+            eos_vars(imu,i),eos_vars(iX,i),eos_vars(iZ,i),nvfloorp)
        if (use_porosity) then
           mprev(i) = dustprop(1,i)
           filfacprev(i) = filfac(i)
@@ -361,7 +362,8 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
        endif
 
        !--floor the thermal energy if requested and required
-       if (ufloor > 0.) call apply_ufloor(vpred(4,i),rho(i),eos_vars(imu,i),nvfloorps)
+       if (ufloor > 0.) call apply_ufloor(vpred(4,i),rho(i),&
+            eos_vars(imu,i),eos_vars(iX,i),eos_vars(iZ,i),nvfloorps)
        if (use_porosity) filfacpred(i) = filfac(i)
        if (use_dustgrowth .and. itype==idust) then
           dustproppred(:,i) = dustprop(:,i) + hdti*ddustprop(:,i)
@@ -547,7 +549,8 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
              endif
 
              !--floor the thermal energy if requested and required
-             if (ufloor > 0. .and. icooling /= 9) call apply_ufloor(vxyzu(4,i),rho(i),eos_vars(imu,i),nvfloorc)
+             if (ufloor > 0. .and. icooling /= 9) call apply_ufloor(vxyzu(4,i),rho(i),&
+                  eos_vars(imu,i),eos_vars(iX,i),eos_vars(iZ,i),nvfloorc)
 
              if (itype==idust .and. use_dustgrowth) dustprop(:,i) = dustprop(:,i) + hdti*ddustprop(:,i)
              if (itype==igas) then
