@@ -109,7 +109,11 @@ end subroutine set_velfield_turb
 !  draw the Fourier coefficients: Gaussian random complex vectors with
 !  amplitude k^(-pindex/2), projected with the Helmholtz mixture
 !  v_i = (beta delta_ij + (1-2 beta) k_i k_j/k^2) a_j
-!  All wavenumbers here are in units of the box size
+!  All wavenumbers here are in units of the box size.
+!  The random numbers are drawn in cubic shells s = max(|kx|,|ky|,|kz|)
+!  of increasing s, for every lattice point including those outside
+!  [kmin,kmax], so that for a given seed each mode always gets the same
+!  random numbers whatever kmin and kmax are
 !+
 !-----------------------------------------------------------------------
 subroutine get_fourier_modes(kmin,kmax,pindex,beta,iseed_in,vhat)
@@ -117,26 +121,29 @@ subroutine get_fourier_modes(kmin,kmax,pindex,beta,iseed_in,vhat)
  integer, intent(in)  :: kmin,kmax,iseed_in
  real,    intent(in)  :: pindex,beta
  complex, intent(out) :: vhat(3,-kmax:kmax,-kmax:kmax,-kmax:kmax)
- integer :: kx,ky,kz,j,iseed
+ integer :: kx,ky,kz,j,iseed,ishell
  real    :: k,amp,khat(3),are(3),aim(3)
  complex :: avec(3),kdota
 
  iseed = -max(abs(iseed_in),1)  ! negative seed resets the generator, for reproducibility
  vhat  = (0.,0.)
- do kz=-kmax,kmax
-    do ky=-kmax,kmax
-       do kx=-kmax,kmax
-          k = sqrt(real(kx*kx + ky*ky + kz*kz))
-          if (k < kmin .or. k > kmax) cycle
-          amp  = k**(-0.5*pindex)
-          khat = (/kx,ky,kz/)/k
-          do j=1,3
-             are(j) = gauss_random(iseed)
-             aim(j) = gauss_random(iseed)
+ do ishell=1,kmax
+    do kz=-ishell,ishell
+       do ky=-ishell,ishell
+          do kx=-ishell,ishell
+             if (max(abs(kx),abs(ky),abs(kz)) /= ishell) cycle  ! only points on this shell
+             do j=1,3
+                are(j) = gauss_random(iseed)
+                aim(j) = gauss_random(iseed)
+             enddo
+             k = sqrt(real(kx*kx + ky*ky + kz*kz))
+             if (k < kmin .or. k > kmax) cycle
+             amp   = k**(-0.5*pindex)
+             khat  = (/kx,ky,kz/)/k
+             avec  = amp*cmplx(are,aim,kind=kind(avec))
+             kdota = dot_product(khat,avec)
+             vhat(:,kx,ky,kz) = beta*avec + (1. - 2.*beta)*khat*kdota
           enddo
-          avec  = amp*cmplx(are,aim,kind=kind(avec))
-          kdota = dot_product(khat,avec)
-          vhat(:,kx,ky,kz) = beta*avec + (1. - 2.*beta)*khat*kdota
        enddo
     enddo
  enddo
