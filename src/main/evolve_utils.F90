@@ -489,16 +489,16 @@ subroutine print_timinginfo(iprint,nsteps,nsteplast)
  integer                  :: itimer
 
  write(string,"(i12)") nsteps
- call formatreal(real(timers(itimer_fromstart)%wall),string1)
- call formatreal(real(timers(itimer_fromstart)%cpu),string2)
- call formatreal(real(timers(itimer_fromstart)%cpu/(timers(itimer_fromstart)%wall+epsilon(0._4))),string3)
+ string1 = formatreal(timers(itimer_fromstart)%wall)
+ string2 = formatreal(timers(itimer_fromstart)%cpu)
+ string3 = formatreal(timers(itimer_fromstart)%cpu/(timers(itimer_fromstart)%wall+epsilon(0._4)))
  write(iprint,"(1x,'Since code start: ',a,' timesteps, wall: ',a,'s cpu: ',a,'s cpu/wall: ',a)") &
        trim(adjustl(string)),trim(string1),trim(string2),trim(string3)
 
  write(string,"(i12)") nsteps-nsteplast
- call formatreal(real(timers(itimer_lastdump)%wall),string1)
- call formatreal(real(timers(itimer_lastdump)%cpu),string2)
- call formatreal(real(timers(itimer_lastdump)%cpu/(timers(itimer_lastdump)%wall+epsilon(0._4))),string3)
+ string1 = formatreal(timers(itimer_lastdump)%wall)
+ string2 = formatreal(timers(itimer_lastdump)%cpu)
+ string3 = formatreal(timers(itimer_lastdump)%cpu/(timers(itimer_lastdump)%wall+epsilon(0._4)))
  write(iprint,"(1x,'Since last dump : ',a,' timesteps, wall: ',a,'s cpu: ',a,'s cpu/wall: ',a)") &
        trim(adjustl(string)),trim(string1),trim(string2),trim(string3)
 
