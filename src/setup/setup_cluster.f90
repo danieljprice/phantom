@@ -8,7 +8,8 @@ module setup
 !
 ! Setup for star cluster formation calculations following
 !   Bate, Bonnell & Bromm (2003), with a turbulent velocity field generated on the fly.
-!   This is open boundary conditions, so not valid for MHD
+!   Open boundary conditions: the cloud can be embedded in a cold uniform
+!   ambient medium, which is needed with MHD to confine the field lines
 !
 ! :References: None
 !
@@ -32,13 +33,17 @@ module setup
 !   setup_params, setvfield, spherical, subgroup, timestep, units,
 !   utils_shuffleparticles, velfield
 !
- use dim, only:maxvxyzu,mhd
+ use dim,     only:maxvxyzu,mhd
+ use physcon, only:pi
  implicit none
  public :: setpart
 
  private
  integer           :: np,ieos_in,iH2R_in
  real              :: Rsink_au,Rcloud_pc,Mcloud_msun,Temperature,mu,alphavir,beta_rot
+ real              :: density_contrast,r_ambient,masstoflux
+ ! critical mass-to-flux ratio of a uniform sphere in code units (Mouschovias & Spitzer 1976)
+ real, parameter   :: rmasstoflux_crit = 2./3.*0.53*sqrt(5./pi)
  real(kind=8)      :: mass_fac,dist_fac
  character(len=*), parameter, public :: cluster_preset(4) = &
     (/'Bate, Bonnell & Bromm (2003)     : 50 Msun,      R=0.1875 pc', &
@@ -54,12 +59,12 @@ contains
 !
 !----------------------------------------------------------------
 subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,time,fileprefix)
- use physcon,      only:pi,solarm,pc,years,kboltz,mass_proton_cgs,au,myr
+ use physcon,      only:solarm,pc,kboltz,mass_proton_cgs,au,myr
  use velfield_turb, only:set_velfield_turb
- use setup_params, only:rmax,rhozero,npart_total
+ use setup_params, only:rmax,rhozero,npart_total,ihavesetupB
  use spherical,    only:set_sphere
- use part,         only:igas,set_particle_type,init_rho_from_h
- use io,           only:fatal,master
+ use part,         only:igas,set_particle_type,init_rho_from_h,Bxyz
+ use io,           only:fatal,master,warning
  use units,        only:umass,udist,utime,set_units
  use setvfield,    only:normalise_vfield,add_rotation
  use timestep,     only:dtmax,tmax
@@ -81,13 +86,10 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real,             intent(out)   :: massoftype(:)
  real,             intent(inout) :: time
  character(len=*), intent(in)    :: fileprefix
- integer                      :: i,ierr
- real                         :: r2,totmass,epotgrav,t_ff,psep,cs2,omega
+ integer                      :: i,ierr,npart_cloud
+ real                         :: r2,totmass,epotgrav,t_ff,psep,cs2,omega,Bzero
  logical                      :: new_infile
  character(len=16)            :: lattice
-
- !--ensure this is pure hydro
- if (mhd) call fatal('setup_cluster','This setup is not consistent with MHD.')
 
  !--Set default values
  np          = size(xyzh(1,:))
@@ -100,6 +102,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  ieos_in     = 2
  alphavir    = 2.
  beta_rot    = 0.
+ call get_defaults_ambient()
  if (maxvxyzu < 4) then
     gamma = 1.
     ieos_in = 1
@@ -155,7 +158,22 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  omega = 0.
  if (beta_rot > 0.) call add_rotation(npart,xyzh,vxyzu,massoftype(igas),beta_rot*epotgrav,omega)
 
+ !--Add a cold ambient medium at rest around the cloud, with the same particle mass
+ npart_cloud = npart
+ if (density_contrast > 1.) call set_ambient(id,npart,npartoftype,xyzh,vxyzu,rmax,psep,hfact)
+
  if (maxvxyzu >= 4) vxyzu(4,:) = cs2/(gamma-1.)
+
+ !--Uniform magnetic field along z, set from the mass-to-flux ratio of the cloud
+ Bzero = 0.
+ if (mhd) then
+    if (masstoflux > 0.) Bzero = totmass/(pi*r2*masstoflux*rmasstoflux_crit)
+    Bxyz(:,1:npart) = 0.
+    Bxyz(3,1:npart) = Bzero
+    ihavesetupB     = .true.
+    if (density_contrast <= 1. .and. id==master) call warning('setup', &
+       'MHD without an ambient medium: the field is unconfined at the cloud edge')
+ endif
 
 
  ! always set the accretion radius from the value in au given in the .setup file
@@ -190,58 +208,54 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     gmw           = mu       ! for consistency; gmw will never actually be used
  endif
 
- !--Print summary
- if (id==master) then
-    write(*,"(1x,a)") 'Cluster formation setup: '
-    write(*,"(1x,a,es10.3,a)") '       Rcloud = ',Rcloud_pc,' pc'
-    write(*,"(1x,a,es10.3,a)") '       Mcloud = ',Mcloud_msun,' Msun'
-    write(*,"(1x,a,es10.3,a)") ' Mean density = ',rhozero*umass/udist**3,' g/cm^3'
-    write(*,"(1x,a,es10.3,a,es10.3,a)") 'Particle mass = ',massoftype(1)*(umass/solarm),' Msun'
-    write(*,"(1x,a,es10.3,a,e10.3,a)") 'Freefall time = ',t_ff*(utime/years),' years (',t_ff,' in code units)'
-    write(*,"(1x,a,es10.3,a)") '  Sound speed = ',sqrt(polyk)*(udist/utime), ' cm/s'
-    write(*,"(1x,a,es10.3)") 'Turbulent virial parameter alpha = ', alphavir
- endif
- call print_cluster_checks(npart,xyzh,vxyzu,massoftype(igas),totmass,rmax,rhozero,epotgrav,cs2, &
-                           omega,t_ff,hfact,new_infile)
+ !--Print the parameters and the values achieved
+ call print_cluster_summary(npart,npart_cloud,xyzh,vxyzu,massoftype(igas),totmass,rmax,rhozero,epotgrav,cs2, &
+                            omega,t_ff,hfact,Bzero,new_infile)
 
 end subroutine setpart
 
 !----------------------------------------------------------------
 !+
-!  print the energies and resolution actually achieved by the setup
+!  print the parameters of the setup and the values actually
+!  achieved: energies, magnetic field, ambient medium and resolution.
+!  Particles 1 to npart_cloud are the cloud, the others the ambient medium.
 !  The minimum resolvable mass is N_neigh particle masses
 !  (Hubber, Goodwin & Whitworth 2006)
 !+
 !----------------------------------------------------------------
-subroutine print_cluster_checks(npart,xyzh,vxyzu,pmass,totmass,rmax,rhozero,epotgrav,cs2, &
-                                omega,t_ff,hfact,check_rhocrit)
+subroutine print_cluster_summary(npart,npart_cloud,xyzh,vxyzu,pmass,totmass,rmax,rhozero,epotgrav,cs2, &
+                                 omega,t_ff,hfact,Bzero,check_rhocrit)
  use mpiutils, only:reduceall_mpi
  use io,       only:id,master,warning
- use physcon,  only:pi,solarm,km,myr
- use units,    only:umass,udist,utime
+ use physcon,  only:solarm,km,myr
+ use units,    only:umass,udist,utime,unit_Bfield
  use kernel,   only:radkern
  use ptmass,   only:rho_crit_cgs
- integer, intent(in) :: npart
+ integer, intent(in) :: npart,npart_cloud
  real,    intent(in) :: xyzh(:,:),vxyzu(:,:)
- real,    intent(in) :: pmass,totmass,rmax,rhozero,epotgrav,cs2,omega,t_ff,hfact
+ real,    intent(in) :: pmass,totmass,rmax,rhozero,epotgrav,cs2,omega,t_ff,hfact,Bzero
  logical, intent(in) :: check_rhocrit
  real    :: ekin,eturb,erot,eth,vrot(3),vturb(3),vrms,cs,t_cross,nneigh,mres,mjeans,rho_res,unit_dens
+ real    :: emag,valfven,namb,ncloud,rho_amb,r0,x,eta,t_infall
  integer :: i
 
  ekin  = 0.
  eturb = 0.
  erot  = 0.
- do i=1,npart
+ do i=1,npart_cloud
     vrot  = (/-omega*xyzh(2,i),omega*xyzh(1,i),0./)
     vturb = vxyzu(1:3,i) - vrot
     ekin  = ekin  + dot_product(vxyzu(1:3,i),vxyzu(1:3,i))
     eturb = eturb + dot_product(vturb,vturb)
     erot  = erot  + dot_product(vrot,vrot)
  enddo
- ekin  = 0.5*pmass*reduceall_mpi('+',ekin)
- eturb = 0.5*pmass*reduceall_mpi('+',eturb)
- erot  = 0.5*pmass*reduceall_mpi('+',erot)
- eth   = 1.5*totmass*cs2
+ ekin   = 0.5*pmass*reduceall_mpi('+',ekin)
+ eturb  = 0.5*pmass*reduceall_mpi('+',eturb)
+ erot   = 0.5*pmass*reduceall_mpi('+',erot)
+ namb   = reduceall_mpi('+',real(npart - npart_cloud))
+ ncloud = reduceall_mpi('+',real(npart_cloud))
+ eth    = 1.5*totmass*cs2
+ emag   = 0.5*Bzero**2*totmass/rhozero
 
  cs        = sqrt(cs2)
  vrms      = sqrt(2.*eturb/totmass)
@@ -252,26 +266,119 @@ subroutine print_cluster_checks(npart,xyzh,vxyzu,pmass,totmass,rmax,rhozero,epot
  rho_res   = (pi**2.5/6.*cs**3/mres)**2   ! density at which the Jeans mass equals mres
  unit_dens = umass/udist**3
 
- if (id==master) then
-    write(*,"(/,1x,a)") 'Energy checks (achieved values):'
-    write(*,"(3x,a,f8.3,a,f8.3,a)") 'alpha_turb = 2 Eturb/|Egrav|      = ',2.*eturb/epotgrav,' (requested ',alphavir,')'
-    write(*,"(3x,a,f8.3,a,f8.3,a)") 'beta_rot   = Erot/|Egrav|         = ',erot/epotgrav,' (requested ',beta_rot,')'
-    write(*,"(3x,a,f8.3)")          'alpha_kin  = 2 Ekin/|Egrav|       = ',2.*ekin/epotgrav
-    write(*,"(3x,a,f8.3)")          'alpha_tot  = 2 (Ekin+Eth)/|Egrav| = ',2.*(ekin+eth)/epotgrav
-    write(*,"(3x,a,es10.3,a,f8.2)") 'rms turbulent velocity = ',vrms*(udist/utime)/km,' km/s, rms Mach number = ',vrms/cs
-    write(*,"(3x,a,es10.3,a,f8.3,a)") 'crossing time 2R/v_rms = ',t_cross*(utime/myr),' Myr = ',t_cross/t_ff,' t_ff'
-    write(*,"(/,1x,a)") 'Resolution checks (Hubber et al. 2006):'
-    write(*,"(3x,a,es10.3,a)") 'minimum resolvable mass N_neigh m      = ',mres*(umass/solarm),' Msun'
-    write(*,"(3x,a,es10.3,a,es10.3,a)") 'Jeans mass at mean density            = ',mjeans*(umass/solarm), &
-          ' Msun (',mjeans/mres,' resolvable masses)'
-    write(*,"(3x,a,es10.3,a)") 'Jeans mass resolved up to rho          = ',rho_res*unit_dens,' g/cm^3'
-    if (check_rhocrit .and. rho_crit_cgs > rho_res*unit_dens) then
-       call warning('setup','rho_crit_cgs is above the density up to which the Jeans mass is resolved', &
-                    var='rho_crit_cgs',val=real(rho_crit_cgs))
-    endif
+ if (id /= master) return
+
+ write(*,"(/,1x,a)") 'Cluster formation setup:'
+ write(*,"(3x,a,es10.3,a)") 'Rcloud                 = ',Rcloud_pc,' pc'
+ write(*,"(3x,a,es10.3,a)") 'Mcloud                 = ',Mcloud_msun,' Msun'
+ write(*,"(3x,a,es10.3,a)") 'mean density           = ',rhozero*unit_dens,' g/cm^3'
+ write(*,"(3x,a,es10.3,a)") 'particle mass          = ',pmass*(umass/solarm),' Msun'
+ write(*,"(3x,a,es10.3,a,es10.3,a)") 'free-fall time t_ff    = ',t_ff*(utime/myr),' Myr (',t_ff,' in code units)'
+ write(*,"(3x,a,es10.3,a)") 'isothermal sound speed = ',cs*(udist/utime)/km,' km/s'
+
+ write(*,"(/,1x,a)") 'Energy checks (achieved values):'
+ write(*,"(3x,a,f8.3,a,f8.3,a)") 'alpha_turb = 2 Eturb/|Egrav|      = ',2.*eturb/epotgrav,' (requested ',alphavir,')'
+ write(*,"(3x,a,f8.3,a,f8.3,a)") 'beta_rot   = Erot/|Egrav|         = ',erot/epotgrav,' (requested ',beta_rot,')'
+ write(*,"(3x,a,f8.3)")          'alpha_kin  = 2 Ekin/|Egrav|       = ',2.*ekin/epotgrav
+ write(*,"(3x,a,f8.3)")          'alpha_tot  = 2 (Ekin+Eth)/|Egrav| = ',2.*(ekin+eth)/epotgrav
+ write(*,"(3x,a,es10.3,a,f8.2)") 'rms turbulent velocity = ',vrms*(udist/utime)/km,' km/s, rms Mach number = ',vrms/cs
+ write(*,"(3x,a,es10.3,a,f8.3,a)") 'crossing time 2R/v_rms = ',t_cross*(utime/myr),' Myr = ',t_cross/t_ff,' t_ff'
+
+ if (mhd .and. Bzero > 0.) then
+    valfven = Bzero/sqrt(rhozero)
+    write(*,"(/,1x,a)") 'Magnetic field checks (uniform field along z):'
+    write(*,"(3x,a,es10.3,a)") 'field strength                = ',Bzero*unit_Bfield*1.e6,' micro-G'
+    write(*,"(3x,a,f8.3,a,f8.3,a)") 'mass-to-flux ratio / critical = ',totmass/(pi*rmax**2*Bzero)/rmasstoflux_crit, &
+          ' (requested ',masstoflux,')'
+    write(*,"(3x,a,es10.3)") 'plasma beta 2 rho cs^2/B^2    = ',2.*rhozero*cs2/Bzero**2
+    write(*,"(3x,a,es10.3,a)") 'Alfven speed                  = ',valfven*(udist/utime)/km,' km/s'
+    write(*,"(3x,a,f8.3)") 'rms Alfvenic Mach number      = ',vrms/valfven
+    write(*,"(3x,a,f8.3)") 'Emag/|Egrav| (cloud volume)   = ',emag/epotgrav
  endif
 
-end subroutine print_cluster_checks
+ if (namb > 0.) then
+    rho_amb = namb*pmass/(4./3.*pi*rmax**3*(r_ambient**3 - 1.))
+    ! pressureless infall of the outer edge onto the cloud mass, from r0 to rmax:
+    ! r = r0 cos^2(eta), t = sqrt(r0^3/(2 G M))*(eta + sin(eta) cos(eta))
+    r0       = r_ambient*rmax
+    x        = rmax/r0
+    eta      = acos(sqrt(x))
+    t_infall = sqrt(r0**3/(2.*totmass))*(eta + sqrt(x*(1. - x)))
+    write(*,"(/,1x,a)") 'Ambient medium checks (same temperature as the cloud):'
+    write(*,"(3x,a,i0,a,f6.3,a)") 'particles in ambient medium        = ',nint(namb),' (',namb/ncloud,' x cloud)'
+    write(*,"(3x,a,es10.3,a)") 'ambient density                    = ',rho_amb*unit_dens,' g/cm^3'
+    write(*,"(3x,a,f8.3,a,f8.3,a)") 'density contrast                   = ',rhozero/rho_amb,' (requested ',density_contrast,')'
+    write(*,"(3x,a,f8.3,a)") 'outer radius                       = ',r_ambient,' R_cloud'
+    write(*,"(3x,a,f8.3,a)") 'free-fall time at ambient density  = ',sqrt(rhozero/rho_amb),' t_ff'
+    write(*,"(3x,a,f8.3,a)") 'infall time of outer edge to Rcloud = ',t_infall/t_ff,' t_ff'
+ endif
+
+ write(*,"(/,1x,a)") 'Resolution checks (Hubber et al. 2006):'
+ write(*,"(3x,a,es10.3,a)") 'minimum resolvable mass N_neigh m      = ',mres*(umass/solarm),' Msun'
+ write(*,"(3x,a,es10.3,a,es10.3,a)") 'Jeans mass at mean density            = ',mjeans*(umass/solarm), &
+       ' Msun (',mjeans/mres,' resolvable masses)'
+ write(*,"(3x,a,es10.3,a)") 'Jeans mass resolved up to rho          = ',rho_res*unit_dens,' g/cm^3'
+ if (check_rhocrit .and. rho_crit_cgs > rho_res*unit_dens) then
+    call warning('setup','rho_crit_cgs is above the density up to which the Jeans mass is resolved', &
+                 var='rho_crit_cgs',val=real(rho_crit_cgs))
+ endif
+
+end subroutine print_cluster_summary
+
+!----------------------------------------------------------------
+!+
+!  add a uniform ambient medium at rest in a spherical shell
+!  between rmax and r_ambient*rmax, with the same particle mass as
+!  the cloud (lattice spacing scaled by density_contrast^1/3).
+!  The medium has the temperature of the cloud, as required by
+!  ieos=21, so it is not in pressure equilibrium with the cloud
+!+
+!----------------------------------------------------------------
+subroutine set_ambient(id,npart,npartoftype,xyzh,vxyzu,rmax,psep,hfact)
+ use spherical,    only:set_sphere
+ use setup_params, only:npart_total
+ use part,         only:igas,set_particle_type
+ use io,           only:fatal,master
+ use mpidomain,    only:i_belong
+ integer, intent(in)    :: id
+ integer, intent(inout) :: npart,npartoftype(:)
+ real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
+ real,    intent(in)    :: rmax,psep,hfact
+ integer :: i,npart_cloud,np_estimate
+ real    :: psep_amb
+
+ npart_cloud = npart
+ np_estimate = nint(npart_cloud*(r_ambient**3 - 1.)/density_contrast)
+ if (npart_cloud + np_estimate > size(xyzh(1,:))) &
+    call fatal('setup','not enough memory for the ambient medium, increase --maxp',var='np needed', &
+               ival=npart_cloud + np_estimate)
+
+ psep_amb = psep*density_contrast**(1./3.)
+ call set_sphere('closepacked',id,master,rmax,r_ambient*rmax,psep_amb,hfact,npart,xyzh, &
+                 nptot=npart_total,mask=i_belong)
+ do i=npart_cloud+1,npart
+    call set_particle_type(i,igas)
+    vxyzu(1:3,i) = 0.
+ enddo
+ npartoftype(igas) = npart
+
+end subroutine set_ambient
+
+!----------------------------------------------------------------
+!+
+!  default options for the ambient medium and magnetic field:
+!  no ambient medium in hydro; with MHD, the ambient medium
+!  keeps the field lines from ending at the cloud edge
+!+
+!----------------------------------------------------------------
+subroutine get_defaults_ambient()
+
+ density_contrast = 0.
+ r_ambient        = 2.
+ masstoflux       = 5.
+ if (mhd) density_contrast = 30.
+
+end subroutine get_defaults_ambient
 
 !----------------------------------------------------------------
 !
@@ -285,6 +392,7 @@ subroutine get_defaults_cluster(icluster,default_cluster)
  iH2R_in  = 0
  alphavir = 2.
  beta_rot = 0.
+ call get_defaults_ambient()
  select case (icluster)
  case(4)
     ! Young Massive Cluster (S. Jaffa, University of Hertfordshire)
@@ -359,6 +467,9 @@ subroutine get_input_from_prompts()
  call prompt('Enter the mean molecular weight (used for initial sound speed)',mu)
  call prompt('Enter the turbulent virial ratio parameter (2 Ekin/Egrav) ',alphavir)
  call prompt('Enter the rotational energy ratio beta_rot = Erot/|Egrav|',beta_rot,0.)
+ call prompt('Enter the cloud/ambient density contrast (<= 1: no ambient medium)',density_contrast,0.)
+ if (density_contrast > 1.) call prompt('Enter the outer radius of the ambient medium (in R_cloud)',r_ambient,1.)
+ if (mhd) call prompt('Enter the mass-to-flux ratio in units of critical (0: no field)',masstoflux,0.)
  if (maxvxyzu < 4) call prompt('Enter the EOS id (1: isothermal, 8: barotropic)',ieos_in)
 
 end subroutine get_input_from_prompts
@@ -395,6 +506,13 @@ subroutine write_setupfile(filename)
  call write_inopt(alphavir,'alphavir', 'Turbulent virial parameter', iunit)
  call write_inopt(beta_rot,'beta_rot','rotational energy ratio Erot/|Egrav| (solid body about z)',iunit)
  call write_options_turb(iunit)
+ write(iunit,"(/,a)") '# options for ambient medium'
+ call write_inopt(density_contrast,'density_contrast','cloud/ambient density contrast (<= 1: no ambient medium)',iunit)
+ call write_inopt(r_ambient,'r_ambient','outer radius of the ambient medium in units of R_cloud',iunit)
+ if (mhd) then
+    write(iunit,"(/,a)") '# options for magnetic field'
+    call write_inopt(masstoflux,'masstoflux','mass-to-flux ratio in units of critical (uniform field along z)',iunit)
+ endif
  write(iunit,"(/,a)") '# options for HII feedback'
  call write_inopt(iH2R_in,'iH2R_in','HII feedback algorithm id', iunit)
  close(iunit)
@@ -435,6 +553,9 @@ subroutine read_setupfile(filename,ierr)
  call read_options_turb(db,nerr)
  call read_inopt(alphavir,'alphavir', db, errcount=nerr)
  call read_inopt(beta_rot,'beta_rot',db,min=0.,errcount=nerr)
+ call read_inopt(density_contrast,'density_contrast',db,min=0.,errcount=nerr)
+ call read_inopt(r_ambient,'r_ambient',db,min=1.,errcount=nerr)
+ if (mhd) call read_inopt(masstoflux,'masstoflux',db,min=0.,errcount=nerr)
  call close_db(db)
 
  if (ierr > 0 .or. nerr > 0) then
