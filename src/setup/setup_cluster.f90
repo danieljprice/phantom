@@ -141,6 +141,9 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  call set_velfield_turb(npart,xyzh,vxyzu,rmax,ierr)
  if (ierr /= 0) call fatal('setup','error setting up velocity field')
 
+ !--Setting the centre of mass of the cloud to be zero
+ call reset_centreofmass(npart,xyzh,vxyzu)
+
  !--Normalise the energy
  call init_rho_from_h()
  call normalise_vfield(npart,vxyzu,ierr,ke=0.5*alphavir*epotgrav)
@@ -148,8 +151,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
 
  if (maxvxyzu >= 4) vxyzu(4,:) = cs2/(gamma-1.)
 
- !--Setting the centre of mass of the cloud to be zero
- call reset_centreofmass(npart,xyzh,vxyzu)
 
  ! always set the accretion radius from the value in au given in the .setup file
  h_acc = Rsink_au*au/udist
@@ -279,7 +280,7 @@ subroutine get_input_from_prompts()
  call prompt('Enter the radius of the sink particles (in au)',Rsink_au)
  call prompt('Enter the temperature of the cloud (used for initial sound speed)',Temperature)
  call prompt('Enter the mean molecular weight (used for initial sound speed)',mu)
- call prompt('Enter the virial ratio parameter ',alphavir)
+ call prompt('Enter the turbulent virial ratio parameter (2 Ekin/Egrav) ',alphavir)
  if (maxvxyzu < 4) call prompt('Enter the EOS id (1: isothermal, 8: barotropic)',ieos_in)
 
 end subroutine get_input_from_prompts
@@ -314,9 +315,9 @@ subroutine write_setupfile(filename)
  call write_inopt(Rsink_au,'Rsink_au','sink radius in au',iunit)
  write(iunit,"(/,a)") '# options for cloud dynamics'
  call write_options_turb(iunit)
- call write_inopt(alphavir, 'alphavir', 'Turbulent virial parameter', iunit)
+ call write_inopt(alphavir,'alphavir', 'Turbulent virial parameter', iunit)
  write(iunit,"(/,a)") '# options for HII feedback'
- call write_inopt(iH2R_in, 'iH2R_in','HII feedback algorithm id', iunit)
+ call write_inopt(iH2R_in,'iH2R_in','HII feedback algorithm id', iunit)
  close(iunit)
 
 end subroutine write_setupfile
@@ -353,7 +354,7 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(ieos_in,'ieos_in',db,errcount=nerr)
  call read_inopt(Rsink_au,'Rsink_au',db,errcount=nerr)
  call read_options_turb(db,nerr)
- call read_inopt(alphavir, 'alphavir', db, errcount=nerr)
+ call read_inopt(alphavir,'alphavir', db, errcount=nerr)
  call close_db(db)
 
  if (ierr > 0 .or. nerr > 0) then
