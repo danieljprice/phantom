@@ -31,8 +31,9 @@ module nuclear_network
 ! Reaction rates are the fits from the JINA REACLIB database, with
 ! screening by the weak (Debye-Huckel) or strong (ion sphere) formula,
 ! whichever is smaller. Reverse reactions are not included, so the
-! network should not be used above 1e9 K. The energy released is the
-! change in rest mass, less the mean energy of the neutrinos emitted
+! network is not valid above 1e9 K: at higher temperatures the rates are
+! evaluated at 1e9 K. The energy released is the change in rest mass,
+! less the mean energy of the neutrinos emitted
 !
 ! The burn at fixed density and temperature is integrated with a
 ! linearly implicit (backward Euler) method with adaptive sub-stepping
@@ -43,7 +44,7 @@ module nuclear_network
 !   Wang et al. (2021), Chinese Phys. C 45, 030003 (atomic masses)
 !   Paxton et al. (2011), ApJS 192, 3 (mean neutrino energies, as in MESA)
 !
-! :Owner: Not Committed Yet
+! :Owner: Daniel Price
 !
 ! :Runtime parameters: None
 !
@@ -65,6 +66,7 @@ module nuclear_network
  real, parameter, public :: aion(nspecies) = (/1.,3.,4.,12.,14.,16.,20.,24./) ! mass number
  real, parameter, public :: zion(nspecies) = (/1.,2.,2.,6.,7.,8.,10.,12./)    ! charge
  real, parameter, public :: temp_min_burn = 1.e6  ! no burning below this temperature [K]
+ real, parameter, public :: temp_max_burn = 1.e9  ! rates are evaluated at this temperature if hotter [K]
 
  public :: burn,get_enuc
 
@@ -240,6 +242,10 @@ contains
 !  evolve the mass fractions over a time dt at fixed density and
 !  temperature, returning the mean energy generation rate in erg/g/s
 !  all quantities are in cgs units
+!
+!  if the maximum number of sub-steps is reached, ierr = 1 is returned
+!  and the mass fractions are only advanced over part of the step, with
+!  enuc the mean energy generation rate over that part
 !+
 !-----------------------------------------------------------------------
 subroutine burn(rho,temp,dt,xmass,enuc,ierr)
@@ -298,7 +304,7 @@ subroutine burn(rho,temp,dt,xmass,enuc,ierr)
     if (change < 0.5*dymax) dtsub = 2.*dtsub
  enddo
  if (t < dt) ierr = 1
- enuc  = enuc/dt
+ if (t > 0.) enuc = enuc/t
  xmass = y*aion
 
 end subroutine burn
@@ -368,7 +374,8 @@ pure subroutine get_rate_coefficients(rho,temp,y,rate)
  real :: rr(nrates),zeta,ye,frac_pa
  integer :: k,n
 
- call get_reaclib_rates(temp,rr)
+ ! without reverse reactions the network is not valid above temp_max_burn
+ call get_reaclib_rates(min(temp,temp_max_burn),rr)
  !
  ! chains proceed at the rate of their slowest reaction
  !

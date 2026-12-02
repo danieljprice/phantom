@@ -337,7 +337,8 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  character(len=*), intent(in)  :: dumpfile,infile
  real,             intent(in)  :: time
  integer,          intent(out) :: ierr
- real :: gmw_nicil
+ real    :: gmw_nicil
+ integer :: ierr_nuc
 
  ierr = 0
  ! initialise apr if it is being used
@@ -395,8 +396,8 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  ! initialise nuclear burning
  !
  if (inuclear > 0) then
-    call init_nuclear(npart,ierr)
-    if (ierr /= 0) call fatal('initial','error initialising nuclear burning')
+    call init_nuclear(npart,ierr_nuc)
+    if (ierr_nuc /= 0) call fatal('initial','error initialising nuclear burning')
  endif
 
  if (idamp > 0 .and. idamp < 3 .and. any(abs(vxyzu(1:3,:)) > tiny(0.)) .and. abs(time) < tiny(time)) then

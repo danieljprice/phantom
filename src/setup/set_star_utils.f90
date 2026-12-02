@@ -15,9 +15,10 @@ module setstar_utils
 ! :Runtime parameters: None
 !
 ! :Dependencies: dim, eos, eos_piecewise, extern_densprofile, fileutils,
-!   io, kernel, mpiutils, nuclear_burning, part, physcon, radiation_utils,
-!   readwrite_aton, readwrite_kepler, readwrite_mesa, rho_profile,
-!   setsoftenedcore, sortutils, spherical, table_utils, unifdis, units
+!   io, kernel, mpiutils, nuclear_burning, nuclear_network, part, physcon,
+!   radiation_utils, readwrite_aton, readwrite_kepler, readwrite_mesa,
+!   rho_profile, setsoftenedcore, sortutils, spherical, table_utils,
+!   unifdis, units
 !
  use extern_densprofile, only:nrhotab
  use readwrite_kepler,   only:write_kepler_comp
@@ -55,7 +56,7 @@ module setstar_utils
  public :: set_star_thermalenergy
  public :: set_stellar_core
  public :: write_kepler_comp
- public :: need_inputprofile,need_polyk,need_rstar,need_mu
+ public :: need_inputprofile,need_polyk,need_rstar,need_mu,has_var_comp
  public :: get_mass_coord
 
  private
@@ -262,6 +263,18 @@ logical elemental function need_mu(isoftcore)
  need_mu = (isoftcore <= 0)
 
 end function need_mu
+
+!-------------------------------------------------------------------------------
+!+
+!  query function for whether a profile can supply a variable composition
+!+
+!-------------------------------------------------------------------------------
+logical elemental function has_var_comp(iprofile)
+ integer, intent(in) :: iprofile
+
+ has_var_comp = (iprofile == imesa .or. iprofile == iaton .or. iprofile == ikepler)
+
+end function has_var_comp
 
 !-------------------------------------------------------------------------------
 !+
@@ -505,9 +518,11 @@ end subroutine set_star_composition
 !  of composition read from the stellar profile (MESA, Kepler or ATON).
 !  Columns are matched to species by their labels (h1, he4, c12...).
 !  Mass in isotopes that are not in the network is added to the last
-!  (heaviest) species. Does nothing if the profile does not contain
-!  the mass fractions of any metals: species are then set from X and Z
-!  when nuclear burning is switched on
+!  (heaviest) species. Does nothing (returning ierr = -1) if the profile
+!  does not contain the mass fractions of h1, he4 and at least one metal:
+!  species are then set from X and Z when nuclear burning is switched on.
+!  The core mass is added to the mass coordinate of each particle, which
+!  should be zero unless the core was cut out of the profile by softening
 !+
 !-----------------------------------------------------------------------
 subroutine set_star_species(composition,comp_label,m_compo,mcore,eos_outputs_mu,npart,xyzh,eos_vars,ierr,npin,x0)
@@ -515,6 +530,7 @@ subroutine set_star_species(composition,comp_label,m_compo,mcore,eos_outputs_mu,
  use table_utils,     only:yinterp
  use fileutils,       only:lcase
  use nuclear_burning, only:nspecies,species_label,get_composition_from_species,get_z_for_eos
+ use nuclear_network, only:ih1,ihe4
  real,              intent(in)  :: composition(:,:),m_compo(:)
  character(len=*),  intent(in)  :: comp_label(:)
  real,              intent(in)  :: mcore
@@ -546,7 +562,7 @@ subroutine set_star_species(composition,comp_label,m_compo,mcore,eos_outputs_mu,
        enddo
     enddo
  endif
- if (all(icol(4:nspecies) == 0)) then
+ if (all(icol(4:nspecies) == 0) .or. icol(ih1) == 0 .or. icol(ihe4) == 0) then
     ierr = -1
     return
  elseif (all(composition(:,pack(icol(4:nspecies),icol(4:nspecies) > 0)) <= 0.)) then

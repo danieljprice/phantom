@@ -16,7 +16,7 @@ module testnuclear
 !   Clayton (1983), Principles of Stellar Evolution and Nucleosynthesis,
 !     chapter 4 (non-resonant reaction rates)
 !
-! :Owner: Not Committed Yet
+! :Owner: Daniel Price
 !
 ! :Runtime parameters: None
 !

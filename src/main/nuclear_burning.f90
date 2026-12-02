@@ -17,13 +17,13 @@ module nuclear_burning
 !
 ! :References: None
 !
-! :Owner: Not Committed Yet
+! :Owner: Daniel Price
 !
 ! :Runtime parameters:
 !   - inuclear : *nuclear burning (0=off, 1=H and He burning network)*
 !
-! :Dependencies: eos, infile_utils, io, kernel, nuclear_network, options,
-!   part, units
+! :Dependencies: dim, eos, infile_utils, io, kernel, nuclear_network,
+!   options, part, units
 !
  use nuclear_network, only:nspecies,species_label,burn,get_enuc,temp_min_burn
  implicit none
@@ -48,13 +48,19 @@ subroutine init_nuclear(npart,ierr)
  use part,    only:xspecies,allocate_species,eos_vars,iX,iZ
  use eos,     only:X_in,Z_in
  use options, only:use_var_comp
- use io,      only:warning,id,master
+ use io,      only:warning,error,id,master
+ use dim,     only:gr
  integer, intent(in)  :: npart
  integer, intent(out) :: ierr
  integer :: i,nset
 
  ierr = 0
  if (inuclear <= 0) return
+ if (gr) then
+    call error('init_nuclear','nuclear burning is not implemented in general relativity')
+    ierr = 2
+    return
+ endif
 
  call allocate_species(nspecies)
  if (size(xspecies,1) /= nspecies) then

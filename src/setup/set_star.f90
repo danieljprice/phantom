@@ -33,7 +33,7 @@ module setstar
 !   relaxstar, setstar_utils, unifdis, units, vectorutils
 !
  use setstar_utils, only:ikepler,imesa,iaton,ibpwpoly,ipoly,iuniform,ifromfile,ievrard,&
-                         need_polyk,need_mu
+                         need_polyk,need_mu,has_var_comp
  implicit none
 
  !
@@ -397,15 +397,21 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
     ! set mass fractions of the species in the nuclear network, if present in the file
     !
     if (use_var_comp .and. allocated(composition) .and. allocated(m_compo)) then
-       call set_star_species(composition,comp_label,m_compo,star%mcore_code,eos_outputs_mu(ieos),&
-                             npart,xyzh,eos_vars,ierr_species,npin=npart_old)
-       if (ierr_species == 0) write(*,"(a)") ' set composition of nuclear species from '//trim(star%input_profile)
+       ! the core is only removed from the profile mass coordinate if the core is softened
+       call set_star_species(composition,comp_label,m_compo,merge(star%mcore_code,0.,star%isoftcore > 0),&
+                             eos_outputs_mu(ieos),npart,xyzh,eos_vars,ierr_species,npin=npart_old)
+       if (ierr_species == 0) then
+          write(*,"(a)") ' set composition of nuclear species from '//trim(star%input_profile)
+       else
+          write(*,"(a)") ' no h1, he4 and metal mass fractions in '//trim(star%input_profile)//&
+                         ': nuclear species will be set from X and Z'
+       endif
     endif
  endif
  !
  ! Write .comp file containing composition of each particle after interpolation
  !
- if (star%iprofile==iKepler) then
+ if (star%iprofile==iKepler .and. write_dumps) then
     call write_kepler_comp(star%compfile,composition,comp_label,ncols_compo,r,&
                            xyzh,npart,npts,composition_exists,npin=npart_old)
  endif
@@ -1159,7 +1165,7 @@ subroutine write_options_stars_eos(nstars,star,label,ieos,iunit)
  write(iunit,"(/,a)") '# equation of state used to set the thermal energy profile'
  call write_inopt(ieos,'ieos','1=isothermal,2=idealgas,10=MESA,12=idealplusrad,23=Tillotson',iunit)
 
- if (any(star(:)%iprofile==imesa .or. star(:)%iprofile==iaton)) then
+ if (any(has_var_comp(star(:)%iprofile))) then
     call write_inopt(use_var_comp,'use_var_comp','Use variable composition (X, Z, mu)',iunit)
  endif
 
@@ -1206,8 +1212,7 @@ subroutine read_options_stars_eos(nstars,star,label,ieos,db,nerr)
 
  ! equation of state
  call read_inopt(ieos,'ieos',db,errcount=nerr)
- if (any(star(:)%iprofile==imesa .or. &
-         star(:)%iprofile==iaton)) then
+ if (any(has_var_comp(star(:)%iprofile))) then
     call read_inopt(use_var_comp,'use_var_comp',db,errcount=nerr)
  endif
 
@@ -1250,8 +1255,7 @@ subroutine set_star_eos_interactive(ieos,star)
 
  ! equation of state
  call prompt('Enter the desired EoS (1=isothermal,2=idealgas,10=MESA,12=idealplusrad)',ieos)
- if (any(star(:)%iprofile==imesa .or. &
-         star(:)%iprofile==iaton)) then
+ if (any(has_var_comp(star(:)%iprofile))) then
     call prompt('Use variable composition?',use_var_comp)
  endif
 

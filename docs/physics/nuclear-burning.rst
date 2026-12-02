@@ -57,7 +57,7 @@ Things to be aware of:
   atomic mass evaluation, less the mean energy of the neutrinos emitted in the weak
   decays in each chain. Thermal neutrino losses are not included
 - reverse reactions (photodisintegration) are not included, so the network should not be
-  used above :math:`10^9` K
+  used above :math:`10^9` K. At higher temperatures the rates are evaluated at :math:`10^9` K
 - each burn is performed at fixed density and temperature over the timestep,
   using a linearly implicit method with sub-stepping
 - there is no burning below :math:`10^6` K
@@ -80,6 +80,7 @@ Nuclear burning is a runtime option in the input file::
    inuclear =           1    ! nuclear burning (0=off, 1=H and He burning network)
 
 The energy equation must be evolved, i.e. it does not work with ISOTHERMAL=yes.
+Nuclear burning is not implemented in general relativity (GR=yes).
 The mass fractions of the 8 species are stored on the particles only when
 burning is switched on, or when they were set by the setup routine, and are written
 to the dump files with the labels ``h1``, ``he3``, ``he4``, ``c12``, ``n14``,
@@ -96,8 +97,10 @@ When setting up a star from a MESA, Kepler or ATON profile with ``use_var_comp =
 (see :doc:`/examples/softstar`), the species are interpolated onto the particles
 from the columns of the profile with the same names as the species (``h1``, ``he4``,
 ``c12`` and so on). Mass in isotopes that are not in the network is added to mg24,
-so that the mass fractions sum to one. If the profile contains only the hydrogen and
-helium mass fractions, the species are not set by the setup routine.
+so that the mass fractions sum to one. The species are only set by the setup routine
+if the profile contains columns for h1, he4 and at least one of the metals in the
+network. Otherwise a message is printed, and the species are set at the start of
+the run as described below.
 
 If burning is switched on for a dump file that does not contain the species, they
 are set from the hydrogen fraction and metallicity of each particle, assuming a

@@ -35,7 +35,7 @@ subroutine read_kepler_file(filepath,ng_max,n_rows,rtab,rhotab,ptab,mtab,tempera
                             ierr,mcut,rcut,cgsunits)
  use units,     only:udist,umass,unit_density,unit_pressure,unit_ergg
  use datafiles, only:find_phantom_datafile
- use fileutils, only:get_nlines,skip_header
+ use fileutils, only:get_nlines,skip_header,lcase
 
  integer,                        intent(in)  :: ng_max
  integer,                        intent(out) :: ierr,n_rows
@@ -57,6 +57,7 @@ subroutine read_kepler_file(filepath,ng_max,n_rows,rtab,rhotab,ptab,mtab,tempera
  integer                                  :: nheaderlines,skip_no
  real, allocatable                         :: stardata(:,:)
  logical                                  :: iexist,n_too_big,composition_available,usecgs
+ logical                                  :: found_h1,found_he4
 
  usecgs = .false.
  if (present(cgsunits)) usecgs = cgsunits
@@ -203,10 +204,20 @@ subroutine read_kepler_file(filepath,ng_max,n_rows,rtab,rhotab,ptab,mtab,tempera
  ! since not all files contain the same species
  Xfrac = 0.
  Yfrac = 0.
+ found_h1  = .false.
+ found_he4 = .false.
  do i = 1,size(comp_label)
-    if (trim(adjustl(comp_label(i)))=='h1')  Xfrac = composition(:,i)
-    if (trim(adjustl(comp_label(i)))=='he4') Yfrac = composition(:,i)
+    select case(trim(lcase(adjustl(comp_label(i)))))
+    case('h1')
+       Xfrac = composition(:,i)
+       found_h1 = .true.
+    case('he4')
+       Yfrac = composition(:,i)
+       found_he4 = .true.
+    end select
  enddo
+ if (.not.found_h1)  print "(a)",' WARNING: no h1 column in KEPLER file, setting X = 0'
+ if (.not.found_he4) print "(a)",' WARNING: no he4 column in KEPLER file, setting Y = 0'
 
  print*, shape(composition),'shape of composition array'
 

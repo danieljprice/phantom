@@ -591,14 +591,18 @@ end subroutine allocate_part
 !+
 !  allocate memory for the mass fractions of nuclear species
 !  (only needed with nuclear burning). Mass fractions are set
-!  negative to indicate that they have not yet been set
+!  negative to indicate that they have not yet been set.
+!  Existing mass fractions are discarded if the number of species differs
 !+
 !------------------------------------------------------------------
 subroutine allocate_species(nspecies)
  use allocutils, only:allocate_array
  integer, intent(in) :: nspecies
 
- if (allocated(xspecies)) return
+ if (allocated(xspecies)) then
+    if (size(xspecies,1) == nspecies) return
+    deallocate(xspecies)
+ endif
  call allocate_array('xspecies',xspecies,nspecies,maxp)
  xspecies(:,:) = -1.
 
@@ -1677,7 +1681,14 @@ subroutine combine_two_particles(keep,discard)
  endif
  if (maxp_h2==maxp .or. maxp_krome==maxp) abundance(:,keep) = 0.5*(abundance(:,keep) + abundance(:,discard))
  eos_vars(:,keep) = 0.5*(eos_vars(:,keep) + eos_vars(:,discard))
- if (allocated(xspecies)) xspecies(:,keep) = 0.5*(xspecies(:,keep) + xspecies(:,discard))
+ if (allocated(xspecies)) then
+    ! negative mass fractions mean "not set", so only average if both particles are set
+    if (any(xspecies(:,keep) < 0.)) then
+       xspecies(:,keep) = xspecies(:,discard)
+    elseif (all(xspecies(:,discard) >= 0.)) then
+       xspecies(:,keep) = 0.5*(xspecies(:,keep) + xspecies(:,discard))
+    endif
+ endif
  if (store_dust_temperature) dust_temp(keep) = 0.5*(dust_temp(keep) + dust_temp(discard))
  if (do_nucleation) nucleation(:,keep) = 0.5*(nucleation(:,keep) + nucleation(:,discard))
  if (itau_alloc == 1) tau(keep) = 0.5*(tau(keep) + tau(discard))
