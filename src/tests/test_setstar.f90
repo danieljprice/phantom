@@ -15,9 +15,9 @@ module testsetstar
 ! :Runtime parameters: None
 !
 ! :Dependencies: checksetup, datafiles, dim, eos, infile_utils, io,
-!   mpidomain, options, part, physcon, radiation_utils, readwrite_mesa,
-!   relaxstar, setstar, setstar_utils, sortutils, table_utils, testutils,
-!   units, vectorutils
+!   mpidomain, options, part, physcon, radiation_utils, readwrite_aton,
+!   readwrite_mesa, relaxstar, rho_profile, setsoftenedcore, setstar,
+!   setstar_utils, sortutils, table_utils, testutils, units, vectorutils
 !
  use testutils, only:checkval,update_test_scores
  implicit none
@@ -47,6 +47,10 @@ subroutine test_setstar(ntests,npass)
  ! test the get_mass_coordinate routine in relax_star
  call test_get_mass_coord(ntests,npass)
  call test_spin_options(ntests,npass)
+ call test_convective_stability(ntests,npass)
+
+ ! test that the regridded softened core ends exactly at the core radius
+ call test_regrid_core(ntests,npass)
 
  ! test that a star moved onto a circular orbit is set corotating
  call test_shift_star_corotate(ntests,npass)
@@ -60,7 +64,57 @@ subroutine test_setstar(ntests,npass)
  ! test white dwarf
  call test_whitedwarf(ntests,npass)
 
+ ! test reading and writing ATON stellar profiles
+ call test_read_aton(ntests,npass)
+
 end subroutine test_setstar
+
+!-----------------------------------------------------------------------
+!+
+!   Check that the uniform grid in the softened core ends exactly at the
+!   requested core radius, with the profile interpolated there, and that
+!   only the original grid points outside the core radius are retained.
+!   Profiles are linear in r, so linear interpolation is exact
+!+
+!-----------------------------------------------------------------------
+subroutine test_regrid_core(ntests,npass)
+ use setsoftenedcore, only:calc_regrid_core
+ use table_utils,     only:linspace
+ use io,              only:id,master
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: npts = 10, Ncore = 100
+ real,    parameter :: rc_test(2) = (/4.6e10,4.e10/)  ! between grid points (nearer 5e10), and on a grid point
+ character(len=*), parameter :: label(2) = (/'rc between grid points','rc on a grid point    '/)
+ real, allocatable :: r2(:),den2(:),pres2(:),m2(:),X2(:),Y2(:),mu2(:)
+ real    :: r1(npts),den1(npts),pres1(npts),m1(npts),X1(npts),Y1(npts),mu1(npts),rc,frac
+ integer :: i,nfail(7)
+
+ if (id==master) write(*,"(/,a,/)") '--> testing regrid of softened core'
+
+ call linspace(r1,1.e10,1.e11)
+ call linspace(den1,9.,0.)
+ call linspace(pres1,2.,20.)
+ call linspace(m1,3.,30.)
+ call linspace(X1,0.74,0.65)
+ call linspace(Y1,0.24,0.33)
+ call linspace(mu1,0.62,0.8)
+
+ do i=1,size(rc_test)
+    rc = rc_test(i)
+    frac = (rc - r1(1))/(r1(npts) - r1(1))  ! fractional position of rc along the linear profiles
+    call calc_regrid_core(Ncore,rc,r1,den1,pres1,m1,X1,Y1,mu1,r2,den2,pres2,m2,X2,Y2,mu2)
+    nfail = 0
+    call checkval(size(r2),Ncore+count(r1 > rc),0,nfail(1),'number of points, '//trim(label(i)))
+    call checkval(r2(Ncore),rc,0.,nfail(2),'core grid ends at rc, '//trim(label(i)))
+    call checkval(den2(Ncore),9.*(1.-frac),1.e-14,nfail(3),'density at rc, '//trim(label(i)))
+    call checkval(m2(Ncore),3.+27.*frac,1.e-14,nfail(4),'mass at rc, '//trim(label(i)))
+    call checkval(mu2(Ncore),0.62+0.18*frac,1.e-14,nfail(5),'mu at rc, '//trim(label(i)))
+    call checkval(count(r1 > rc),r2(Ncore+1:),pack(r1,r1 > rc),0.,nfail(6),'envelope points retained, '//trim(label(i)))
+    call checkval(count(r2(2:) <= r2(1:size(r2)-1)),0,0,nfail(7),'radius increasing, '//trim(label(i)))
+    call update_test_scores(ntests,nfail,npass)
+ enddo
+
+end subroutine test_regrid_core
 
 !-----------------------------------------------------------------------
 !+
@@ -183,6 +237,55 @@ subroutine test_get_mass_coord(ntests,npass)
  enddo
 
 end subroutine test_get_mass_coord
+
+!-----------------------------------------------------------------------
+!+
+!   Unit tests of the convective stability check: with an ideal gas
+!   (gamma=5/3), polytropes with n >= 3/2 are stable (n=3/2 is neutrally
+!   stable, i.e. isentropic) while n < 3/2 (e.g. n=1) is unstable everywhere
+!+
+!-----------------------------------------------------------------------
+subroutine test_convective_stability(ntests,npass)
+ use setstar_utils, only:check_convective_stability
+ use rho_profile,   only:rho_polytrope,calc_mass_enc
+ use units,         only:set_units
+ use physcon,       only:solarr,solarm
+ use io,            only:id,master
+ use eos,           only:gamma
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: ng = 5000, ieos = 2
+ real,    parameter :: gamma_poly(3) = (/5./3.,3./2.,2./)  ! not n=3, for which rho_polytrope cannot rescale the mass
+ integer, parameter :: nunstable_exact(3) = (/0,0,1/)
+ character(len=*), parameter :: label(3) = (/'n=3/2','n=2  ','n=1  '/)
+ real    :: r(ng),den(ng),pres(ng),mu(ng),X(ng),Y(ng),m(ng),polyk,mstar,rstar,rinner,gamma_old
+ integer :: i,npts,nunstable,nfail(2)
+
+ if (id==master) write(*,"(/,a,/)") '--> testing convective stability check'
+ call set_units(dist=solarr,mass=solarm,G=1.d0)
+
+ gamma_old = gamma
+ gamma = 5./3.  ! adiabatic index of the ideal gas equation of state
+ mu = 0.6
+ X  = 0.7
+ Y  = 0.28
+ do i=1,size(gamma_poly)
+    mstar = 1.
+    rstar = 1.
+    polyk = 1.
+    call rho_polytrope(gamma_poly(i),polyk,mstar,r,den,npts,set_polyk=.true.,Rstar=rstar)
+    pres(1:npts) = polyk*den(1:npts)**gamma_poly(i)
+    call calc_mass_enc(npts,r,den,mtab=m(1:npts))
+    call check_convective_stability(ieos,r(1:npts),den(1:npts),pres(1:npts),&
+                                    mu(1:npts),X(1:npts),Y(1:npts),m(1:npts),0.,nunstable,rinner)
+
+    nfail = 0
+    call checkval(nunstable,nunstable_exact(i),0,nfail(1),'number of unstable regions for '//trim(label(i))//' polytrope')
+    if (nunstable > 0) call checkval(rinner,0.,0.,nfail(2),'unstable from centre for '//trim(label(i))//' polytrope')
+    call update_test_scores(ntests,nfail,npass)
+ enddo
+ gamma = gamma_old
+
+end subroutine test_convective_stability
 
 !-----------------------------------------------------------------------
 !+
@@ -370,6 +473,80 @@ subroutine test_whitedwarf(ntests,npass)
  call test_relax_mesa_star(ntests,npass,'pourmandwd.data','white dwarf',star,ieos_list,1500,0.05)
 
 end subroutine test_whitedwarf
+
+!-----------------------------------------------------------------------
+!+
+!   test reading an ATON stellar profile (0.814 Msun AGB star) against
+!   values in the file, and that write_aton/read_aton is a round trip.
+!   Skipped if the profile is not found.
+!+
+!-----------------------------------------------------------------------
+subroutine test_read_aton(ntests,npass)
+ use io,             only:id,master,warning
+ use datafiles,      only:find_phantom_datafile
+ use readwrite_aton, only:read_aton,write_aton
+ use physcon,        only:solarm
+ integer, intent(inout) :: ntests,npass
+ character(len=*), parameter :: profile = 'ATONStar.txt'
+ character(len=120) :: filepath,fileout
+ real, parameter :: tol = 1.e-14
+ real, allocatable :: r(:),den(:),pres(:),temp(:),en(:),m(:),Xfrac(:),Yfrac(:),mu(:)
+ real, allocatable :: r2(:),den2(:),pres2(:),temp2(:),en2(:),m2(:),Xfrac2(:),Yfrac2(:),mu2(:)
+ real    :: Mstar,Mstar2
+ integer :: ierr,ierr_del,n,iunit,nfail(9)
+ logical :: iexist
+
+ if (id==master) write(*,"(/,a,/)") '--> testing read of ATON stellar profile'
+ filepath = find_phantom_datafile(profile,'star_data_files/aton')
+ inquire(file=trim(filepath),exist=iexist)
+ if (.not.iexist) then
+    call warning('test_setstar',profile//' not found, skipping ATON reader test')
+    return
+ endif
+
+ ! read profile in cgs units and compare to the first (centre) and last (surface) rows of the file
+ call read_aton(filepath,den,r,pres,m,en,temp,0.7,0.02,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits=.true.)
+ nfail = 0
+ call checkval(ierr,0,0,nfail(1),'read_aton error code')
+ call update_test_scores(ntests,nfail(1:1),npass)
+ if (ierr /= 0) return
+ n = size(r)
+ call checkval(n,3910,0,nfail(1),'number of rows read from '//profile)
+ call checkval(real(Mstar/solarm),8.12039437e-1,tol,nfail(2),'stellar mass')
+ call checkval(r(1),3.27413918e5,tol,nfail(3),'central radius')
+ call checkval(den(1),2.14646095e6,tol,nfail(4),'central density')
+ call checkval(pres(1),8.45420888e22,tol,nfail(5),'central pressure')
+ call checkval(temp(n),2.51499584e3,tol,nfail(6),'surface temperature')
+ call checkval(Xfrac(n),7.02133193e-1,tol,nfail(7),'surface hydrogen mass fraction')
+ call checkval(mu(n),1.31212579,tol,nfail(8),'surface mean molecular weight')
+ call checkval(count(r(2:n) <= r(1:n-1) .or. m(2:n) < m(1:n-1)),0,0,nfail(9),'r and m increase outwards')
+ call update_test_scores(ntests,nfail,npass)
+
+ ! write the profile and read it back, using a separate file on each MPI rank
+ write(fileout,"(a,i0,a)") 'test_aton_profile_',id,'.txt'
+ call write_aton(fileout,m,pres,temp,r,den,en,Xfrac,Yfrac,mu=mu)
+ call read_aton(fileout,den2,r2,pres2,m2,en2,temp2,0.7,0.02,Xfrac2,Yfrac2,mu2,Mstar2,ierr,cgsunits=.true.)
+ open(newunit=iunit,file=fileout,status='old',iostat=ierr_del)
+ if (ierr_del==0) close(iunit,status='delete')
+ nfail = 0
+ call checkval(ierr,0,0,nfail(1),'read_aton error code after write_aton')
+ call update_test_scores(ntests,nfail(1:1),npass)
+ if (ierr /= 0) return
+ call checkval(size(r2),n,0,nfail(1),'number of rows after write/read')
+ call update_test_scores(ntests,nfail(1:1),npass)
+ if (size(r2) /= n) return
+ call checkval(n,m2,m,tol,nfail(1),'mass after write/read')
+ call checkval(n,r2,r,tol,nfail(2),'radius after write/read')
+ call checkval(n,den2,den,tol,nfail(3),'density after write/read')
+ call checkval(n,pres2,pres,tol,nfail(4),'pressure after write/read')
+ call checkval(n,temp2,temp,tol,nfail(5),'temperature after write/read')
+ call checkval(n,en2,en,tol,nfail(6),'internal energy after write/read')
+ call checkval(n,Xfrac2,Xfrac,tol,nfail(7),'hydrogen after write/read')
+ call checkval(n,Yfrac2,Yfrac,tol,nfail(8),'helium after write/read')
+ call checkval(n,mu2,mu,tol,nfail(9),'mean molecular weight after write/read')
+ call update_test_scores(ntests,nfail,npass)
+
+end subroutine test_read_aton
 
 !-----------------------------------------------------------------------
 !+

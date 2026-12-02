@@ -121,12 +121,11 @@ program multirun
        if (iampl==5) then
           write(string,"(f5.3)") alphaSS
        else
-          call formatreal(alphaSS,string)
+          string = formatreal(alphaSS)
        endif
        outfile = infile(1:idot-1)//'_alphaSS'//trim(string)//'.in'
     else
-       call formatreal(alpha,string)
-       outfile = infile(1:idot-1)//'_alpha'//trim(string)//'.in'
+       outfile = infile(1:idot-1)//'_alpha'//formatreal(alpha)//'.in'
     endif
 
     print *,trim(outfile),' : alpha = ',alpha

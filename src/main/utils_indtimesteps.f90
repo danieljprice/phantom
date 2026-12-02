@@ -497,18 +497,17 @@ subroutine print_dtlog_ind(iprint,ifrac,nfrac,time,dt,nactive,tcpu,np)
  character(len=14) :: tmp
  integer(kind=8), save :: nplast = 0
 
- call formatint(ifrac,tmp)
+ tmp = formatint(ifrac)
  string = '> step '//tmp
- call formatint(nfrac,tmp)
+ tmp = formatint(nfrac)
  string = trim(string)//' / '//tmp
  write(tmp,"(g14.7)") time
  string = trim(string)//' t = '//trim(adjustl(tmp))
- call formatreal(dt,tmp)
+ tmp = formatreal(dt)
  string = trim(string)//' dt = '//tmp
- call formatint(nactive,tmp)
+ tmp = formatint(nactive)
  string = trim(string)//' moved '//tmp
- call formatreal(real(tcpu),tmp)
- string = trim(string)//' in '//trim(tmp)//' cpu-s <'
+ string = trim(string)//' in '//formatreal(tcpu)//' cpu-s <'
  !
  ! only print particle number if it differs from
  ! the last time we printed it out

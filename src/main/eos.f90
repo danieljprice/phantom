@@ -39,8 +39,8 @@ module eos
 !
 ! :Runtime parameters:
 !   - T_warm             : *temperature of atomic warm neutral background in K*
-!   - X                  : *H mass fraction (ignored if variable composition)*
-!   - Z                  : *metallicity (ignored if variable composition)*
+!   - X                  : *H mass fraction (composition of the ionised gas)*
+!   - Z                  : *metallicity (composition of the ionised gas)*
 !   - ien_type           : *energy variable (0=auto,1=entropy,2=entropy_s)*
 !   - ieos               : *eqn of state (1=isoth;2=adiab;3=locally iso;8=barotropic)*
 !   - ipdv_heating       : *heating from PdV work (0=off, 1=on)*
@@ -74,7 +74,7 @@ module eos
  public  :: eos_is_non_ideal,eos_outputs_mu,eos_outputs_gamma,eos_outputs_gasP
  public  :: eos_outputs_temp,get_local_u_internal,get_temperature_from_u
  public  :: calc_temp_and_ene,entropy,get_rho_from_p_s,get_u_from_rhoT,get_u_from_rho_s
- public  :: calc_rho_from_PT,get_entropy,get_p_from_rho_s,correct_entropy_derivative
+ public  :: calc_rho_from_PT,get_entropy,get_p_from_rho_s,correct_entropy_derivative,get_gamma1
  public  :: init_eos,finish_eos
  public  :: write_options_eos,read_options_eos,set_defaults_eos
  public  :: write_headeropts_eos,read_headeropts_eos
@@ -154,7 +154,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
  use eos_piecewise,    only:get_eos_piecewise
  use eos_tillotson,    only:equationofstate_tillotson
  use eos_stamatellos
- use eos_HIIR,         only:get_eos_HIIR_iso
+ use eos_HIIR,         only:get_eos_HIIR
  use eos_zerotemp,     only:get_zerotemp_pressure,get_zerotemp_spsoundi
  integer, intent(in)    :: eos_type
  real,    intent(in)    :: rhoi,xi,yi,zi
@@ -387,7 +387,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
     cgseni       = eni * unit_ergg
     call get_idealplusrad_temp(cgsrhoi,cgseni,mui,temperaturei,ierr)
     call get_idealplusrad_pres(cgsrhoi,temperaturei,mui,cgspresi)
-    call get_idealplusrad_spsoundi(cgsrhoi,cgspresi,cgseni,spsoundi,gammai)
+    call get_idealplusrad_spsoundi(cgsrhoi,cgspresi,cgseni,temperaturei,mui,spsoundi,gammai)
     if (present(gamma_local)) gamma_local = gammai ! gamma is an output
     spsoundi = spsoundi / unit_velocity
     presi    = cgspresi / unit_pressure
@@ -489,10 +489,10 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
 !
 !--HII region two temperature "equation of state"
 !
-!  two isothermal phases, mixed at the ionisation front by the ionised fraction,
-!  use with ISOTHERMAL=yes
+!  two isothermal phases, adiabatic gas at the ionisation front (with iH2R > 0)
 !
-    call get_eos_HIIR_iso(polyk,temperature_coef,mui,tempi,ponrhoi,spsoundi)
+    if (.not.present(eni)) call fatal('eos','ieos=21 requires the thermal energy as input')
+    call get_eos_HIIR(polyk,temperature_coef,mui,gammai,eni,tempi,ponrhoi,spsoundi)
  case(23)
 !
 !--Tillotson (1962) equation of state for solids (basalt, granite, ice, etc.)
@@ -647,7 +647,7 @@ subroutine init_eos(eos_type,ierr)
 
  case(21)
 
-    call init_eos_HIIR(gamma,polyk,gmw,temperature_coef,ierr)
+    call init_eos_HIIR(gamma,polyk,gmw,temperature_coef,X_in,Z_in,ierr)
 
  case(23)
     call init_eos_tillotson(ierr)
@@ -1160,6 +1160,52 @@ end function get_entropy
 
 !-----------------------------------------------------------------------
 !+
+!  adiabatic index Gamma_1 = cs^2 rho/P given density and pressure in
+!  code units, obtained by inverting the equation of state for the
+!  internal energy and computing the sound speed. Returns ierr /= 0
+!  if the equation of state cannot be inverted or Gamma_1 is invalid.
+!  Composition is as in calc_temp_and_ene (defaults to gmw, X_in, Z_in)
+!+
+!-----------------------------------------------------------------------
+real function get_gamma1(eos_type,rho,pres,ierr,mu_local,X_local,Z_local) result(gamma1)
+ use, intrinsic :: ieee_arithmetic, only:ieee_is_finite
+ use units,   only:unit_density,unit_pressure,unit_ergg
+ use physcon, only:Rg,radconst
+ use dim,     only:gr
+ integer, intent(in)  :: eos_type
+ real,    intent(in)  :: rho,pres
+ integer, intent(out) :: ierr
+ real,    intent(in), optional :: mu_local,X_local,Z_local
+ real :: rho_cgs,p_cgs,mu,X,Z,tempi,eni,ponrhoi,spsoundi
+
+ gamma1 = -1.
+ ierr = 1
+ if (rho <= 0. .or. pres <= 0.) return
+ ! calc_temp_and_ene does not invert the Helmholtz eos for the temperature given P
+ if (eos_type == 15) return
+
+ mu = gmw
+ X  = X_in
+ Z  = Z_in
+ if (present(mu_local)) mu = mu_local
+ if (present(X_local))  X  = X_local
+ if (present(Z_local))  Z  = Z_local
+ rho_cgs = rho*unit_density
+ p_cgs   = pres*unit_pressure
+ tempi   = min((3.*p_cgs/radconst)**0.25, p_cgs*mu/(rho_cgs*Rg))  ! temperature guess
+ call calc_temp_and_ene(eos_type,rho_cgs,p_cgs,eni,tempi,ierr,mu_local=mu,X_local=X,Z_local=Z)
+ if (ierr /= 0) return
+
+ call equationofstate(eos_type,ponrhoi,spsoundi,rho,0.,0.,0.,tempi,real(eni/unit_ergg),mu_local=mu,Xlocal=X,Zlocal=Z)
+ gamma1 = spsoundi**2/ponrhoi
+ ! in GR the ideal gas sound speed is divided by the specific enthalpy h = 1 + u + P/rho (c=1)
+ if (gr .and. eos_type == 2) gamma1 = gamma1*(1. + eni/unit_ergg + ponrhoi)
+ if (.not.ieee_is_finite(gamma1) .or. gamma1 <= 0.) ierr = 2
+
+end function get_gamma1
+
+!-----------------------------------------------------------------------
+!+
 !  Correct the time derivative of the GR entropy variable so that an
 !  explicit step of length dt gives a physical change in u. Input x is
 !  dt*(du/dt)/u, the fractional change in u implied by dsdt.
@@ -1629,7 +1675,7 @@ logical function eos_requires_isothermal(ieos)
  integer, intent(in) :: ieos
 
  select case(ieos)
- case(1,3,6,7,8,13,14,21,26)
+ case(1,3,6,7,8,13,14,26)
     eos_requires_isothermal = .true.
  case default
     !case(2,5,4,10,11,12,15,16,20,23,24,25,9)
@@ -1665,7 +1711,7 @@ end function eos_allows_shock_and_work
 logical function eos_requires_polyk(ieos)
  integer, intent(in) :: ieos
 
- eos_requires_polyk = eos_requires_isothermal(ieos) .or. ieos==9
+ eos_requires_polyk = eos_requires_isothermal(ieos) .or. ieos==9 .or. ieos==21
 
 end function eos_requires_polyk
 
@@ -1923,6 +1969,9 @@ subroutine write_options_eos(iunit)
        call write_inopt(X_in,'X','H mass fraction (ignored if variable composition)',iunit)
        call write_inopt(Z_in,'Z','metallicity (ignored if variable composition)',iunit)
     endif
+ case(21)
+    call write_inopt(X_in,'X','H mass fraction (composition of the ionised gas)',iunit)
+    call write_inopt(Z_in,'Z','metallicity (composition of the ionised gas)',iunit)
  case(23)
     call write_options_eos_tillotson(iunit)
  case(25)
@@ -2000,7 +2049,7 @@ subroutine read_options_eos(db,nerr)
  if (ieos==15) call read_options_eos_helmholtz(db,nerr)
  if (ieos==20) call read_options_eos_gasradrec(db,nerr)
  if (ieos==22) then
-    call error(label,'ieos=22 is replaced by ieos=2 with icooling=10 (HII regions)')
+    call error(label,'ieos=22 is replaced by ieos=21 (HII regions)')
     nerr = nerr + 1
  endif
  if (ieos==23) call read_options_eos_tillotson(db,nerr)

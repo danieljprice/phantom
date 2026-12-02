@@ -17,7 +17,7 @@ module setup
 ! :Owner: Daniel Price
 !
 ! :Runtime parameters:
-!   - T_wind        : *wind temperature at 1 au from the stars (K)*
+!   - T_wind        : *wind temperature (K)*
 !   - iwind         : *isothermal wind: 2=constant temperature, 3=T(r) profile around the stars*
 !   - temp_exponent : *temperature profile T(r) = T_wind*(r/1 au)^(-temp_exponent)*
 !   - wind_gamma    : *adiabatic index (initial if Krome chemistry used)*
