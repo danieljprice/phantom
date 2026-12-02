@@ -131,7 +131,7 @@ subroutine test_cooling_solver(ntests,npass)
  call energ_cooling(0.,0.,0.,u0,rho,dt,divv,dudt,K2_in=1.)
  unew = u0 + dudt*dt
  Tnew = get_temperature_from_u(ieos,0.,0.,0.,rho,unew)
- call checkval(unew,u0-1.e7*Tnew/(unit_ergg/utime)*dt,tol(0),nfail(10),'gasradrec, Q=-aT, implicit')
+ call checkval(unew,real(u0-1.e7*Tnew/(unit_ergg/utime)*dt),tol(0),nfail(10),'gasradrec, Q=-aT, implicit')
 
  ! temperature floor with gas+radiation+recombination: u below the floor is reset to u(rho,Tfloor)
  Tfloor = 1.e3

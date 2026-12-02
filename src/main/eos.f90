@@ -941,7 +941,7 @@ real function get_u_from_rhoT(rho,temp,mu,eos_type,gamma_local) result(u)
     u = u/unit_ergg
 
  case(20) ! gas + radiation + recombination, at fixed composition
-    call calc_uP_from_rhoT_gasradrec(rho*unit_density,temp,X_in,1.-X_in-Z_in,u,pres_cgs,imu,&
+    call calc_uP_from_rhoT_gasradrec(real(rho*unit_density),temp,X_in,1.-X_in-Z_in,u,pres_cgs,imu,&
                                      do_radiation=do_radiation)
     u = u/unit_ergg
 
