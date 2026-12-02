@@ -1115,7 +1115,7 @@ subroutine set_dustprop_from_nucleation(npart,nucleation,mass_per_H,amin,dustfra
 
  do i=1,npart
     dustfrac(:,i) = 0.
-    dustfrac(1,i) = max(nucleation(idK3,i)*mass_carbon/mass_per_H,0.)
+    dustfrac(1,i) = max(real(nucleation(idK3,i)*mass_carbon/mass_per_H),0.)
     dustprop(:,i) = 0.
     dustprop(2,i) = rho_Cdust/unit_density
     if (nucleation(idK0,i) > K0min) then

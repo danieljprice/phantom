@@ -236,7 +236,7 @@ pure real function calc_kappa_dust(K3, Tdust, rho_cgs)
  real, parameter :: Qplanck_abs = 1.6846124267740528e+04
  real, parameter :: Qross_ext = 9473.2722815583311
 
- fac = max(0.75*K3*mc/(mass_per_H*rho_Cdust),1.e-15)
+ fac = max(real(0.75*K3*mc/(mass_per_H*rho_Cdust)),1.e-15)
  !kappa_cgs = Qplanck_abs *fac ! planck
  !kappa_cgs = Qross_ext * fac  ! Rosseland
 
