@@ -49,6 +49,7 @@ module nuclear_network
 !
 ! :Dependencies: linalg, physcon
 !
+ use physcon, only:avogadro,eV
  implicit none
  integer, parameter, public :: nspecies = 8
  integer, parameter, public :: ih1   = 1, &
@@ -127,6 +128,11 @@ module nuclear_network
  integer, parameter :: nreactant(nreac) = (/2,2,2,2,2,2,2,3,2,2,2,2,2/)
  real,    parameter :: fac_identical(nreac) = (/0.5,0.5,1.,1.,1.,1.,1.,1./6.,1.,1.,1.,1.,0.5/)
  real,    parameter :: q_neutrino(nreac) = (/0.2668,0.,0.814,0.706,0.9964,0.9964,1.0132,0.,0.,0.5561,0.,0.,0./)
+ !
+ ! energy released per mole of each reaction in erg/mol: the change in
+ ! rest mass less the energy lost to neutrinos
+ !
+ real, parameter :: q(nreac) = real(avogadro*1.e6*eV)*(-matmul(mass_excess,stoich) - q_neutrino)
  !
  ! coefficients of the REACLIB fits to each rate: the rate is the sum over
  ! the sets iset(i):iset(i+1)-1 for rate i of
@@ -287,7 +293,7 @@ subroutine burn(rho,temp,dt,xmass,enuc,ierr)
     !
     y = max(ynew,1.e-30)
     call get_derivs(rate,y,dydt,rreac_new)
-    enuc = enuc + dtsub*energy_generation_rate(0.5*(rreac + rreac_new))
+    enuc = enuc + dtsub*sum(q*0.5*(rreac + rreac_new))
     t = t + dtsub
     if (change < 0.5*dymax) dtsub = 2.*dtsub
  enddo
@@ -313,25 +319,9 @@ real function get_enuc(rho,temp,xmass) result(enuc)
  y = xmass/aion
  call get_rate_coefficients(rho,temp,y,rate)
  call get_derivs(rate,y,dydt,rreac)
- enuc = energy_generation_rate(rreac)
+ enuc = sum(q*rreac)
 
 end function get_enuc
-
-!-----------------------------------------------------------------------
-!+
-!  energy generation rate in erg/g/s given the rate of each reaction
-!  in mol/g/s: change in rest mass less the energy lost to neutrinos
-!+
-!-----------------------------------------------------------------------
-pure real function energy_generation_rate(rreac) result(enuc)
- use physcon, only:avogadro,eV
- real, intent(in) :: rreac(nreac)
- real :: q(nreac)
-
- q = -matmul(mass_excess,stoich) - q_neutrino
- enuc = real(avogadro*1.e6*eV)*sum(q*rreac)
-
-end function energy_generation_rate
 
 !-----------------------------------------------------------------------
 !+

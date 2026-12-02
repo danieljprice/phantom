@@ -69,7 +69,7 @@ print(f" integer, parameter :: iset(nrates+1) = (/{','.join(str(s) for s in star
 print(" real, parameter :: coeff(7,nsets) = reshape((/ &")
 k = 0
 for desc, labels, sets in blocks:
-    print(f"    ! {desc} [{','.join(labels)}]")
+    print(f" ! {desc} [{','.join(labels)}]")
     for e in sets:
         k += 1
         a = e['a']
