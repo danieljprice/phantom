@@ -9,11 +9,13 @@ module velfield_turb
 ! Generates a random Gaussian turbulent velocity field on the fly,
 ! as a replacement for reading pre-computed velocity cubes.
 !
-! The field is a sum of Fourier modes with kmin <= |k| <= kmax in a
-! periodic box of side L = 4*rmax, i.e. twice the size of the region
-! [-rmax,rmax]^3 where it is used, so that opposite sides of the region
-! are not periodic images of each other. k is in units of 2*pi/L,
-! so k=1 is a wavelength of twice the region size.
+! The modes are generated in a periodic box of side 4*rmax, twice the
+! size of the cloud region [-rmax,rmax]^3 where the field is used, so that
+! opposite sides of the cloud are not periodic images of each other.
+! kmin_turb and kmax_turb are given in units of the cloud size
+! (k=1: one wavelength across the cloud), i.e. the modes sampled in the
+! box are kmin_box = 2*kmin_turb to kmax_box = 2*kmax_turb, in units of
+! the box size. The field is then interpolated from the central cube.
 ! The power per mode is |v_k|^2 propto k^(-n), i.e. E(k) propto k^(2-n):
 ! n=4 gives a Burgers spectrum, n=11/3 a Kolmogorov spectrum.
 ! Modes are projected with the Helmholtz mixture parameter beta
@@ -28,8 +30,8 @@ module velfield_turb
 ! :Runtime parameters:
 !   - beta_turb  : *mixture parameter (1: solenoidal, 0: compressive, 0.5: natural)*
 !   - index_turb : *power per mode |v_k|^2 ~ k^-n (4: Burgers, 11/3: Kolmogorov)*
-!   - kmax_turb  : *largest wavenumber sampled (units of 2pi/L, L = 2 x region size)*
-!   - kmin_turb  : *smallest wavenumber sampled (units of 2pi/L, L = 2 x region size)*
+!   - kmax_turb  : *largest mode sampled, in units of the cloud size (k=1: one wavelength)*
+!   - kmin_turb  : *smallest mode sampled, in units of the cloud size (k=1: one wavelength)*
 !   - seed_turb  : *random seed for the turbulent velocity field*
 !
 ! :Dependencies: infile_utils, random
@@ -65,7 +67,7 @@ subroutine set_velfield_turb(npart,xyzh,vxyzu,rmax,ierr)
  integer, intent(out)   :: ierr
  complex, allocatable   :: vhat(:,:,:,:)
  real,    allocatable   :: vgrid(:,:,:,:)
- integer :: ngrid,nsub,i
+ integer :: ngrid,nsub,kmin_box,kmax_box,i
  real    :: dx
 
  ierr = 0
@@ -75,18 +77,21 @@ subroutine set_velfield_turb(npart,xyzh,vxyzu,rmax,ierr)
     return
  endif
 
- ! four grid points per wavelength at kmax, only the central half is computed
- ngrid = max(16,4*kmax_turb)
+ ! modes in units of the box (side 4*rmax) from modes in units of the cloud (side 2*rmax)
+ kmin_box = 2*kmin_turb
+ kmax_box = 2*kmax_turb
+ ! four grid points per wavelength at kmax_box, only the central cube is computed
+ ngrid = max(16,4*kmax_box)
  nsub  = ngrid/2 + 1
  dx    = 4.*rmax/ngrid
- write(*,"(1x,a,i0,a,i0,a,i0,a)") 'Generating turbulent velocity field: k = ',kmin_turb,'-',kmax_turb, &
-       ' on central ',nsub,'^3 of the grid'
+ write(*,"(1x,a,4(i0,a))") 'Generating turbulent velocity field: k = ',kmin_turb,'-',kmax_turb, &
+       ' (cloud units), ',kmin_box,'-',kmax_box,' (box units)'
 
- allocate(vhat(3,-kmax_turb:kmax_turb,-kmax_turb:kmax_turb,-kmax_turb:kmax_turb))
+ allocate(vhat(3,-kmax_box:kmax_box,-kmax_box:kmax_box,-kmax_box:kmax_box))
  allocate(vgrid(3,nsub,nsub,nsub))
 
- call get_fourier_modes(kmin_turb,kmax_turb,index_turb,beta_turb,seed_turb,vhat)
- call fourier_to_grid(kmax_turb,ngrid,nsub,vhat,vgrid)
+ call get_fourier_modes(kmin_box,kmax_box,index_turb,beta_turb,seed_turb,vhat)
+ call fourier_to_grid(kmax_box,ngrid,nsub,vhat,vgrid)
  deallocate(vhat)
 
  !$omp parallel do default(none) shared(npart,xyzh,vxyzu,vgrid,nsub,rmax,dx) private(i)
@@ -104,6 +109,7 @@ end subroutine set_velfield_turb
 !  draw the Fourier coefficients: Gaussian random complex vectors with
 !  amplitude k^(-pindex/2), projected with the Helmholtz mixture
 !  v_i = (beta delta_ij + (1-2 beta) k_i k_j/k^2) a_j
+!  All wavenumbers here are in units of the box size
 !+
 !-----------------------------------------------------------------------
 subroutine get_fourier_modes(kmin,kmax,pindex,beta,iseed_in,vhat)
@@ -253,8 +259,8 @@ subroutine write_options_turb(iunit)
  integer, intent(in) :: iunit
 
  write(iunit,"(/,a)") '# options for the turbulent velocity field'
- call write_inopt(kmin_turb,'kmin_turb','smallest wavenumber sampled (units of 2pi/L, L = 2 x region size)',iunit)
- call write_inopt(kmax_turb,'kmax_turb','largest wavenumber sampled (units of 2pi/L, L = 2 x region size)',iunit)
+ call write_inopt(kmin_turb,'kmin_turb','smallest mode sampled, in units of the cloud size (k=1: one wavelength)',iunit)
+ call write_inopt(kmax_turb,'kmax_turb','largest mode sampled, in units of the cloud size (k=1: one wavelength)',iunit)
  call write_inopt(index_turb,'index_turb','power per mode |v_k|^2 ~ k^-n (4: Burgers, 11/3: Kolmogorov)',iunit)
  call write_inopt(beta_turb,'beta_turb','mixture parameter (1: solenoidal, 0: compressive, 0.5: natural)',iunit)
  call write_inopt(seed_turb,'seed_turb','random seed for the turbulent velocity field',iunit)
