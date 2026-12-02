@@ -38,7 +38,7 @@ module setup
 
  private
  integer           :: np,ieos_in,iH2R_in
- real              :: Rsink_au,Rcloud_pc,Mcloud_msun,Temperature,mu
+ real              :: Rsink_au,Rcloud_pc,Mcloud_msun,Temperature,mu,alphavir
  real(kind=8)      :: mass_fac,dist_fac
  character(len=*), parameter, public :: cluster_preset(4) = &
     (/'Bate, Bonnell & Bromm (2003)     : 50 Msun,      R=0.1875 pc', &
@@ -97,6 +97,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  dist_fac    = 1.0
  mass_fac    = 1.0
  ieos_in     = 2
+ alphavir    = 2.
  if (maxvxyzu < 4) then
     gamma = 1.
     ieos_in = 1
@@ -142,7 +143,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
 
  !--Normalise the energy
  call init_rho_from_h()
- call normalise_vfield(npart,vxyzu,ierr,ke=epotgrav)
+ call normalise_vfield(npart,vxyzu,ierr,ke=0.5*alphavir*epotgrav)
  if (ierr /= 0) call fatal('setup','error normalising velocity field')
 
  if (maxvxyzu >= 4) vxyzu(4,:) = cs2/(gamma-1.)
@@ -190,6 +191,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     write(*,"(1x,a,es10.3,a,es10.3,a)") 'Particle mass = ',massoftype(1)*(umass/solarm),' Msun'
     write(*,"(1x,a,es10.3,a,e10.3,a)") 'Freefall time = ',t_ff*(utime/years),' years (',t_ff,' in code units)'
     write(*,"(1x,a,es10.3,a)") '  Sound speed = ',sqrt(polyk)*(udist/utime), ' cm/s'
+    write(*,"(1x,a,es10.3)") 'Turbulent virial parameter alpha = ', alphavir
  endif
 
 end subroutine setpart
@@ -204,6 +206,7 @@ subroutine get_defaults_cluster(icluster,default_cluster)
  character(len=*), intent(out) :: default_cluster
 
  iH2R_in = 0
+ alphavir    = 2.
  select case (icluster)
  case(4)
     ! Young Massive Cluster (S. Jaffa, University of Hertfordshire)
@@ -276,6 +279,7 @@ subroutine get_input_from_prompts()
  call prompt('Enter the radius of the sink particles (in au)',Rsink_au)
  call prompt('Enter the temperature of the cloud (used for initial sound speed)',Temperature)
  call prompt('Enter the mean molecular weight (used for initial sound speed)',mu)
+ call prompt('Enter the virial ratio parameter ',alphavir)
  if (maxvxyzu < 4) call prompt('Enter the EOS id (1: isothermal, 8: barotropic)',ieos_in)
 
 end subroutine get_input_from_prompts
@@ -308,7 +312,9 @@ subroutine write_setupfile(filename)
                    ' [if .in file does not exist]',iunit)
  write(iunit,"(/,a)") '# options for sink particles'
  call write_inopt(Rsink_au,'Rsink_au','sink radius in au',iunit)
+ write(iunit,"(/,a)") '# options for cloud dynamics'
  call write_options_turb(iunit)
+ call write_inopt(alphavir, 'alphavir', 'Turbulent virial parameter', iunit)
  write(iunit,"(/,a)") '# options for HII feedback'
  call write_inopt(iH2R_in, 'iH2R_in','HII feedback algorithm id', iunit)
  close(iunit)
@@ -347,6 +353,7 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(ieos_in,'ieos_in',db,errcount=nerr)
  call read_inopt(Rsink_au,'Rsink_au',db,errcount=nerr)
  call read_options_turb(db,nerr)
+ call read_inopt(alphavir, 'alphavir', db, errcount=nerr)
  call close_db(db)
 
  if (ierr > 0 .or. nerr > 0) then
