@@ -73,7 +73,7 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
                    mpiio_error_string
  use timestep,      only:dtmax
  use dynamic_dtmax, only:idtmax_n,idtmax_frac
- use part,          only:ibin,krome_nmols,T_gas_cool
+ use part,          only:ibin,krome_nmols,T_gas_cool,xspecies,xspecies_label
  use metric_tools,  only:imetric,imet_et,imet_binarybh,init_metric
  use eos_stamatellos, only:ttherm_store,ueqi_store,tau_store,du_store
  real,             intent(in) :: t
@@ -298,6 +298,9 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
           call write_array(1,T_gas_cool,'temp',npart,k,ipass,idump,nums,nerr)
        endif
        if (do_nucleation) call write_array(1,nucleation,nucleation_label,n_nucleation,npart,k,ipass,idump,nums,nerr)
+       if (allocated(xspecies)) then
+          call write_array(1,xspecies,xspecies_label,size(xspecies,1),npart,k,ipass,idump,nums,nerr)
+       endif
        if (itau_alloc == 1) call write_array(1,tau,'tau',npart,k,ipass,idump,nums,nerr)
        if (itauL_alloc == 1) call write_array(1,tau_lucy,'tau_lucy',npart,k,ipass,idump,nums,nerr)
        if (store_dust_temperature) call write_array(1,dust_temp,'Tdust',npart,k,ipass,idump,nums,nerr)
@@ -1091,7 +1094,8 @@ subroutine read_phantom_arrays(i1,i2,noffset,narraylengths,nums,npartread,nparto
                         VrelVf,VrelVf_label,dustgasprop,dustgasprop_label,filfac,filfac_label,pxyzu,pxyzu_label,dust_temp, &
                         rad,rad_label,radprop,radprop_label,do_radiation,maxirad,maxradprop,ifluxx,ifluxy,ifluxz, &
                         nucleation,nucleation_label,n_nucleation,ikappa,tau,itau_alloc,tau_lucy,itauL_alloc,&
-                        ithick,ilambda,iorig,iseed_sink,dt_in,krome_nmols,T_gas_cool,apr_level,init_rho_from_h
+                        ithick,ilambda,iorig,iseed_sink,dt_in,krome_nmols,T_gas_cool,apr_level,init_rho_from_h,&
+                        xspecies,xspecies_label,maxspecies,nspecies_file,allocate_species
  use eos_stamatellos, only:ttherm_store,ueqi_store,tau_store,du_store
  use sphNGutils, only:mass_sphng,got_mass,set_gas_particle_mass
  use options,    only:use_porosity
@@ -1111,6 +1115,7 @@ subroutine read_phantom_arrays(i1,i2,noffset,narraylengths,nums,npartread,nparto
  logical               :: got_psi,got_Tdust,got_dustprop(2),got_VrelVf(3),got_dustgasprop(4),got_iseed_sink
  logical               :: got_filfac,got_divcurlv(4),got_rad(maxirad),got_radprop(maxradprop),got_pxyzu(4)
  logical                :: got_iorig,got_apr_level,got_taumean,got_ueqi,got_dudt,got_ttherm
+ logical               :: got_species(maxspecies)
  character(len=lentag) :: tag,tagarr(64)
  integer :: k,i,iarr,ik,ndustfraci
  real, allocatable :: tmparray(:)
@@ -1134,6 +1139,8 @@ subroutine read_phantom_arrays(i1,i2,noffset,narraylengths,nums,npartread,nparto
  got_eosvars     = .false.
  got_dustprop    = .false.
  got_VrelVf      = .false.
+ got_species     = .false.
+ if (nspecies_file > 0) call allocate_species(nspecies_file)
  got_filfac      = .false.
  got_dustgasprop = .false.
  got_divcurlv    = .false.
@@ -1218,6 +1225,9 @@ subroutine read_phantom_arrays(i1,i2,noffset,narraylengths,nums,npartread,nparto
                 call read_array(dust_temp,'Tdust',got_Tdust,ik,i1,i2,noffset,idisk1,tag,match,ierr)
              endif
              call read_array(eos_vars,eos_vars_label,got_eosvars,ik,i1,i2,noffset,idisk1,tag,match,ierr)
+             if (allocated(xspecies)) then
+                call read_array(xspecies,xspecies_label,got_species,ik,i1,i2,noffset,idisk1,tag,match,ierr)
+             endif
              if (allocated(ttherm_store)) then
                 call read_array(ttherm_store,'ttherm',got_ttherm,ik,i1,i2,noffset,idisk1,tag,match,ierr)
                 call read_array(ueqi_store,'ueqi',got_ueqi,ik,i1,i2,noffset,idisk1,tag,match,ierr)

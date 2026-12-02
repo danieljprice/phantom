@@ -42,9 +42,9 @@ module forces
 ! :Dependencies: HIIRegion, boundary, cooling, derivutils, dim, dust, eos,
 !   eos_shen, eos_stamatellos, growth, io, io_summary, kdtree, kernel,
 !   metric_tools, mpiderivs, mpiforce, mpikdtree, mpimemory, mpiutils,
-!   neighkdtree, nicil, options, part, physcon, ptmass, ptmass_heating,
-!   radiation_utils, shock_capturing, timestep, timestep_ind, timing,
-!   units, utils_gr, viscosity
+!   neighkdtree, nicil, nuclear_burning, options, part, physcon, ptmass,
+!   ptmass_heating, radiation_utils, shock_capturing, timestep,
+!   timestep_ind, timing, units, utils_gr, viscosity
 !
  use dim, only:maxfsum,maxxpartveciforce,maxp,ndivcurlB,&
                maxdusttypes,maxdustsmall,do_radiation,maxpsph
@@ -2776,6 +2776,8 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
                           igamma,aprmassoftype
  use cooling,        only:energ_cooling,cooling_in_step
  use ptmass_heating, only:energ_sinkheat
+ use nuclear_burning,only:inuclear,energ_nuclear,can_burn
+ use part,           only:xspecies
  use dust,           only:drag_implicit
  use part,           only:bin_info,ipertg,fxyz_ptmass_tree
 #ifdef IND_TIMESTEPS
@@ -3154,10 +3156,11 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
              !--add conductivity and resistive heating
              fxyz4 = fxyz4 + fac*fsum(idendtdissi)
              !--add nuclear heating
-             !  if (nuclear_burning) then
-             !     call energ_nuclear(xi,yi,zi,vxyzu(4,i),dudtnuc,rhoi,0.,Tgas=tempi)
-             !     fxyz4 = fxyz4 + fac*dudtnuc
-             !  endif
+             if (inuclear > 0 .and. allocated(xspecies)) then
+                if (can_burn(xi,yi,zi,nptmass,xyzmh_ptmass)) then
+                   fxyz4 = fxyz4 + fac*energ_nuclear(rhoi,tempi,xspecies(:,i))
+                endif
+             endif
              !--add sink heating
              if (sinks_have_heating(nptmass,xyzmh_ptmass)) then
                 call energ_sinkheat(nptmass,xyzmh_ptmass,xi,yi,zi,dudtheat)

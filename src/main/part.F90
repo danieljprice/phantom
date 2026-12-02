@@ -300,6 +300,14 @@ module part
  real, allocatable :: gradP_cool(:) ! gradP_cool=gradP/rho
  real, allocatable :: duSPH(:)
 !
+!--mass fractions of the species in the nuclear network, allocated by allocate_species
+!
+ integer, parameter :: maxspecies = 8
+ real, allocatable :: xspecies(:,:)
+ integer :: nspecies_file = 0 ! number of species in the dump file, if any
+ character(len=*), parameter :: xspecies_label(maxspecies) = &
+    (/'h1  ','he3 ','he4 ','c12 ','n14 ','o16 ','ne20','mg24'/)
+!
 !--radiation hydro, evolved quantities (which have time derivatives)
 !
  real, allocatable  :: rad(:,:)
@@ -421,7 +429,8 @@ module part
  integer, parameter :: ipartbufsize = 142 + 6*maxdustsmall + 2*maxdusttypes &
                                     + max(nabundances,krome_nmols) &
                                     + 3 + n_nden_phantom & ! Bxyz, nden_nimhd
-                                    + 6  ! Stamatellos cooling stores
+                                    + 6 & ! Stamatellos cooling stores
+                                    + maxspecies ! nuclear species
 
  real            :: hfact,Bextx,Bexty,Bextz,tolh
  integer         :: npart
@@ -578,6 +587,23 @@ subroutine allocate_part
 
 end subroutine allocate_part
 
+!------------------------------------------------------------------
+!+
+!  allocate memory for the mass fractions of nuclear species
+!  (only needed with nuclear burning). Mass fractions are set
+!  negative to indicate that they have not yet been set
+!+
+!------------------------------------------------------------------
+subroutine allocate_species(nspecies)
+ use allocutils, only:allocate_array
+ integer, intent(in) :: nspecies
+
+ if (allocated(xspecies)) return
+ call allocate_array('xspecies',xspecies,nspecies,maxp)
+ xspecies(:,:) = -1.
+
+end subroutine allocate_species
+
 subroutine deallocate_part
 
  if (allocated(xyzh))     deallocate(xyzh)
@@ -596,6 +622,7 @@ subroutine deallocate_part
  if (allocated(Vrel_disp))    deallocate(Vrel_disp)
  if (allocated(VrelVf))       deallocate(VrelVf)
  if (allocated(abundance))    deallocate(abundance)
+ if (allocated(xspecies))     deallocate(xspecies)
  if (allocated(eos_vars))     deallocate(eos_vars)
  if (allocated(dustfrac))     deallocate(dustfrac)
  if (allocated(dustevol))     deallocate(dustevol)
@@ -1650,6 +1677,7 @@ subroutine combine_two_particles(keep,discard)
  endif
  if (maxp_h2==maxp .or. maxp_krome==maxp) abundance(:,keep) = 0.5*(abundance(:,keep) + abundance(:,discard))
  eos_vars(:,keep) = 0.5*(eos_vars(:,keep) + eos_vars(:,discard))
+ if (allocated(xspecies)) xspecies(:,keep) = 0.5*(xspecies(:,keep) + xspecies(:,discard))
  if (store_dust_temperature) dust_temp(keep) = 0.5*(dust_temp(keep) + dust_temp(discard))
  if (do_nucleation) nucleation(:,keep) = 0.5*(nucleation(:,keep) + nucleation(:,discard))
  if (itau_alloc == 1) tau(keep) = 0.5*(tau(keep) + tau(discard))
@@ -1684,6 +1712,7 @@ subroutine copy_stamatellos_stores(src,dst)
     gradP_cool(dst)   = gradP_cool(src)
     duSPH(dst)        = duSPH(src)
  endif
+ if (allocated(xspecies)) xspecies(:,dst) = xspecies(:,src)
 
 end subroutine copy_stamatellos_stores
 
@@ -1903,6 +1932,7 @@ subroutine fill_sendbuf(i,xtemp,nbuf)
        call fill_buffer(xtemp, gradP_cool(i),nbuf)
        call fill_buffer(xtemp, duSPH(i),nbuf)
     endif
+    if (allocated(xspecies)) call fill_buffer(xtemp, xspecies(:,i),nbuf)
     if (store_dust_temperature) then
        call fill_buffer(xtemp, dust_temp(i),nbuf)
     endif
@@ -2017,6 +2047,7 @@ subroutine unfill_buffer(ipart,xbuf)
     gradP_cool(ipart)   = unfill_buf(xbuf,j)
     duSPH(ipart)        = unfill_buf(xbuf,j)
  endif
+ if (allocated(xspecies)) xspecies(:,ipart) = unfill_buf(xbuf,j,size(xspecies,1))
  if (store_dust_temperature) then
     dust_temp(ipart)    = unfill_buf(xbuf,j)
  endif

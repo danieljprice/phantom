@@ -14,10 +14,10 @@ module setstar_utils
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: dim, eos, eos_piecewise, extern_densprofile, io, kernel,
-!   mpiutils, part, physcon, radiation_utils, readwrite_aton,
-!   readwrite_kepler, readwrite_mesa, rho_profile, setsoftenedcore,
-!   sortutils, spherical, table_utils, unifdis, units
+! :Dependencies: dim, eos, eos_piecewise, extern_densprofile, fileutils,
+!   io, kernel, mpiutils, nuclear_burning, part, physcon, radiation_utils,
+!   readwrite_aton, readwrite_kepler, readwrite_mesa, rho_profile,
+!   setsoftenedcore, sortutils, spherical, table_utils, unifdis, units
 !
  use extern_densprofile, only:nrhotab
  use readwrite_kepler,   only:write_kepler_comp
@@ -51,6 +51,7 @@ module setstar_utils
  public :: read_star_profile
  public :: set_star_density
  public :: set_star_composition
+ public :: set_star_species
  public :: set_star_thermalenergy
  public :: set_stellar_core
  public :: write_kepler_comp
@@ -72,7 +73,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
                              r,den,pres,temp,en,mtab,X_in,Z_in,Xfrac,Yfrac,mu,&
                              npts,rmin,Rstar,Mstar,rhocentre,&
                              isoftcore,isofteningopt,rcore,mcore,hsoft,outputfilename,&
-                             composition,comp_label,columns_compo)
+                             composition,comp_label,columns_compo,m_compo)
  use extern_densprofile, only:read_rhotab_wrapper
  use eos_piecewise,      only:get_dPdrho_piecewise
  use kernel,             only:radkern
@@ -80,6 +81,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  use rho_profile,        only:rho_uniform,rho_polytrope,rho_piecewise_polytrope,rho_evrard,func
  use readwrite_mesa,     only:read_mesa,write_mesa
  use readwrite_kepler,   only:read_kepler_file
+ use nuclear_burning,    only:species_label
  use setsoftenedcore,    only:set_softened_core
  use io,                 only:fatal
  use units,              only:udist,umass
@@ -97,6 +99,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  real,                           intent(inout) :: rcore,mcore
  integer,                        intent(out)   :: columns_compo
  character(len=20), allocatable, intent(out)   :: comp_label(:)
+ real, allocatable,              intent(out)   :: m_compo(:)  ! enclosed mass for the composition table
  integer :: ierr,eos_type
  logical :: calc_polyk,iexist,regrid_core
  procedure(func), pointer :: get_dPdrho
@@ -133,14 +136,18 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
     deallocate(r,den,pres,temp,en,mtab)
     if (isoftcore > 0) then
        if (iprofile == imesa) then
-          call read_mesa(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits=.true.)
+          call read_mesa(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits=.true.,&
+                         species_label=species_label,species=composition)
        elseif (iprofile == iaton) then
-          call read_aton(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits=.true.)
+          call read_aton(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits=.true.,&
+                         species_label=species_label,species=composition)
        else
           call read_kepler_file(trim(input_profile),ng_max,npts,r,den,pres,mtab,temp,en,&
                            Mstar,composition,comp_label,Xfrac,Yfrac,columns_compo,ierr,cgsunits=.true.)
        endif
        if (ierr /= 0) call fatal('setup','error in reading stellar profile from '//trim(input_profile))
+       ! the softened profile is on a different grid, so keep the mass coordinate of the composition
+       m_compo = mtab/umass
        if (do_radiation) then
           eos_type = 12
        else
@@ -167,14 +174,23 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
        profile_filename = outputfilename
     else
        if (iprofile == imesa) then
-          call read_mesa(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
+          call read_mesa(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,&
+                         species_label=species_label,species=composition)
        elseif (iprofile == iaton) then
-          call read_aton(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
+          call read_aton(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,&
+                         species_label=species_label,species=composition)
        else
           call read_kepler_file(trim(input_profile),ng_max,npts,r,den,pres,mtab,temp,en,&
                 Mstar,composition,comp_label,Xfrac,Yfrac,columns_compo,ierr)
        endif
        profile_filename = input_profile
+       if (ierr == 0) m_compo = mtab
+    endif
+    ! composition from MESA and ATON files is the mass fraction of each species in the nuclear network
+    if (iprofile /= ikepler .and. ierr == 0) comp_label = species_label
+    ! Kepler files do not contain the mean molecular weight: assume fully ionised gas
+    if (iprofile == ikepler .and. ierr == 0 .and. .not.allocated(mu)) then
+       mu = 1./(2.*Xfrac + 0.75*Yfrac + 0.5*(1. - Xfrac - Yfrac))
     endif
     if (ierr==1) call fatal('set_star',trim(profile_filename)//' does not exist')
     if (ierr==2) call fatal('set_star','insufficient data points read from file')
@@ -481,6 +497,88 @@ subroutine set_star_composition(eos_outputs_mu,npart,xyzh,Xfrac,Yfrac,&
  !$omp end parallel do
 
 end subroutine set_star_composition
+
+!-----------------------------------------------------------------------
+!+
+!  Set the mass fractions of the species in the nuclear network on
+!  the particles, by interpolating in mass coordinate from the table
+!  of composition read from the stellar profile (MESA, Kepler or ATON).
+!  Columns are matched to species by their labels (h1, he4, c12...).
+!  Mass in isotopes that are not in the network is added to the last
+!  (heaviest) species. Does nothing if the profile does not contain
+!  the mass fractions of any metals: species are then set from X and Z
+!  when nuclear burning is switched on
+!+
+!-----------------------------------------------------------------------
+subroutine set_star_species(composition,comp_label,m_compo,mcore,eos_outputs_mu,npart,xyzh,eos_vars,ierr,npin,x0)
+ use part,            only:iX,iZ,imu,xspecies,allocate_species
+ use table_utils,     only:yinterp
+ use fileutils,       only:lcase
+ use nuclear_burning, only:nspecies,species_label,get_composition_from_species,get_z_for_eos
+ real,              intent(in)  :: composition(:,:),m_compo(:)
+ character(len=*),  intent(in)  :: comp_label(:)
+ real,              intent(in)  :: mcore
+ logical,           intent(in)  :: eos_outputs_mu
+ integer,           intent(in)  :: npart
+ real,              intent(in)  :: xyzh(:,:)
+ real,              intent(out) :: eos_vars(:,:)
+ integer,           intent(out) :: ierr
+ integer, intent(in), optional :: npin
+ real,    intent(in), optional :: x0(3)
+ real, allocatable :: mass_enclosed_r(:)
+ real    :: massri,xorigin(3),xmass(nspecies),X,Z,mui
+ integer :: i,j,k,i1,icol(nspecies)
+
+ ierr = 0
+ i1 = 0
+ if (present(npin)) i1 = npin  ! starting position in particle array
+
+ xorigin = 0.
+ if (present(x0)) xorigin = x0
+ !
+ ! find the column for each species, do nothing if there are no metals
+ !
+ icol = 0
+ if (size(composition,1) == size(m_compo)) then
+    do k=1,nspecies
+       do j=1,min(size(comp_label),size(composition,2))
+          if (trim(lcase(adjustl(comp_label(j)))) == trim(species_label(k))) icol(k) = j
+       enddo
+    enddo
+ endif
+ if (all(icol(4:nspecies) == 0)) then
+    ierr = -1
+    return
+ elseif (all(composition(:,pack(icol(4:nspecies),icol(4:nspecies) > 0)) <= 0.)) then
+    ierr = -1
+    return
+ endif
+ call allocate_species(nspecies)
+
+ ! this does NOT work with MPI
+ call get_mass_coord(i1,npart,xyzh,mass_enclosed_r,xorigin)
+
+ !$omp parallel do schedule(static) default(none) &
+ !$omp shared(i1,npart,mass_enclosed_r,eos_outputs_mu,mcore,icol) &
+ !$omp shared(composition,m_compo,eos_vars,xspecies) &
+ !$omp private(i,k,massri,xmass,X,Z,mui)
+ do i = i1+1,npart
+    massri = mass_enclosed_r(i-i1) + mcore
+    xmass = 0.
+    do k = 1,nspecies
+       if (icol(k) > 0) xmass(k) = max(yinterp(composition(:,icol(k)),m_compo,massri),0.)
+    enddo
+    xmass(nspecies) = xmass(nspecies) + max(1. - sum(xmass),0.)
+    xmass = xmass/sum(xmass)
+    xspecies(:,i) = xmass
+    call get_composition_from_species(xmass,X,Z,mui)
+    eos_vars(iX,i) = X
+    eos_vars(iZ,i) = get_z_for_eos(X,Z,mui,eos_outputs_mu)
+    if (.not. eos_outputs_mu) eos_vars(imu,i) = mui
+ enddo
+ !$omp end parallel do
+
+end subroutine set_star_species
 
 !-----------------------------------------------------------------------
 !+

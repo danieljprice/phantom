@@ -26,9 +26,10 @@ module substepping
 ! :Runtime parameters: None
 !
 ! :Dependencies: chem, cons2primsolver, cooling, cooling_ism, damping, dim,
-!   dust_formation, extern_gr, externalforces, io, io_summary,
-!   krome_interface, metric, metric_tools, mpiutils, neighkdtree, options,
-!   part, ptmass, ptmass_radiation, ptmass_tree, subgroup, timestep, timing
+!   dust_formation, extern_gr, externalforces, io, io_summary, kernel,
+!   krome_interface, metric, metric_tools, mpiutils, neighkdtree,
+!   nuclear_burning, options, part, ptmass, ptmass_radiation, ptmass_tree,
+!   subgroup, timestep, timing
 !
  implicit none
 
@@ -1137,6 +1138,8 @@ subroutine cooling_abundances_update(i,pmassi,xyzh,vxyzu,eos_vars,abundance,nucl
  use chem,            only:update_abundances,get_dphot
  use dust_formation,  only:evolve_dust,calc_muGamma
  use cooling,         only:energ_cooling,cooling_in_step
+ use nuclear_burning, only:inuclear,update_composition,can_burn
+ use part,            only:xspecies,iX,iZ,nptmass,xyzmh_ptmass
 #ifdef KROME
  use part,            only: T_gas_cool
  use krome_interface, only:update_krome
@@ -1159,6 +1162,14 @@ subroutine cooling_abundances_update(i,pmassi,xyzh,vxyzu,eos_vars,abundance,nucl
 
  dudtcool = 0.
  rhoi = rho(i)
+ !
+ ! NUCLEAR BURNING
+ !
+ if (inuclear > 0 .and. allocated(xspecies)) then
+    if (can_burn(xyzh(1,i),xyzh(2,i),xyzh(3,i),nptmass,xyzmh_ptmass)) then
+       call update_composition(rhoi,eos_vars(itemp,i),dt,xspecies(:,i),eos_vars(iX,i),eos_vars(iZ,i))
+    endif
+ endif
  !
  ! CHEMISTRY
  !
@@ -1238,7 +1249,6 @@ subroutine get_external_force_gas(xi,yi,zi,hi,vxi,vyi,vzi,timei,i,dtextforcenew,
 
  call externalforce(iexternalforce,xi,yi,zi,hi, &
                     timei,fextxi,fextyi,fextzi,poti,dtf,ii=i,rhoi=rhoi)
-
  dtextforcenew = min(dtextforcenew,C_force*dtf)
 
  fextx = fextx + fextxi

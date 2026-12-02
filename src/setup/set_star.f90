@@ -202,7 +202,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  use io,                 only:fatal,error,warning
  use eos,                only:eos_works_with_radiation,eos_outputs_mu,polyk_eos=>polyk
  use setstar_utils,      only:set_stellar_core,read_star_profile,set_star_density, &
-                              set_star_composition,set_star_thermalenergy,&
+                              set_star_composition,set_star_thermalenergy,set_star_species,&
                               write_kepler_comp
  use relaxstar,          only:relax_star
  use part,               only:ihsoft,igas,imu,set_particle_type,ilum
@@ -231,10 +231,10 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  logical,         intent(in),  optional :: write_files
  real,            intent(out), optional :: density_error,energy_error
  procedure(mask_prototype)      :: mask
- integer                        :: npts,ierr_relax,nerr
+ integer                        :: npts,ierr_relax,nerr,ierr_species
  integer                        :: ncols_compo,npart_old,i,iptmass_core,nptmass_old
  real, allocatable              :: r(:),den(:),pres(:),temp(:),en(:),mtab(:),Xfrac(:),Yfrac(:),mu(:)
- real, allocatable              :: composition(:,:)
+ real, allocatable              :: composition(:,:),m_compo(:)
  real                           :: rmin,rhocentre,rmserr,en_err
  real                           :: mstar,omega
  character(len=20), allocatable :: comp_label(:)
@@ -295,7 +295,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
                         npts,rmin,star%r_code,mstar,rhocentre,&
                         star%isoftcore,star%isofteningopt,star%rcore_code,star%mcore_code,&
                         star%hsoft_code,star%outputfilename,composition,&
-                        comp_label,ncols_compo)
+                        comp_label,ncols_compo,m_compo)
 
  star%m_code = mstar + star%mcore_code
  !
@@ -393,6 +393,14 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  if (use_var_comp .or. eos_outputs_mu(ieos)) then
     call set_star_composition(eos_outputs_mu(ieos),npart,xyzh,Xfrac,Yfrac,&
                               mu,mtab,eos_vars,npin=npart_old)
+    !
+    ! set mass fractions of the species in the nuclear network, if present in the file
+    !
+    if (use_var_comp .and. allocated(composition) .and. allocated(m_compo)) then
+       call set_star_species(composition,comp_label,m_compo,star%mcore_code,eos_outputs_mu(ieos),&
+                             npart,xyzh,eos_vars,ierr_species,npin=npart_old)
+       if (ierr_species == 0) write(*,"(a)") ' set composition of nuclear species from '//trim(star%input_profile)
+    endif
  endif
  !
  ! Write .comp file containing composition of each particle after interpolation

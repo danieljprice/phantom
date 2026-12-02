@@ -15,9 +15,9 @@ module testsetstar
 ! :Runtime parameters: None
 !
 ! :Dependencies: checksetup, datafiles, dim, eos, infile_utils, io,
-!   mpidomain, options, part, physcon, radiation_utils, readwrite_mesa,
-!   relaxstar, setstar, setstar_utils, sortutils, table_utils, testutils,
-!   units, vectorutils
+!   mpidomain, nuclear_burning, options, part, physcon, radiation_utils,
+!   readwrite_mesa, relaxstar, setstar, setstar_utils, sortutils,
+!   table_utils, testutils, units, vectorutils
 !
  use testutils, only:checkval,update_test_scores
  implicit none
@@ -48,6 +48,11 @@ subroutine test_setstar(ntests,npass)
  call test_get_mass_coord(ntests,npass)
  call test_spin_options(ntests,npass)
 
+ ! test setting the species for nuclear burning from the composition of a stellar profile
+ call test_species(ntests,npass)
+ call test_species_from_file(ntests,npass,'kepler_MS.data','Kepler')
+ call test_species_from_file(ntests,npass,'ATONStar.txt','ATON')
+
  ! test that a star moved onto a circular orbit is set corotating
  call test_shift_star_corotate(ntests,npass)
 
@@ -61,6 +66,164 @@ subroutine test_setstar(ntests,npass)
  call test_whitedwarf(ntests,npass)
 
 end subroutine test_setstar
+
+!-----------------------------------------------------------------------
+!+
+!   Check that the mass fractions of the species in the nuclear network
+!   are set correctly from a table of composition, as read from a MESA,
+!   Kepler or ATON profile: columns are matched by label, the mass in
+!   species not in the network is added to the heaviest species, and
+!   nothing is done if the table contains no metals
+!+
+!-----------------------------------------------------------------------
+subroutine test_species(ntests,npass)
+ use part,            only:init_part,npart,npartoftype,xyzh,eos_vars,massoftype,igas,xspecies,iX,&
+                           set_particle_type
+ use setstar_utils,   only:set_star_species
+ use nuclear_burning, only:nspecies
+ use testutils,       only:checkvalbuf,checkvalbuf_end
+ use io,              only:id,master
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: np = 100,ntab = 3
+ character(len=20) :: comp_label(5)
+ real    :: composition(ntab,5),m_compo(ntab),xh,errmax(3)
+ real, parameter :: mcore = 0.5,tol = 1.e-14
+ integer :: i,ierr,nfail(3),ncheck(3)
+
+ if (id==master) write(*,"(/,a)") '--> testing species set from composition of stellar profile'
+ !
+ ! particles on a line, with unit mass in total around a core
+ !
+ call init_part()
+ npart = np
+ npartoftype(igas) = np
+ massoftype(igas) = 1./np
+ do i=1,np
+    xyzh(:,i) = (/real(i),0.,0.,1./)
+    call set_particle_type(i,igas)
+ enddo
+ !
+ ! composition varying linearly with enclosed mass between m=0.5 and m=1.5: labels as in
+ ! Kepler files, in different order to the network and with a species (si28) not in it
+ !
+ comp_label = (/'nt1 ','he4 ','h1  ','si28','c12 '/)
+ m_compo    = (/0.,0.5,1.5/)
+ composition(:,1) = 0.
+ composition(:,2) = (/0.5,0.5,0.3/)
+ composition(:,3) = (/0.0,0.0,0.7/)
+ composition(:,4) = (/0.1,0.1,0.0/)
+ composition(:,5) = (/0.4,0.4,0.0/)
+
+ nfail = 0; ncheck = 0; errmax = 0.
+ call set_star_species(composition,comp_label,m_compo,mcore,.false.,npart,xyzh,eos_vars,ierr)
+ call checkval(ierr,0,0,nfail(1),'ierr = 0 setting species')
+ call update_test_scores(ntests,nfail(1:1),npass)
+
+ nfail = 0
+ if (allocated(xspecies)) then
+    do i=1,np
+       xh = 0.7*real(i-1)/np  ! mass enclosed by particle i is (i-1)/np
+       call checkvalbuf(xspecies(1,i),xh,tol,'h1',nfail(1),ncheck(1),errmax(1))
+       call checkvalbuf(xspecies(nspecies,i),0.1*(1. - real(i-1)/np),tol,'si28 added to mg24',nfail(2),ncheck(2),errmax(2))
+       call checkvalbuf(eos_vars(iX,i),xh,tol,'X',nfail(3),ncheck(3),errmax(3))
+    enddo
+    call checkvalbuf_end('h1 interpolated in mass coordinate',ncheck(1),nfail(1),errmax(1),tol)
+    call checkvalbuf_end('mass not in network added to heaviest species',ncheck(2),nfail(2),errmax(2),tol)
+    call checkvalbuf_end('hydrogen fraction for eos set from species',ncheck(3),nfail(3),errmax(3),tol)
+ else
+    nfail = 1
+ endif
+ call update_test_scores(ntests,nfail,npass)
+ !
+ ! nothing should be done if the table has only hydrogen and helium
+ !
+ nfail = 0
+ call set_star_species(composition(:,1:3),comp_label(1:3),m_compo,mcore,.false.,npart,xyzh,eos_vars,ierr)
+ call checkval(ierr,-1,0,nfail(1),'ierr = -1 if no metals in profile')
+ call update_test_scores(ntests,nfail(1:1),npass)
+ if (allocated(xspecies)) deallocate(xspecies)
+ call init_part()
+
+end subroutine test_species
+
+!-----------------------------------------------------------------------
+!+
+!   Set up a star with variable composition from the default Kepler
+!   and ATON profiles, and check the species for nuclear burning:
+!   the Kepler file contains the mass fractions of the species, the ATON
+!   file only hydrogen and helium, so the species should not be set
+!+
+!-----------------------------------------------------------------------
+subroutine test_species_from_file(ntests,npass,profile,label)
+ use io,        only:id,master,iverbose,warning
+ use datafiles, only:find_phantom_datafile
+ use part,      only:init_part,npart,npartoftype,xyzh,vxyzu,eos_vars,rad,massoftype,hfact,&
+                     xyzmh_ptmass,vxyz_ptmass,nptmass,xspecies,iX
+ use mpidomain, only:i_belong
+ use options,   only:ieos
+ use physcon,   only:solarr,solarm
+ use eos,       only:init_eos,gamma,X_in,Z_in
+ use setstar,   only:star_t,set_star,set_defaults_star,ikepler,iaton
+ use units,     only:set_units
+ use dim,       only:do_radiation
+ integer,          intent(inout) :: ntests,npass
+ character(len=*), intent(in)    :: profile,label
+ character(len=500) :: filepath
+ type(star_t) :: star
+ real :: rhozero
+ integer(kind=8) :: ntot
+ integer :: ierr,nfail(5),iunit
+
+ if (do_radiation) return
+ filepath = find_phantom_datafile(profile,'star_data_files')
+ open(newunit=iunit,file=filepath,status="old",iostat=ierr)
+ if (ierr /= 0) then
+    call warning('test_setstar',trim(profile)//' not found, skipping test of species from '//trim(label)//' file')
+    return
+ else
+    close(unit=iunit)
+ endif
+ if (id==master) write(*,"(/,a)") '--> testing species set from '//trim(label)//' file'
+
+ iverbose = 0
+ call set_units(dist=solarr,mass=solarm,G=1.d0)
+ call init_part()
+ if (allocated(xspecies)) deallocate(xspecies)
+ gamma = 5./3.
+ ieos  = 2
+ call init_eos(ieos,ierr)
+ call set_defaults_star(star)
+ star%np = 1000
+ star%input_profile = trim(filepath)
+ star%iprofile = ikepler
+ if (label=='ATON') star%iprofile = iaton
+
+ call set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
+               npart,npartoftype,massoftype,hfact,&
+               xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
+               relax=.false.,use_var_comp=.true.,write_rho_to_file=.false.,&
+               rhozero=rhozero,npart_total=ntot,mask=i_belong,ierr=ierr,write_files=.false.)
+
+ nfail = 0
+ call checkval(ierr,0,0,nfail(1),'set_star runs without errors')
+ if (label=='ATON') then
+    call checkval(allocated(xspecies),.false.,nfail(2),'species not set as file has only hydrogen and helium')
+    call checkval(all(eos_vars(iX,1:npart) >= 0. .and. eos_vars(iX,1:npart) < 1.),.true.,nfail(3),'X set from file')
+ else
+    call checkval(allocated(xspecies),.true.,nfail(2),'species set from composition in file')
+    if (allocated(xspecies)) then
+       call checkval(maxval(abs(sum(xspecies(:,1:npart),dim=1) - 1.)),0.,1.e-14,nfail(3),'sum of mass fractions')
+       call checkval(maxval(abs(xspecies(1,1:npart) - eos_vars(iX,1:npart))),0.,tiny(0.),nfail(4),'X = mass fraction of h1')
+       ! the default file is a main sequence star with X ~ 0.7 throughout
+       call checkval(all(xspecies(1,1:npart) > 0.6 .and. xspecies(1,1:npart) < 0.8),.true.,nfail(5),&
+                     'h1 ~ 0.7 in main sequence star')
+       deallocate(xspecies)
+    endif
+ endif
+ call update_test_scores(ntests,nfail,npass)
+ call init_part()
+
+end subroutine test_species_from_file
 
 !-----------------------------------------------------------------------
 !+

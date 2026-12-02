@@ -38,8 +38,8 @@ module evwrite
 ! :Runtime parameters: None
 !
 ! :Dependencies: boundary, boundary_dyn, dim, dynamic_dtmax, energies, eos,
-!   externalforces, fileutils, gravwaveutils, io, mpiutils, nicil, options,
-!   part, ptmass, units, viscosity
+!   externalforces, fileutils, gravwaveutils, io, mpiutils, nicil,
+!   nuclear_burning, options, part, ptmass, units, viscosity
 !
  use io,             only:fatal,iverbose
  use options,        only:iexternalforce
@@ -54,7 +54,8 @@ module evwrite
                           iev_B,iev_divB,iev_hdivB,iev_beta,iev_temp,iev_etao,iev_etah,iev_errE,iev_errU,iev_radits,&
                           iev_etaa,iev_vel,iev_vhall,iev_vion,iev_n,&
                           iev_dtg,iev_ts,iev_dm,iev_momall,iev_angall,iev_angall,iev_maccsink,&
-                          iev_macc,iev_eacc,iev_totlum,iev_erot,iev_viscrat,iev_erad,iev_gws,iev_mass,iev_bdy
+                          iev_macc,iev_eacc,iev_totlum,iev_erot,iev_viscrat,iev_erad,iev_gws,iev_mass,iev_bdy,&
+                          iev_lnuc
 
  implicit none
  public                    :: init_evfile, write_evfile, write_evlog
@@ -81,6 +82,7 @@ subroutine init_evfile(iunit,evfile,open_file)
  use part,      only:igas,idust,iboundary,istar,idarkmatter,ibulge,npartoftype,ndusttypes,maxtypes
  use nicil,     only:use_ohm,use_hall,use_ambi
  use viscosity, only:irealvisc
+ use nuclear_burning, only:inuclear
  use mpiutils,  only:reduceall_mpi
  use eos,       only:ieos,eos_is_non_ideal,eos_outputs_gasP
  use gravwaveutils, only:calc_gravitwaves
@@ -201,6 +203,10 @@ subroutine init_evfile(iunit,evfile,open_file)
  endif
  if (track_lum) then
     call fill_ev_tag(ev_fmt,iev_totlum,'tot lum', '0',i,j)
+ endif
+ if (inuclear > 0) then
+    call fill_ev_tag(ev_fmt,iev_lnuc(1),'Lnuc H',  '0',i,j)
+    call fill_ev_tag(ev_fmt,iev_lnuc(2),'Lnuc noH','0',i,j)
  endif
  if (calc_erot) then
     call fill_ev_tag(ev_fmt,iev_erot(1),'erot_x',  's',i,j)
