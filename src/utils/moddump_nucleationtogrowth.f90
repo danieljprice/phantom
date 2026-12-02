@@ -69,7 +69,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
 
  !--dust fraction and grain mass from the nucleation moments
  call set_abundances
- call set_dustprop_from_nucleation(npart,nucleation,mass_per_H,amincgs/udist,dustfrac,dustprop)
+ call set_dustprop_from_nucleation(npart,nucleation,mass_per_H,real(amincgs/udist),dustfrac,dustprop)
  filfac(1:npart)     = 0.
  probastick(1:npart) = 1.
 

@@ -106,7 +106,8 @@ subroutine test_nucleation_to_growth(ntests,npass)
  use units,   only:udist,unit_density
  integer, intent(inout) :: ntests,npass
  integer, parameter :: np = 3
- real, parameter :: mass_per_H = 2.3e-24, amincgs = 1.e-8
+ real,    parameter :: tol = 50.*epsilon(1.)  ! allows for single precision
+ real,    parameter :: mass_per_H = 2.3e-24, amincgs = 1.e-8
  real    :: nucleation(n_nucleation,np),dustfrac(1,np),dustprop(2,np)
  real    :: aexact(np),fracexact(np)
  integer :: i,nfailed(3*np)
@@ -128,13 +129,13 @@ subroutine test_nucleation_to_growth(ntests,npass)
  aexact(3) = amincgs
  fracexact = nucleation(idK3,:)*mass_carbon/mass_per_H
 
- call set_dustprop_from_nucleation(np,nucleation,mass_per_H,amincgs/udist,dustfrac,dustprop)
+ call set_dustprop_from_nucleation(np,nucleation,mass_per_H,real(amincgs/udist),dustfrac,dustprop)
 
  nfailed = 0
  do i=1,np
-    call checkval(dustfrac(1,i),fracexact(i),1.e-14,nfailed(3*i-2),'dust fraction from K3')
-    call checkval(dustprop(2,i)*unit_density/rho_Cdust,1.,1.e-14,nfailed(3*i-1),'grain density')
-    call checkval(get_size(dustprop(1,i),dustprop(2,i))*udist/aexact(i),1.,1.e-14,nfailed(3*i),'grain size from K1/K0')
+    call checkval(dustfrac(1,i),fracexact(i),tol,nfailed(3*i-2),'dust fraction from K3')
+    call checkval(real(dustprop(2,i)*unit_density/rho_Cdust),1.,tol,nfailed(3*i-1),'grain density')
+    call checkval(real(get_size(dustprop(1,i),dustprop(2,i))*udist/aexact(i)),1.,tol,nfailed(3*i),'grain size from K1/K0')
  enddo
  call update_test_scores(ntests,nfailed,npass)
 
@@ -153,7 +154,7 @@ subroutine test_omega(ntests,npass)
  integer, parameter :: nsinks = 2
  real    :: xyzmh_ptmass(nsinkproperties,nsinks),x,y,z
  integer :: nfailed(5),iomega_prev,isink_prev
- real, parameter :: tol = 1.e-14
+ real, parameter :: tol = 50.*epsilon(1.)  ! allows for single precision
 
  if (id==master) write(*,"(/,a)") '--> testing orbital frequency options'
 
