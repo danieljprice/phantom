@@ -38,7 +38,7 @@ module setup
 
  private
  integer           :: np,ieos_in,iH2R_in
- real              :: Rsink_au,Rcloud_pc,Mcloud_msun,Temperature,mu,alphavir
+ real              :: Rsink_au,Rcloud_pc,Mcloud_msun,Temperature,mu,alphavir,beta_rot
  real(kind=8)      :: mass_fac,dist_fac
  character(len=*), parameter, public :: cluster_preset(4) = &
     (/'Bate, Bonnell & Bromm (2003)     : 50 Msun,      R=0.1875 pc', &
@@ -61,7 +61,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use part,         only:igas,set_particle_type,init_rho_from_h
  use io,           only:fatal,master
  use units,        only:umass,udist,utime,set_units
- use setvfield,    only:normalise_vfield
+ use setvfield,    only:normalise_vfield,add_rotation
  use timestep,     only:dtmax,tmax
  use centreofmass, only:reset_centreofmass
  use ptmass,       only:h_acc,r_crit,rho_crit_cgs,icreate_sinks,tmax_acc,h_soft_sinkgas, &
@@ -82,7 +82,8 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real,             intent(inout) :: time
  character(len=*), intent(in)    :: fileprefix
  integer                      :: i,ierr
- real                         :: r2,totmass,epotgrav,t_ff,psep,cs2
+ real                         :: r2,totmass,epotgrav,t_ff,psep,cs2,omega
+ logical                      :: new_infile
  character(len=16)            :: lattice
 
  !--ensure this is pure hydro
@@ -98,6 +99,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  mass_fac    = 1.0
  ieos_in     = 2
  alphavir    = 2.
+ beta_rot    = 0.
  if (maxvxyzu < 4) then
     gamma = 1.
     ieos_in = 1
@@ -149,6 +151,10 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  call normalise_vfield(npart,vxyzu,ierr,ke=0.5*alphavir*epotgrav)
  if (ierr /= 0) call fatal('setup','error normalising velocity field')
 
+ !--Add solid-body rotation about the z axis, on top of the turbulence
+ omega = 0.
+ if (beta_rot > 0.) call add_rotation(npart,xyzh,vxyzu,massoftype(igas),beta_rot*epotgrav,omega)
+
  if (maxvxyzu >= 4) vxyzu(4,:) = cs2/(gamma-1.)
 
 
@@ -156,7 +162,8 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  h_acc = Rsink_au*au/udist
 
  !--set options for input file, if .in file does not exist
- if (.not. infile_exists(fileprefix)) then
+ new_infile = .not. infile_exists(fileprefix)
+ if (new_infile) then
     tmax          = 2.*t_ff
     dtmax         = 0.002*t_ff
     if (Mcloud_msun >= 1e4 .and. Rcloud_pc > 5.) then
@@ -194,8 +201,77 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     write(*,"(1x,a,es10.3,a)") '  Sound speed = ',sqrt(polyk)*(udist/utime), ' cm/s'
     write(*,"(1x,a,es10.3)") 'Turbulent virial parameter alpha = ', alphavir
  endif
+ call print_cluster_checks(npart,xyzh,vxyzu,massoftype(igas),totmass,rmax,rhozero,epotgrav,cs2, &
+                           omega,t_ff,hfact,new_infile)
 
 end subroutine setpart
+
+!----------------------------------------------------------------
+!+
+!  print the energies and resolution actually achieved by the setup
+!  The minimum resolvable mass is N_neigh particle masses
+!  (Hubber, Goodwin & Whitworth 2006)
+!+
+!----------------------------------------------------------------
+subroutine print_cluster_checks(npart,xyzh,vxyzu,pmass,totmass,rmax,rhozero,epotgrav,cs2, &
+                                omega,t_ff,hfact,check_rhocrit)
+ use mpiutils, only:reduceall_mpi
+ use io,       only:id,master,warning
+ use physcon,  only:pi,solarm,km,myr
+ use units,    only:umass,udist,utime
+ use kernel,   only:radkern
+ use ptmass,   only:rho_crit_cgs
+ integer, intent(in) :: npart
+ real,    intent(in) :: xyzh(:,:),vxyzu(:,:)
+ real,    intent(in) :: pmass,totmass,rmax,rhozero,epotgrav,cs2,omega,t_ff,hfact
+ logical, intent(in) :: check_rhocrit
+ real    :: ekin,eturb,erot,eth,vrot(3),vturb(3),vrms,cs,t_cross,nneigh,mres,mjeans,rho_res,unit_dens
+ integer :: i
+
+ ekin  = 0.
+ eturb = 0.
+ erot  = 0.
+ do i=1,npart
+    vrot  = (/-omega*xyzh(2,i),omega*xyzh(1,i),0./)
+    vturb = vxyzu(1:3,i) - vrot
+    ekin  = ekin  + dot_product(vxyzu(1:3,i),vxyzu(1:3,i))
+    eturb = eturb + dot_product(vturb,vturb)
+    erot  = erot  + dot_product(vrot,vrot)
+ enddo
+ ekin  = 0.5*pmass*reduceall_mpi('+',ekin)
+ eturb = 0.5*pmass*reduceall_mpi('+',eturb)
+ erot  = 0.5*pmass*reduceall_mpi('+',erot)
+ eth   = 1.5*totmass*cs2
+
+ cs        = sqrt(cs2)
+ vrms      = sqrt(2.*eturb/totmass)
+ t_cross   = 2.*rmax/max(vrms,tiny(vrms))
+ nneigh    = 4./3.*pi*(radkern*hfact)**3
+ mres      = nneigh*pmass
+ mjeans    = pi**2.5/6.*cs**3/sqrt(rhozero)
+ rho_res   = (pi**2.5/6.*cs**3/mres)**2   ! density at which the Jeans mass equals mres
+ unit_dens = umass/udist**3
+
+ if (id==master) then
+    write(*,"(/,1x,a)") 'Energy checks (achieved values):'
+    write(*,"(3x,a,f8.3,a,f8.3,a)") 'alpha_turb = 2 Eturb/|Egrav|      = ',2.*eturb/epotgrav,' (requested ',alphavir,')'
+    write(*,"(3x,a,f8.3,a,f8.3,a)") 'beta_rot   = Erot/|Egrav|         = ',erot/epotgrav,' (requested ',beta_rot,')'
+    write(*,"(3x,a,f8.3)")          'alpha_kin  = 2 Ekin/|Egrav|       = ',2.*ekin/epotgrav
+    write(*,"(3x,a,f8.3)")          'alpha_tot  = 2 (Ekin+Eth)/|Egrav| = ',2.*(ekin+eth)/epotgrav
+    write(*,"(3x,a,es10.3,a,f8.2)") 'rms turbulent velocity = ',vrms*(udist/utime)/km,' km/s, rms Mach number = ',vrms/cs
+    write(*,"(3x,a,es10.3,a,f8.3,a)") 'crossing time 2R/v_rms = ',t_cross*(utime/myr),' Myr = ',t_cross/t_ff,' t_ff'
+    write(*,"(/,1x,a)") 'Resolution checks (Hubber et al. 2006):'
+    write(*,"(3x,a,es10.3,a)") 'minimum resolvable mass N_neigh m      = ',mres*(umass/solarm),' Msun'
+    write(*,"(3x,a,es10.3,a,es10.3,a)") 'Jeans mass at mean density            = ',mjeans*(umass/solarm), &
+          ' Msun (',mjeans/mres,' resolvable masses)'
+    write(*,"(3x,a,es10.3,a)") 'Jeans mass resolved up to rho          = ',rho_res*unit_dens,' g/cm^3'
+    if (check_rhocrit .and. rho_crit_cgs > rho_res*unit_dens) then
+       call warning('setup','rho_crit_cgs is above the density up to which the Jeans mass is resolved', &
+                    var='rho_crit_cgs',val=real(rho_crit_cgs))
+    endif
+ endif
+
+end subroutine print_cluster_checks
 
 !----------------------------------------------------------------
 !
@@ -206,8 +282,9 @@ subroutine get_defaults_cluster(icluster,default_cluster)
  integer,          intent(in)  :: icluster
  character(len=*), intent(out) :: default_cluster
 
- iH2R_in = 0
- alphavir    = 2.
+ iH2R_in  = 0
+ alphavir = 2.
+ beta_rot = 0.
  select case (icluster)
  case(4)
     ! Young Massive Cluster (S. Jaffa, University of Hertfordshire)
@@ -281,6 +358,7 @@ subroutine get_input_from_prompts()
  call prompt('Enter the temperature of the cloud (used for initial sound speed)',Temperature)
  call prompt('Enter the mean molecular weight (used for initial sound speed)',mu)
  call prompt('Enter the turbulent virial ratio parameter (2 Ekin/Egrav) ',alphavir)
+ call prompt('Enter the rotational energy ratio beta_rot = Erot/|Egrav|',beta_rot,0.)
  if (maxvxyzu < 4) call prompt('Enter the EOS id (1: isothermal, 8: barotropic)',ieos_in)
 
 end subroutine get_input_from_prompts
@@ -314,8 +392,9 @@ subroutine write_setupfile(filename)
  write(iunit,"(/,a)") '# options for sink particles'
  call write_inopt(Rsink_au,'Rsink_au','sink radius in au',iunit)
  write(iunit,"(/,a)") '# options for cloud dynamics'
- call write_options_turb(iunit)
  call write_inopt(alphavir,'alphavir', 'Turbulent virial parameter', iunit)
+ call write_inopt(beta_rot,'beta_rot','rotational energy ratio Erot/|Egrav| (solid body about z)',iunit)
+ call write_options_turb(iunit)
  write(iunit,"(/,a)") '# options for HII feedback'
  call write_inopt(iH2R_in,'iH2R_in','HII feedback algorithm id', iunit)
  close(iunit)
@@ -355,6 +434,7 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(Rsink_au,'Rsink_au',db,errcount=nerr)
  call read_options_turb(db,nerr)
  call read_inopt(alphavir,'alphavir', db, errcount=nerr)
+ call read_inopt(beta_rot,'beta_rot',db,min=0.,errcount=nerr)
  call close_db(db)
 
  if (ierr > 0 .or. nerr > 0) then

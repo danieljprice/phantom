@@ -17,7 +17,7 @@ module setvfield
 ! :Dependencies: energies, eos, io, mpiutils
 !
  implicit none
- public :: set_vfield,normalise_vfield
+ public :: set_vfield,normalise_vfield,add_rotation
 
  integer, parameter, public :: &
     iuniform_rotation_z = 1
@@ -52,6 +52,35 @@ subroutine set_vfield(itype,angvel,npart,npartoftype,xyzh,massoftype,vxyzu)
  end select
 
 end subroutine set_vfield
+
+!-------------------------------------------------------------------
+!+
+!  add a solid-body rotation about the z axis to the existing
+!  velocity field, with rotational energy erot computed from the
+!  moment of inertia of the particles. Returns the angular velocity
+!+
+!------------------------------------------------------------------
+subroutine add_rotation(npart,xyzh,vxyzu,pmass,erot,angvel)
+ use mpiutils, only:reduceall_mpi
+ integer, intent(in)    :: npart
+ real,    intent(in)    :: xyzh(:,:),pmass,erot
+ real,    intent(inout) :: vxyzu(:,:)
+ real,    intent(out)   :: angvel
+ real    :: inertia
+ integer :: i
+
+ inertia = 0.
+ do i=1,npart
+    inertia = inertia + pmass*(xyzh(1,i)**2 + xyzh(2,i)**2)
+ enddo
+ inertia = reduceall_mpi('+',inertia)
+ angvel  = sqrt(2.*erot/inertia)
+ do i=1,npart
+    vxyzu(1,i) = vxyzu(1,i) - angvel*xyzh(2,i)
+    vxyzu(2,i) = vxyzu(2,i) + angvel*xyzh(1,i)
+ enddo
+
+end subroutine add_rotation
 
 !-------------------------------------------------------------------
 !+

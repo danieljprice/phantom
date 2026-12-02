@@ -679,6 +679,7 @@ SRCTESTS=utils_testsuite.f90 test_kernel.f90 \
          test_gnewton.f90 test_corotate.f90 test_gr.f90 test_geometry.f90 \
          test_mpi.f90 test_sedov.f90 test_poly.f90 test_linalg.f90 test_divb_projection.f90 \
          test_radiation.f90 test_units.f90 test_infile.f90 \
+         velfield_turb.f90 test_velfield_turb.f90 \
          testsuite.f90 setup_params.f90 phantomtest.f90
 
 ifeq (X$(SRCTEST), X)
