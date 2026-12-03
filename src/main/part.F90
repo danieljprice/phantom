@@ -63,7 +63,8 @@ module part
 !
  integer(kind=8)              :: norig
  integer(kind=8), allocatable :: iorig(:)
- integer(kind=8), allocatable :: iseed_sink(:)
+ integer(kind=8), allocatable :: iseed_sink(:)  ! sink that emitted each particle (winds or injection)
+ logical :: use_winds = .false.  ! whether any sink particle emits a wind (mass loss rate > 0)
 !
 !--storage of dust properties
 !
@@ -230,7 +231,14 @@ module part
  integer, parameter :: inseed   = 27 ! number of seeds into a sink (icreate_sinks == 2)
  integer, parameter :: irbondi  = 28 ! Bondi radius
  integer, parameter :: ipbondi  = 29 ! external pressure at the Bondi radius
- integer, parameter :: iwshell  = 31 ! number of the next wind shell to emit (0 if none emitted yet)
+ ! number of the next wind shell to emit; before the first emission, minus the number of
+ ! background shells laid down when the wind starts (0 if none)
+ integer, parameter :: iwshell  = 31
+ integer, parameter :: iPpuls   = 32 ! wind pulsation period (0 if the wind does not pulsate)
+ integer, parameter :: ivpuls   = 33 ! velocity amplitude of the pulsation (piston velocity)
+ integer, parameter :: ijetang  = 34 ! half opening angle of polar jets in radians (0 if no jets)
+ integer, parameter :: ivjet    = 35 ! velocity at the edge of the jets
+ integer, parameter :: iBwind   = 36 ! magnetic flux of the wind, B_r r^2 (radial field, falling as 1/r^2)
  integer, parameter :: ndptmass = 13 ! number of properties to conserve after a accretion phase or merge
 
  real,    allocatable :: xyzmh_ptmass(:,:)
@@ -248,7 +256,8 @@ module part
     'mdotav   ','mprev    ','massenc  ','J2       ','Rstrom   ',&
     'rate_ion ','tbirth   ','vwind    ','Twind    ','ieject   ',&
     'sftype   ','nseed    ','Rbondi   ','Pr_Bondi ','alpha    ',&
-    'wshell   '/)
+    'wshell   ','Ppuls    ','vpuls    ','jetangle ','vjet     ',&
+    'Bwind    '/)
  character(len=*), parameter :: vxyz_ptmass_label(3) = (/'vx','vy','vz'/)
 !
 !--self-gravity
@@ -488,7 +497,7 @@ subroutine allocate_part
  call allocate_array('apr_level',apr_level,maxp_apr)
  call allocate_array('Bxyz', Bxyz, 3, maxmhd)
  call allocate_array('iorig', iorig, maxp)
- call allocate_array('iseed_sink', iseed_sink, maxp*merge(1,0,inject_parts))
+ call allocate_array('iseed_sink', iseed_sink, maxp*merge(1,0,inject_parts .or. use_winds))
  call allocate_array('dustprop', dustprop, 2, maxp_growth)
  call allocate_array('dustgasprop', dustgasprop, 4, maxp_growth)
  call allocate_array('Vrel_disp', Vrel_disp, maxp_growth)
@@ -987,6 +996,19 @@ logical function sinks_have_luminosity(nptmass,xyzmh_ptmass)
                               xyzmh_ptmass(ilum,1:nptmass) > 0.)
 
 end function sinks_have_luminosity
+
+!------------------------------------------------------------------------
+!+
+!  Query function to see if any sink particles emit a wind
+!+
+!------------------------------------------------------------------------
+logical function sinks_have_winds(nptmass,xyzmh_ptmass)
+ integer, intent(in) :: nptmass
+ real,    intent(in) :: xyzmh_ptmass(:,:)
+
+ sinks_have_winds = any(xyzmh_ptmass(imloss,1:nptmass) > 0.)
+
+end function sinks_have_winds
 
 !------------------------------------------------------------------------
 !+

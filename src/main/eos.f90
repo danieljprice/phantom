@@ -39,8 +39,8 @@ module eos
 !
 ! :Runtime parameters:
 !   - T_warm             : *temperature of atomic warm neutral background in K*
-!   - X                  : *H mass fraction (ignored if variable composition)*
-!   - Z                  : *metallicity (ignored if variable composition)*
+!   - X                  : *H mass fraction (composition of the ionised gas)*
+!   - Z                  : *metallicity (composition of the ionised gas)*
 !   - ien_type           : *energy variable (0=auto,1=entropy,2=entropy_s)*
 !   - ieos               : *eqn of state (1=isoth;2=adiab;3=locally iso;8=barotropic)*
 !   - ipdv_heating       : *heating from PdV work (0=off, 1=on)*

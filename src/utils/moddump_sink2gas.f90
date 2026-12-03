@@ -17,11 +17,11 @@ module moddump
 ! :Dependencies: eos, io, moddump_utils, mpidomain, part, setstar
 !
  use eos,     only:ieos,gamma,X_in,Z_in,use_var_comp,polyk
- use setstar, only:set_stars,shift_stars,set_defaults_stars,star_t,write_options_stars,read_options_stars
+ use setstar, only:set_stars,shift_stars,set_defaults_stars,star_t,write_options_stars,read_options_stars,&
+                    relax,write_rho_to_file
  implicit none
  character(len=*), parameter, public :: moddump_flags = ''
  type(star_t), allocatable :: stars(:)
- logical :: relax = .true., write_rho_to_file = .false.
 
 contains
 
@@ -55,8 +55,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  polyk = 0.
  call set_stars(id,master,nstars,stars,xyzh,vxyzu,eos_vars,rad,npart,npartoftype,&
                 massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
-                X_in,Z_in,relax,use_var_comp,write_rho_to_file,&
-                rhozero,npart_total,i_belong,ierr)
+                X_in,Z_in,use_var_comp,rhozero,npart_total,i_belong,ierr)
  !
  !--place stars into orbit, or keep as sink particles if iprofile=0
  !
@@ -74,7 +73,7 @@ subroutine write_options_moddump(iunit)
  integer, intent(in) :: iunit
 
  write(iunit,"(a)") '# parameter file for sink2gas moddump'
- call write_options_stars(stars,relax,write_rho_to_file,ieos,iunit,nstar=size(stars))
+ call write_options_stars(stars,ieos,iunit,nstar=size(stars))
 
 end subroutine write_options_moddump
 
@@ -88,7 +87,7 @@ subroutine read_options_moddump(db,nerr)
  type(inopts), intent(inout) :: db(:)
  integer,      intent(inout) :: nerr
 
- call read_options_stars(stars,ieos,relax,write_rho_to_file,db,nerr)
+ call read_options_stars(stars,ieos,db,nerr)
 
 end subroutine read_options_moddump
 
@@ -110,6 +109,8 @@ subroutine set_defaults()
  !
  allocate(stars(nptmass))
  call set_defaults_stars(stars)
+ relax = .true.
+ write_rho_to_file = .false.
  !
  ! fill in the mass and accretion radius for each body from sink
  ! particles already present. Also set the default option to iprofile=0

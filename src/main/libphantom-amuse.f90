@@ -103,33 +103,21 @@ subroutine amuse_set_phantom_option(name,valstring,imatch)
 end subroutine amuse_set_phantom_option
 
 subroutine amuse_initialize_wind()
- ! instead of reading a wind setup, set values here
+ ! instead of reading a wind setup, set values here: the winds
+ ! themselves are properties of the sink particles
  use infile_utils,     only:inopts
- use inject,           only:read_options_inject
  use dust_formation,   only:read_options_dust_formation
  use ptmass_radiation, only:read_options_ptmass_radiation
  type(inopts), allocatable :: db(:)
  integer :: nerr,i
 
- allocate(db(12))
- db(1) = inopts("sonic_type", "0", .false.)
- db(2) = inopts("wind_velocity", "20.", .false.)
- db(3) = inopts("wind_inject_radius", "2.000", .false.) ! wind injection radius (au, if 0 takes Rstar)
- db(4) = inopts("wind_mass_rate", "1.000E-05", .false.) ! wind mass loss rate (Msun/yr)
- db(5) = inopts("wind_temperature", "2500.", .false.) ! wind temperature at injection radius (K, if 0 takes Teff)
- db(6) = inopts("nfill_domain", "0", .false.) ! number of spheres used to set the background density profile
- db(7) = inopts("wind_shell_spacing", "1.000", .false.) ! desired ratio of sphere spacing to particle spacing
- db(8) = inopts("iboundary_spheres", "5", .false.) ! number of boundary spheres (integer)
- db(9) = inopts("outer_boundary", "30.", .false.) ! delete gas particles outside this radius (au)
- db(10) = inopts("rkill", "-1.000", .false.) ! deactivate particles outside this radius (<0 is off)
-
+ allocate(db(2))
  !# options controlling dust
- db(11) = inopts("idust_opacity", "0", .false.) ! compute dust opacity (0 = off, 1 (bowen), 2 (nucleation))
+ db(1) = inopts("idust_opacity", "0", .false.) ! compute dust opacity (0 = off, 1 (bowen), 2 (nucleation))
 
  !# options controlling radiation pressure from sink particles
- db(12) = inopts("isink_radiation", "1", .false.) ! sink radiation pressure method (0 = off, 1 = alpha, 2 = dust, 3 = alpha+dust)
+ db(2) = inopts("isink_radiation", "1", .false.) ! sink radiation pressure method (0 = off, 1 = alpha, 2 = dust, 3 = alpha+dust)
 
- call read_options_inject(db,nerr)
  call read_options_dust_formation(db,nerr)
  call read_options_ptmass_radiation(db,nerr)
 
@@ -657,6 +645,29 @@ subroutine amuse_get_sink_luminosity(i, luminosity)
  luminosity = xyzmh_ptmass(iLum, -i)
 end subroutine amuse_get_sink_luminosity
 
+! the wind of a sink particle (code units): mass loss rate, wind speed
+! (0 for a trans-sonic wind) and wind temperature (0 for the sink Teff)
+subroutine amuse_get_sink_mass_loss_rate(i, mdot)
+ use part, only:xyzmh_ptmass, imloss
+ integer(kind=index_length), intent(in) :: i
+ double precision :: mdot
+ mdot = xyzmh_ptmass(imloss, -i)
+end subroutine amuse_get_sink_mass_loss_rate
+
+subroutine amuse_get_sink_wind_velocity(i, vwind)
+ use part, only:xyzmh_ptmass, ivwind
+ integer(kind=index_length), intent(in) :: i
+ double precision :: vwind
+ vwind = xyzmh_ptmass(ivwind, -i)
+end subroutine amuse_get_sink_wind_velocity
+
+subroutine amuse_get_sink_wind_temperature(i, Twind)
+ use part, only:xyzmh_ptmass, iTwind
+ integer(kind=index_length), intent(in) :: i
+ double precision :: Twind
+ Twind = xyzmh_ptmass(iTwind, -i)
+end subroutine amuse_get_sink_wind_temperature
+
 subroutine amuse_get_position(i, x, y, z)
  use part, only:xyzh, xyzmh_ptmass
  integer(kind=index_length), intent(inout) :: i
@@ -981,6 +992,28 @@ subroutine amuse_set_sink_luminosity(i, luminosity)
  double precision :: luminosity
  xyzmh_ptmass(iLum, -i) = luminosity
 end subroutine amuse_set_sink_luminosity
+
+! the wind of a sink particle (code units), set before the particles are committed
+subroutine amuse_set_sink_mass_loss_rate(i, mdot)
+ use part, only:xyzmh_ptmass, imloss
+ integer(kind=index_length), intent(in) :: i
+ double precision :: mdot
+ xyzmh_ptmass(imloss, -i) = mdot
+end subroutine amuse_set_sink_mass_loss_rate
+
+subroutine amuse_set_sink_wind_velocity(i, vwind)
+ use part, only:xyzmh_ptmass, ivwind
+ integer(kind=index_length), intent(in) :: i
+ double precision :: vwind
+ xyzmh_ptmass(ivwind, -i) = vwind
+end subroutine amuse_set_sink_wind_velocity
+
+subroutine amuse_set_sink_wind_temperature(i, Twind)
+ use part, only:xyzmh_ptmass, iTwind
+ integer(kind=index_length), intent(in) :: i
+ double precision :: Twind
+ xyzmh_ptmass(iTwind, -i) = Twind
+end subroutine amuse_set_sink_wind_temperature
 
 subroutine amuse_set_internal_energy(i, u)
  use dim, only:maxvxyzu

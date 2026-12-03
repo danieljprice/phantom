@@ -15,9 +15,9 @@ module testwind
 ! :Runtime parameters: None
 !
 ! :Dependencies: allocutils, boundary, checksetup, dim, dust_formation,
-!   eos, inject, io, mathfunc, mpiutils, options, part, partinject,
-!   physcon, ptmass, ptmass_radiation, step_lf_global, testutils, timestep,
-!   timestep_ind, units, wind
+!   eos, io, mathfunc, mpiutils, options, part, partinject, physcon,
+!   ptmass, ptmass_radiation, ptmass_wind, step_lf_global, testutils,
+!   timestep, timestep_ind, units, wind
 !
  use io,        only:id,master,iverbose,error
  use testutils, only:checkval,checkvalbuf,checkvalbuf_end,update_test_scores
@@ -33,13 +33,12 @@ contains
 !+
 !----------------------------------------------------------
 subroutine test_wind(ntests,npass)
- use inject,     only:inject_type
  use boundary,   only:set_boundary
  use physcon,    only:au,solarm
  use units,      only:set_units,udist
- use part,       only:npart,xyzmh_ptmass,xyzh,vxyzu,dust_temp,iReff,iseed_sink
+ use part,       only:npart,xyzmh_ptmass,xyzh,vxyzu,dust_temp,iReff
  use dim,        only:maxTdust,maxp,sink_radiation,nucleation,ind_timesteps,disc_viscosity,&
-                      nalpha,isothermal
+                      nalpha,isothermal,inject_parts
  use ptmass,     only:set_integration_precision
  use allocutils, only:allocate_array
  use options,    only:alpha
@@ -51,18 +50,11 @@ subroutine test_wind(ntests,npass)
  integer, parameter :: nshell_test(3) = (/12,252,1000/)
  logical :: testcyl,use_shock_switch
 
- if (inject_type /= 'wind') then
-    if (id==master) write(*,"(/,a,/)") '--> SKIPPING WIND TEST (need to compile with wind injection module)'
+ if (inject_parts) then
+    if (id==master) write(*,"(/,a,/)") '--> SKIPPING WIND TEST (compiled with an injection module)'
     return
  else
     if (id==master) write(*,"(/,a,/)") '--> TESTING WIND MODULE'
- endif
-
- ! the wind injection records the emitting sink of each particle, but
- ! iseed_sink is only allocated in builds compiled with INJECT_PARTICLES=yes
- if (size(iseed_sink) < maxp) then
-    if (allocated(iseed_sink)) deallocate(iseed_sink)
-    call allocate_array('iseed_sink',iseed_sink,maxp)
  endif
 
  call set_units(dist=au,mass=solarm,G=1.d0)
@@ -147,16 +139,16 @@ end subroutine test_wind
 !+
 !-----------------------------------------------------------------------
 subroutine init_testwind(icase,ntests,npass,npart_old,istepfrac,dtinject,npart_prefill,mstar0,rmax,nshell)
- use inject,     only:init_inject,inject_particles,set_default_options_inject
+ use ptmass_wind, only:init_ptmass_wind,inject_winds,get_wind_type,set_wind_resolution
  use units,      only:umass,udist,unit_mdot,unit_velocity,unit_luminosity,utime
  use physcon,    only:au,solarm,solarl,km,seconds,years,pi,gg
  use eos,        only:gmw,ieos,init_eos,gamma,polyk
  use part,       only:npart,nptmass,xyzmh_ptmass,vxyz_ptmass,fxyz_ptmass,xyzh,vxyzu,init_part,&
-                      npartoftype,igas,iTeff,iLum,iReff,massoftype,iTwind,ivwind,imloss,iwalpha,rho,&
+                      npartoftype,igas,iTeff,iLum,iReff,massoftype,iTwind,ivwind,imloss,iwalpha,&
                       sync_aprmassoftype,ieject
  use timestep,   only:tmax,dt,dtmax,dtrad
  use dim,        only:isothermal
- use wind,       only:wind_profiles,rfill_domain_au,get_wind_particle_mass
+ use wind,       only:wind_profiles,get_wind_particle_mass
  use checksetup, only:check_setup
  use partinject, only:update_injected_particles
  use timestep_ind,     only:nbinmax
@@ -238,16 +230,9 @@ subroutine init_testwind(icase,ntests,npass,npart_old,istepfrac,dtinject,npart_p
  dtnew    = 0.
  mstar0   = xyzmh_ptmass(4,1)
 
- ! trans-sonic wind
- call set_default_options_inject(icase)
- ! wind type set by set_default_options_inject: trans-sonic for icase 1
- wind_type = 0
- if (icase == 1 .and. .not.isothermal) wind_type = 1
+ ! trans-sonic wind for icase 1 (no wind velocity given)
+ wind_type = get_wind_type(xyzmh_ptmass(:,1))
  call check_setup(nerror,nwarn)
-
- ! set how much of the domain to pre-fill (not needed to check particles per shell)
- rfill_domain_au = rmax*udist/au  ! pre-fill out to rmax
- if (present(nshell)) rfill_domain_au = 0.
 
  ! set the particle mass as phantomsetup does: from the number of particles per shell,
  ! by resolving the sonic point (trans-sonic wind) or directly
@@ -258,18 +243,25 @@ subroutine init_testwind(icase,ntests,npass,npart_old,istepfrac,dtinject,npart_p
  else
     massoftype(igas) = default_particle_mass * (solarm / umass)
  endif
+ ! particles per shell, and background shells to pre-fill out to rmax
+ ! (not needed to check the particles per shell)
+ if (present(nshell)) then
+    call set_wind_resolution(xyzmh_ptmass,nptmass,massoftype(igas),gamma,0.)
+ else
+    call set_wind_resolution(xyzmh_ptmass,nptmass,massoftype(igas),gamma,rmax)
+ endif
 
  ! check
  nfailed = 0; ncheck = 0; errmax = 0.
  istepfrac  = 0
  mdot_in  = xyzmh_ptmass(imloss,1)
  pmass_in = massoftype(igas)
- call init_inject(nerror)
+ call init_ptmass_wind(nerror)
  call sync_aprmassoftype()
 
- ! the mass loss rate and particle mass are inputs: init_inject must not change them
- call checkval(xyzmh_ptmass(imloss,1),mdot_in,epsilon(0.),nfailed(1),'Mdot unchanged by init_inject')
- call checkval(massoftype(igas),pmass_in,epsilon(0.),nfailed(2),'particle mass unchanged by init_inject')
+ ! the mass loss rate and particle mass are inputs: init_ptmass_wind must not change them
+ call checkval(xyzmh_ptmass(imloss,1),mdot_in,epsilon(0.),nfailed(1),'Mdot unchanged by init_ptmass_wind')
+ call checkval(massoftype(igas),pmass_in,epsilon(0.),nfailed(2),'particle mass unchanged by init_ptmass_wind')
  call update_test_scores(ntests,nfailed,npass)
  nfailed = 0
 
@@ -284,8 +276,8 @@ subroutine init_testwind(icase,ntests,npass,npart_old,istepfrac,dtinject,npart_p
  ! the tests below work for both trans-sonic wind and radiation-driven wind
  if (icase == 1 .or. icase == 2) then
     ! pre-fill domain with boundary + fill shells (like setup_bondiinject): dtlast=0 triggers init path
-    call inject_particles(t,0.,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,&
-                          npart,npart_old,npartoftype,dtinject)
+    call inject_winds(t,0.,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,&
+                      npart,npart_old,npartoftype,dtinject)
     call update_injected_particles(npart_old,npart,istepfrac,nbinmax,t,dtmax,dt,dtinject)
 
     npart_prefill = npart
@@ -534,16 +526,16 @@ end subroutine test_profiles_per_sink
 !+
 !-----------------------------------------------------------------------
 subroutine test_multiple_wind_sinks(ntests,npass)
- use inject,       only:init_inject,inject_particles,set_default_options_inject
+ use ptmass_wind,  only:init_ptmass_wind,inject_winds
  use units,        only:umass,udist,utime,unit_velocity,unit_luminosity
  use physcon,      only:au,solarm,solarl,km,years,kboltz,mass_proton_cgs
  use eos,          only:gmw,ieos,init_eos,gamma,polyk
  use part,         only:npart,nptmass,xyzmh_ptmass,vxyz_ptmass,xyzh,vxyzu,init_part,npartoftype,&
                         igas,iboundary,iTeff,iLum,iReff,massoftype,iTwind,ivwind,imloss,iwalpha,&
-                        rho,ieject,iseed_sink,iphase,iamtype,sync_aprmassoftype
+                        ieject,iseed_sink,iphase,iamtype,sync_aprmassoftype
  use timestep,     only:tmax,dtmax
  use timestep_ind, only:nbinmax
- use wind,         only:rfill_domain_au,get_wind_particle_mass
+ use wind,         only:get_wind_particle_mass
  use partinject,   only:update_injected_particles
  use mpiutils,     only:reduceall_mpi
  use ptmass_radiation, only:isink_radiation,get_Teff
@@ -593,10 +585,8 @@ subroutine test_multiple_wind_sinks(ntests,npass)
  idust_opacity   = 0
  dtmax = 1.
  tmax  = 12.
- rfill_domain_au = 0.
- call set_default_options_inject(0)
  massoftype(igas) = get_wind_particle_mass(xyzmh_ptmass(:,1),0,100,0)
- call init_inject(ierr)
+ call init_ptmass_wind(ierr)
  call sync_aprmassoftype()
  do k=1,nsinks
     nps(k) = nint(xyzmh_ptmass(ieject,k))
@@ -609,7 +599,7 @@ subroutine test_multiple_wind_sinks(ntests,npass)
  dt = 0.
  istepfrac = 0
  npart_old = npart
- call inject_particles(t,0.,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
+ call inject_winds(t,0.,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
  call update_injected_particles(npart_old,npart,istepfrac,nbinmax,t,dtmax,dt,dtinject)
  do istep=1,nsteps
     dt = 0.2*minval(dt_shell,mask=mdot_msun_yr > 0.)
@@ -618,7 +608,7 @@ subroutine test_multiple_wind_sinks(ntests,npass)
     enddo
     t = t + dt
     npart_old = npart
-    call inject_particles(t,dt,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
+    call inject_winds(t,dt,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
     call update_injected_particles(npart_old,npart,istepfrac,nbinmax,t,dtmax,dt,dtinject)
  enddo
 
@@ -652,7 +642,7 @@ subroutine test_multiple_wind_sinks(ntests,npass)
  iseed_sink(1:npart) = iseed_sink(npart:1:-1)
  npart_old = npart
  mtot0 = sum(xyzmh_ptmass(4,1:nsinks))
- call inject_particles(t,0.,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
+ call inject_winds(t,0.,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
  call update_injected_particles(npart_old,npart,istepfrac,nbinmax,t,dtmax,dt,dtinject)
  call get_boundary_sums(nsinks,npart,xyzh,vxyzu,xyzmh_ptmass,sums_new,one_radius)
  call checkval(npart,npart_old,0,nfailed(1),'no particles emitted on restart')
@@ -778,11 +768,11 @@ end subroutine test_injected_mass
 subroutine integrate_wind(npart_old,istepfrac,dtinject)
  use io,             only:iprint
  use timestep,       only:time,tmax,dt,dtmax,nsteps,dtrad,dtforce,dtcourant,dterr,print_dtlog
- use part,           only:npart,xyzmh_ptmass,vxyz_ptmass,xyzh,vxyzu,npartoftype,ntot,rho
+ use part,           only:npart,xyzmh_ptmass,vxyz_ptmass,xyzh,vxyzu,npartoftype,ntot
  use timestep_ind,   only:nbinmax
  use step_lf_global, only:step,init_step
  use partinject,     only:update_injected_particles
- use inject,         only:inject_particles
+ use ptmass_wind,    only:inject_winds
 
  integer, intent(inout) :: istepfrac,npart_old
  real,    intent(inout) :: dtinject
@@ -805,7 +795,7 @@ subroutine integrate_wind(npart_old,istepfrac,dtinject)
     ! injection of new particles into simulation
     !
     npart_old = npart
-    call inject_particles(t,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
+    call inject_winds(t,dtlast,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
     call update_injected_particles(npart_old,npart,istepfrac,nbinmax,t,dtmax,dt,dtinject)
     dtmaxold = dtmax
     nsteps = nsteps+1

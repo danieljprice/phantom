@@ -20,7 +20,7 @@ module checkconserved
  use dim,            only:maxdusttypes,use_apr,mhd,periodic,inject_parts,driving,gr
  use eos,            only:eos_conserves_energy
  use options,        only:use_dustfrac,iexternalforce
- use part,           only:iboundary,npartoftype,ndustsmall,massoftype,igas
+ use part,           only:iboundary,npartoftype,ndustsmall,massoftype,igas,use_winds
  use boundary_dyn,   only:dynamic_bdy
  use externalforces, only:iext_corot_binary
  use io,             only:id,master,iverbose,warning,error,fatal
@@ -71,7 +71,7 @@ subroutine init_conservation_checks()
  !
  ! Each injection routine will need to bookeep conserved quantities, but until then...
  !
- if (inject_parts .or. dynamic_bdy .or. use_apr .or. driving) then
+ if (inject_parts .or. use_winds .or. dynamic_bdy .or. use_apr .or. driving) then
     should_conserve_energy   = .false.
     should_conserve_momentum = .false.
     should_conserve_angmom   = .false.
@@ -79,7 +79,7 @@ subroutine init_conservation_checks()
 
  ! This is to check that total mass is conserved when we use apr
  ! It can't be used if mass is accreted or injected
- should_conserve_aprmass = (iexternalforce==0 .and. use_apr .and. .not.inject_parts)
+ should_conserve_aprmass = (iexternalforce==0 .and. use_apr .and. .not.(inject_parts .or. use_winds))
 
 end subroutine init_conservation_checks
 

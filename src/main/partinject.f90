@@ -68,7 +68,7 @@ subroutine add_or_update_particle(itype,position,velocity,h,u,particle_number,np
     npart = npart + 1
     ntot = npart ! reduce_mpi('+',npart)
     if (npart  >  maxp) then
-       call fatal('Add particle','npart > maxp')
+       call fatal('Add particle','npart > maxp: rerun with --maxp=N where N is larger than the current value')
     endif
     npartoftype(itype) = npartoftype(itype) + 1
     ! add particle ID

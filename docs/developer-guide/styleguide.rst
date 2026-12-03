@@ -99,6 +99,17 @@ not::
    use part, only: xyzmh_ptmass,vxyz_ptmass
    use part,only:xyzmh_ptmass,vxyz_ptmass
 
+Format strings
+~~~~~~~~~~~~~~
+
+Use lower case for edit descriptors in format strings, as for the rest of the code::
+
+   write(*,'(1(3x,a,es11.4),3x,a,i7)') 'mass = ',mass,' n = ',n
+
+not::
+
+   write(*,'(1(3X,A,ES11.4),3X,A,I7)') 'mass = ',mass,' n = ',n
+
 Line continuation
 ~~~~~~~~~~~~~~~~~
 
