@@ -835,7 +835,7 @@ subroutine set_core_defaults_from_profile(star,have_hints)
  use eos,            only:X_in,Z_in
  use kernel,         only:radkern,hfact_default
  use units,          only:udist,umass
- use io,             only:formatreal
+ use io,             only:formatreal,nprocs
  type(star_t), intent(inout) :: star
  logical,      intent(out)   :: have_hints
  real, allocatable :: r(:),den(:),pres(:),mtab(:),en(:),temp(:),Xfrac(:),Yfrac(:),mu(:)
@@ -844,6 +844,9 @@ subroutine set_core_defaults_from_profile(star,have_hints)
 
  have_hints = .false.
  if (star%iprofile /= imesa) return
+ ! interactive setup runs only on the master rank, but read_mesa finds the
+ ! file with a collective (barrier) call, so skip the hints when running with MPI
+ if (nprocs > 1) return
  call read_mesa(star%input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits=.true.)
  if (ierr /= 0) return
 

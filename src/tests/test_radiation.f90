@@ -87,7 +87,8 @@ subroutine test_exchange_terms(ntests,npass,use_implicit)
  use apr,        only:sync_aprmassoftype
  use part,       only:init_part,npart,rho,xyzh,fxyzu,vxyzu,massoftype,igas,&
                       iphase,maxphase,isetphase,drad,&
-                      npartoftype,rad,radprop,maxvxyzu,luminosity,init_rho_from_h,itlastrad
+                      npartoftype,rad,radprop,maxvxyzu,luminosity,init_rho_from_h,itlastrad,&
+                      eos_vars,imu
  use kernel,     only:hfact_default
  use unifdis,    only:set_unifdis
  use eos,        only:gmw,gamma,polyk,iopacity_type
@@ -135,6 +136,7 @@ subroutine test_exchange_terms(ntests,npass,use_implicit)
  call sync_aprmassoftype
  gamma = 5./3.
  gmw = 2.0
+ eos_vars(imu,1:npart) = gmw
  polyk = 0.
  if (maxphase==maxp) iphase(:) = isetphase(igas,iactive=.true.)
  npartoftype(:) = 0
@@ -559,7 +561,7 @@ subroutine setup_radiation_diffusion_problem_sinusoid(kappa_code,c_code,xi0,rho0
  use apr,             only:sync_aprmassoftype
  use part,            only:npart,hfact,xyzh,vxyzu,massoftype,igas,periodic,&
                            iphase,maxphase,isetphase,npartoftype,&
-                           rad,radprop,ifluxx,maxvxyzu
+                           rad,radprop,ifluxx,maxvxyzu,eos_vars,imu
  use units,           only:unit_opacity,get_c_code,unit_ergg,get_radconst_code
  use physcon,         only:Rg,pi,seconds
  use mpidomain,       only:i_belong
@@ -594,6 +596,7 @@ subroutine setup_radiation_diffusion_problem_sinusoid(kappa_code,c_code,xi0,rho0
  c_code = get_c_code()
  gamma = 5./3.
  gmw = 2.0
+ eos_vars(imu,1:npart) = gmw
  cv1 = (gamma-1.)*gmw/Rg*unit_ergg
  a   = get_radconst_code()
  pmassi = massoftype(igas)
