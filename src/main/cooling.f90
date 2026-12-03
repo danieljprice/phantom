@@ -40,7 +40,7 @@ module cooling
  character(len=*), parameter :: label = 'cooling'
 
  public :: init_cooling,energ_cooling,apply_ufloor
- public :: write_options_cooling,read_options_cooling
+ public :: write_options_cooling,read_options_cooling,cooling_needs_omega
 
  logical, public :: cooling_in_step  = .false.
 
@@ -227,6 +227,17 @@ subroutine energ_cooling(xi,yi,zi,ui,rho,dt,divv,dudt,Tdust_in,mu_in,gamma_in,K2
  end select
 
 end subroutine energ_cooling
+
+!-----------------------------------------------------------------------
+!+
+!  query whether the cooling method needs the orbital frequency Omega
+!+
+!-----------------------------------------------------------------------
+logical function cooling_needs_omega()
+
+ cooling_needs_omega = (icooling == 3 .or. icooling == 7)  ! Gammie and Gammie power-law cooling
+
+end function cooling_needs_omega
 
 !-----------------------------------------------------------------------
 !+

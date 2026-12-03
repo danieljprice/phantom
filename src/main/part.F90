@@ -90,7 +90,6 @@ module part
  character(len=*), parameter :: filfac_label = 'filfac'
  !- options
  logical, public             :: this_is_a_test  = .false.
- logical, public             :: this_is_a_flyby = .false.
 !
 !--storage in divcurlv
 !
@@ -2275,44 +2274,6 @@ subroutine accrete_particles_outside_sphere(radius)
  !$omp end parallel
 
 end subroutine accrete_particles_outside_sphere
-
-!----------------------------------------------------------------
-!+
-!  Returns Keplerian frequency of particle i
-!  USE WITH EXTREME CAUTION
-!+
-!----------------------------------------------------------------
-real function Omega_k(i)
- integer, intent(in) :: i
- real                 :: m_star,r
- integer              :: j
-
- m_star = 0.
-
- !-- if flyby: r should be centered around the primary, else around center of mass
- if (this_is_a_flyby) then
-    r = sqrt((xyzh(1,i)-xyzmh_ptmass(1,1))**2 + (xyzh(2,i)-xyzmh_ptmass(2,1))**2 + (xyzh(3,i)-xyzmh_ptmass(3,1))**2)
- else
-    r = sqrt(xyzh(1,i)**2 + xyzh(2,i)**2 + xyzh(3,i)**2)
- endif
-
- if (this_is_a_flyby) then
-    m_star = xyzmh_ptmass(4,1)
- else
-    do j=1,nptmass
-       if (xyzmh_ptmass(4,j) > 0.) m_star = m_star + xyzmh_ptmass(4,j)
-    enddo
- endif
-
- if (r > 0. .and. m_star > 0.) then
-    Omega_k = sqrt(m_star/r) / r
- elseif (this_is_a_test) then
-    Omega_k = 1/(r**1.5)
- else
-    Omega_k = 0.
- endif
-
-end function Omega_k
 
 subroutine update_npartoftypetot
  use mpiutils, only:reduceall_mpi

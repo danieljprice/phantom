@@ -234,9 +234,10 @@ subroutine get_distance_from_centre_of_mass(inode,xi,yi,zi,dx,dy,dz)
  integer, intent(in)  :: inode
  real,    intent(in)  :: xi,yi,zi
  real,    intent(out) :: dx,dy,dz
- real :: xdum,ydum,zdum
+ real :: xdum,ydum,zdum,xpos(3)
 
- call get_sep(node(inode)%xcen,(/xi,yi,zi/),dx,dy,dz,xdum,ydum,zdum)
+ xpos = (/xi,yi,zi/)
+ call get_sep(node(inode)%xcen,xpos,dx,dy,dz,xdum,ydum,zdum)
 
 end subroutine get_distance_from_centre_of_mass
 
