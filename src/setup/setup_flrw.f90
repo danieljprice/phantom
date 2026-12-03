@@ -21,7 +21,7 @@ module setup
 !   - rhozero             : *initial density in code units*
 !
 ! :Dependencies: boundary, dim, infile_utils, io, mpidomain, part, physcon,
-!   setunits, setup_params, stretchmap, unifdis, units, utils_gr
+!   setunits, setup_params, stretchmap, unifdis, utils_gr
 !
  use dim,          only:use_dust,gr
  use setup_params, only:rhozero

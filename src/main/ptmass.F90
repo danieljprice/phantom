@@ -41,7 +41,8 @@ module ptmass
 !   eos_barotropic, eos_piecewise, extern_geopot, extern_gr,
 !   externalforces, infile_utils, io, io_summary, kernel, metric_tools,
 !   mpidomain, mpiutils, neighkdtree, options, orbits, part, physcon,
-!   ptmass_heating, random, subgroup, timestep, units, vectorutils
+!   ptmass_heating, random, subgroup, timestep, timestep_ind, units,
+!   vectorutils
 !
  use part,    only:nsinkproperties,gravity,is_accretable,&
                    ihsoft,ihacc,ispinx,ispiny,ispinz,imacc,iJ2,iReff
@@ -1161,7 +1162,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  integer, parameter :: maxcache      = 12000
  integer, parameter :: nneigh_thresh = 1024 ! approximate epot if neigh>neigh_thresh; (-ve for off)
  real, allocatable, save :: xyzcache(:,:)
- real    :: xi,yi,zi,hi,hi1,hi21,xj,yj,zj,hj1,hj21,xk,yk,zk,hk1
+ real    :: xi,yi,zi,hi,hi1,hi21,xj,yj,zj,hj1,hj21,xk,yk,zk,hk1,xpos(3)
  real    :: rij2,rik2,rjk2,dx,dy,dz
  real    :: vxi,vyi,vzi,dv2,dvx,dvy,dvz,rhomax
  real    :: alpha_grav,alphabeta_grav,radxy2,radxz2,radyz2
@@ -1302,7 +1303,8 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  ! CHECK 3: all neighbours are all active ( & perform math for checks 4-6)
  ! find neighbours within the checking radius of hcheck
  if (.not. allocated(xyzcache)) allocate(xyzcache(3,maxcache))
- call getneigh_pos((/xi,yi,zi/),0.,hcheck,listneigh,nneigh,xyzcache,maxcache,leaf_is_active)
+ xpos = (/xi,yi,zi/)
+ call getneigh_pos(xpos,0.,hcheck,listneigh,nneigh,xyzcache,maxcache,leaf_is_active)
  ! determine if we should approximate epot
  calc_exact_epot = .true.
  if ((nneigh_thresh > 0 .and. nneigh > nneigh_thresh) .or. (nprocs > 1)) calc_exact_epot = .false.

@@ -63,7 +63,8 @@ module part
 !
  integer(kind=8)              :: norig
  integer(kind=8), allocatable :: iorig(:)
- integer(kind=8), allocatable :: iseed_sink(:)
+ integer(kind=8), allocatable :: iseed_sink(:)  ! sink that emitted each particle (winds or injection)
+ logical :: use_winds = .false.  ! whether any sink particle emits a wind (mass loss rate > 0)
 !
 !--storage of dust properties
 !
@@ -89,7 +90,6 @@ module part
  character(len=*), parameter :: filfac_label = 'filfac'
  !- options
  logical, public             :: this_is_a_test  = .false.
- logical, public             :: this_is_a_flyby = .false.
 !
 !--storage in divcurlv
 !
@@ -230,7 +230,14 @@ module part
  integer, parameter :: inseed   = 27 ! number of seeds into a sink (icreate_sinks == 2)
  integer, parameter :: irbondi  = 28 ! Bondi radius
  integer, parameter :: ipbondi  = 29 ! external pressure at the Bondi radius
- integer, parameter :: iwshell  = 31 ! number of the next wind shell to emit (0 if none emitted yet)
+ ! number of the next wind shell to emit; before the first emission, minus the number of
+ ! background shells laid down when the wind starts (0 if none)
+ integer, parameter :: iwshell  = 31
+ integer, parameter :: iPpuls   = 32 ! wind pulsation period (0 if the wind does not pulsate)
+ integer, parameter :: ivpuls   = 33 ! velocity amplitude of the pulsation (piston velocity)
+ integer, parameter :: ijetang  = 34 ! half opening angle of polar jets in radians (0 if no jets)
+ integer, parameter :: ivjet    = 35 ! velocity at the edge of the jets
+ integer, parameter :: iBwind   = 36 ! magnetic flux of the wind, B_r r^2 (radial field, falling as 1/r^2)
  integer, parameter :: ndptmass = 13 ! number of properties to conserve after a accretion phase or merge
 
  real,    allocatable :: xyzmh_ptmass(:,:)
@@ -248,7 +255,8 @@ module part
     'mdotav   ','mprev    ','massenc  ','J2       ','Rstrom   ',&
     'rate_ion ','tbirth   ','vwind    ','Twind    ','ieject   ',&
     'sftype   ','nseed    ','Rbondi   ','Pr_Bondi ','alpha    ',&
-    'wshell   '/)
+    'wshell   ','Ppuls    ','vpuls    ','jetangle ','vjet     ',&
+    'Bwind    '/)
  character(len=*), parameter :: vxyz_ptmass_label(3) = (/'vx','vy','vz'/)
 !
 !--self-gravity
@@ -497,7 +505,7 @@ subroutine allocate_part
  call allocate_array('apr_level',apr_level,maxp_apr)
  call allocate_array('Bxyz', Bxyz, 3, maxmhd)
  call allocate_array('iorig', iorig, maxp)
- call allocate_array('iseed_sink', iseed_sink, maxp*merge(1,0,inject_parts))
+ call allocate_array('iseed_sink', iseed_sink, maxp*merge(1,0,inject_parts .or. use_winds))
  call allocate_array('dustprop', dustprop, 2, maxp_growth)
  call allocate_array('dustgasprop', dustgasprop, 4, maxp_growth)
  call allocate_array('Vrel_disp', Vrel_disp, maxp_growth)
@@ -1017,6 +1025,19 @@ logical function sinks_have_luminosity(nptmass,xyzmh_ptmass)
                               xyzmh_ptmass(ilum,1:nptmass) > 0.)
 
 end function sinks_have_luminosity
+
+!------------------------------------------------------------------------
+!+
+!  Query function to see if any sink particles emit a wind
+!+
+!------------------------------------------------------------------------
+logical function sinks_have_winds(nptmass,xyzmh_ptmass)
+ integer, intent(in) :: nptmass
+ real,    intent(in) :: xyzmh_ptmass(:,:)
+
+ sinks_have_winds = any(xyzmh_ptmass(imloss,1:nptmass) > 0.)
+
+end function sinks_have_winds
 
 !------------------------------------------------------------------------
 !+
@@ -2294,44 +2315,6 @@ subroutine accrete_particles_outside_sphere(radius)
  !$omp end parallel
 
 end subroutine accrete_particles_outside_sphere
-
-!----------------------------------------------------------------
-!+
-!  Returns Keplerian frequency of particle i
-!  USE WITH EXTREME CAUTION
-!+
-!----------------------------------------------------------------
-real function Omega_k(i)
- integer, intent(in) :: i
- real                 :: m_star,r
- integer              :: j
-
- m_star = 0.
-
- !-- if flyby: r should be centered around the primary, else around center of mass
- if (this_is_a_flyby) then
-    r = sqrt((xyzh(1,i)-xyzmh_ptmass(1,1))**2 + (xyzh(2,i)-xyzmh_ptmass(2,1))**2 + (xyzh(3,i)-xyzmh_ptmass(3,1))**2)
- else
-    r = sqrt(xyzh(1,i)**2 + xyzh(2,i)**2 + xyzh(3,i)**2)
- endif
-
- if (this_is_a_flyby) then
-    m_star = xyzmh_ptmass(4,1)
- else
-    do j=1,nptmass
-       if (xyzmh_ptmass(4,j) > 0.) m_star = m_star + xyzmh_ptmass(4,j)
-    enddo
- endif
-
- if (r > 0. .and. m_star > 0.) then
-    Omega_k = sqrt(m_star/r) / r
- elseif (this_is_a_test) then
-    Omega_k = 1/(r**1.5)
- else
-    Omega_k = 0.
- endif
-
-end function Omega_k
 
 subroutine update_npartoftypetot
  use mpiutils, only:reduceall_mpi

@@ -26,7 +26,7 @@ module setup
 ! :Dependencies: eos, infile_utils, io, kernel, metric, mpidomain, orbits,
 !   part, physcon, relaxstar, setorbit, setstar, setup_params, units
 !
- use setstar, only:star_t
+ use setstar, only:star_t,relax,write_rho_to_file
  use metric,  only:mass1,a
  implicit none
  public :: setpart
@@ -35,7 +35,7 @@ module setup
  integer            :: nstar
  integer, parameter :: max_stars = 2
  type(star_t)       :: star(max_stars)
- logical            :: relax,write_profile,use_gr_ic,start_at_rp,ellipse_start
+ logical            :: use_gr_ic,start_at_rp,ellipse_start
 
  private
 
@@ -107,7 +107,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  semi_maj_val    = 10.130607675019033
  relax           = .true.
  use_var_comp    = .false.
- write_profile   = .true.
+ write_rho_to_file = .true.
  ellipse_start   = .false.
  start_at_rp     = .true.
  use_gr_ic       = .true. ! Whether initial velocity condition computed in GR is used for parabolic orbits.
@@ -122,7 +122,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
 !
  call set_stars(id,master,nstar,star,xyzh,vxyzu,eos_vars,rad,npart,npartoftype,&
                 massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
-                X_in,Z_in,relax,use_var_comp,write_profile,&
+                X_in,Z_in,use_var_comp,&
                 rhozero,npart_total,i_belong,ierr)
 !
 !--save the radius and mass of the stars
@@ -255,13 +255,13 @@ subroutine write_setupfile(filename)
  call write_inopt(use_gr_ic,      'use_gr_ic',      'whether initial velocity condition computed in GR is used',iunit)
  if (ecc < 1.d0) then
     call write_inopt(ellipse_start,   'ellipse_start',   'ellipse start at rp?',      iunit)
-    call write_options_stars(star,relax,write_profile,ieos,iunit,nstar)
+    call write_options_stars(star,ieos,iunit,nstar)
  else
     call write_inopt(start_at_rp,     'start_at_rp',     'start at rp or before?',    iunit)
     if (.not. start_at_rp) then
        call write_inopt(start_sep,   'start_sep',       'how far from rp?',          iunit)
     endif
-    call write_options_stars(star,relax,write_profile,ieos,iunit,nstar)
+    call write_options_stars(star,ieos,iunit,nstar)
  endif
  close(iunit)
 
@@ -304,13 +304,13 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(use_gr_ic,      'use_gr_ic',      db,errcount=nerr)
  if (ecc < 1.d0) then
     call read_inopt(ellipse_start,   'ellipse_start', db,errcount=nerr)
-    call read_options_stars(star,ieos,relax,write_profile,db,nerr,nstar)
+    call read_options_stars(star,ieos,db,nerr,nstar)
  else
     call read_inopt(start_at_rp,    'start_at_rp',    db,errcount=nerr)
     if (.not. start_at_rp) then
        call read_inopt(start_sep,  'start_sep',      db,min=0.,errcount=nerr)
     endif
-    call read_options_stars(star,ieos,relax,write_profile,db,nerr,nstar)
+    call read_options_stars(star,ieos,db,nerr,nstar)
 
  endif
  call close_db(db)

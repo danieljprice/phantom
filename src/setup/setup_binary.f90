@@ -23,7 +23,7 @@ module setup
 !   sethier_utils, setorbit, setstar, setunits, setup_params, timestep,
 !   units
 !
- use setstar,       only:star_t
+ use setstar,       only:star_t,relax,write_rho_to_file
  use setorbit,      only:orbit_t
  use sethier_utils, only:max_hier_levels
  use dim,      only:gr
@@ -31,7 +31,7 @@ module setup
  implicit none
  public :: setpart
 
- logical :: relax,write_rho_to_file,corotate,gwinspiral
+ logical :: corotate,gwinspiral
  integer, parameter :: max_stars = max_hier_levels
  type(star_t)  :: star(max_stars)
  type(orbit_t) :: orbit
@@ -130,8 +130,9 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,&
 
  call set_stars(id,master,nstar,star,xyzh,vxyzu,eos_vars,rad,npart,npartoftype,&
                 massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
-                X_in,Z_in,relax,use_var_comp,write_rho_to_file,&
+                X_in,Z_in,use_var_comp,&
                 rhozero,npart_total,i_belong,ierr)
+ if (ierr /= 0) call fatal('setup','error setting up the stars')
 
  add_spin = .false.
  xyzmh_ptmass_in(:,:) = 0.
@@ -158,7 +159,8 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,&
  !--place stars into orbit, or add real sink particles if iprofile=0
  !
  call shift_stars(nstar,star,xyzmh_ptmass_in,vxyz_ptmass_in,xyzh,vxyzu,&
-                  xyzmh_ptmass,vxyz_ptmass,npart,npartoftype,nptmass,corotate=add_spin)
+                  xyzmh_ptmass,vxyz_ptmass,npart,npartoftype,nptmass,corotate=add_spin,ierr=ierr)
+ if (ierr /= 0) call fatal('setup','error setting the properties of the stars')
  !
  !--restore options
  !
@@ -212,7 +214,7 @@ subroutine write_setupfile(filename)
  write(iunit,"(a)") '# input file for binary and multiple star setup routines'
 
  call write_options_units(iunit,gr)
- call write_options_stars(star,relax,write_rho_to_file,ieos,iunit,nstar)
+ call write_options_stars(star,ieos,iunit,nstar)
  if (nstar == 2) then
     call write_inopt(corotate,'corotate','set stars in corotation',iunit)
     call write_inopt(gwinspiral,'gwinspiral','set gravitational wave inspiral',iunit)
@@ -249,7 +251,7 @@ subroutine read_setupfile(filename,ierr)
  ierr = 0
  call open_db_from_file(db,filename,iunit,ierr)
  call read_options_and_set_units(db,nerr,gr)
- call read_options_stars(star,ieos,relax,write_rho_to_file,db,nerr,nstar)
+ call read_options_stars(star,ieos,db,nerr,nstar)
  m = 0.
  if (nstar == 2) then
     call read_inopt(corotate,'corotate',db,errcount=nerr)

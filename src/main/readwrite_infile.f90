@@ -22,8 +22,8 @@ module readwrite_infile
 ! :Dependencies: HIIRegion, boundary_dyn, cooling, damping, dim, dust,
 !   dust_formation, eos, externalforces, fileutils, forcing, gravwaveutils,
 !   growth, growth_coala, infile_utils, injection, io, io_control,
-!   mcfost_utils, metric, mpiutils, neighkdtree, nicil_sup,
-!   nuclear_burning, options, part, porosity, ptmass, ptmass_radiation,
+!   mcfost_utils, metric, mpiutils, neighkdtree, nicil_sup, options,
+!   orbital_freq, part, porosity, ptmass, ptmass_radiation,
 !   radiation_utils, shock_capturing, timestep, utils_apr, viscosity
 !
  use options,   only:iexternalforce
@@ -59,7 +59,8 @@ subroutine write_infile(infile,logfile,evfile,dumpfile,iwritein,iprint)
  use eos,              only:write_options_eos,ishock_heating
  use ptmass,           only:write_options_ptmass
  use ptmass_radiation, only:write_options_ptmass_radiation
- use cooling,          only:write_options_cooling
+ use cooling,          only:write_options_cooling,cooling_needs_omega
+ use orbital_freq,     only:write_options_omega
  use nuclear_burning,  only:write_options_nuclear,inuclear
  use part,             only:xspecies
  use gravwaveutils,    only:write_options_gravitationalwaves
@@ -135,6 +136,8 @@ subroutine write_infile(infile,logfile,evfile,dumpfile,iwritein,iprint)
     call write_options_porosity(iwritein)
  endif
  if (use_dustgrowth_coala) call write_options_growth_coala(iwritein)
+ !--orbital frequency, needed by dust growth and Gammie cooling
+ if (use_dustgrowth .or. (maxvxyzu >= 4 .and. cooling_needs_omega())) call write_options_omega(iwritein)
 
  ! injection and related options
  call write_options_injection(iwritein)
@@ -303,6 +306,7 @@ subroutine read_options_from_db(db,nerr,logfile,dumpfile,evfile)
  use nicil_sup,        only:read_options_nicil
  use cooling,          only:read_options_cooling
  use nuclear_burning,  only:read_options_nuclear
+ use orbital_freq,     only:read_options_omega
  use ptmass,           only:read_options_ptmass
  use ptmass_radiation, only:read_options_ptmass_radiation
  use radiation_utils,  only:read_options_radiation
@@ -354,6 +358,7 @@ subroutine read_options_from_db(db,nerr,logfile,dumpfile,evfile)
  if (use_dust) call read_options_dust(db,nerr)
  if (use_dustgrowth) call read_options_growth(db,nerr)
  if (use_dustgrowth_coala) call read_options_growth_coala(db,nerr)
+ call read_options_omega(db,nerr)
  if (use_porosity) call read_options_porosity(db,nerr)
 
  ! injection and related options

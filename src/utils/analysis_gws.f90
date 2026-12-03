@@ -95,9 +95,9 @@ subroutine do_analysis(dumpfile,numfile,xyzh,vxyzu,pmass,npart,time,iunitone)
           4, 'hx_{30}', &
           5, 'hp_{30}', &
           6, 'hx_{60}', &
-          7, 'hx_{60}', &
+          7, 'hp_{60}', &
           8, 'hx_{90}', &
-          9, 'hx_{90}'
+          9, 'hp_{90}'
  else
     open(unit=iu,file='strain.gw',position='append')
  endif

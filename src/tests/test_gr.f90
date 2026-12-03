@@ -758,7 +758,7 @@ subroutine test_u_los(ntests,npass)
  integer, intent(inout) :: ntests,npass
  integer, parameter :: nv = 9
  integer :: nfail(3),i,j,k,l,ia,ib,ierr,nwrong
- real    :: gcov(0:3,0:3),gcon(0:3,0:3),sqrtg,rhat(3),pos(3),vel(nv),a_prev
+ real    :: gcov(0:3,0:3),gcon(0:3,0:3),sqrtg,rhat(3),pos(3),vel(nv),a_prev,vi(3)
  real    :: ua,ub,u0,errmax,w,ua_prev
  real, parameter :: u0max = 1.e3          ! large enough to have no effect on valid states
  real, parameter :: u0max_horizon = 10.   ! as for a pair of particles with U^0 ~ 5
@@ -793,11 +793,13 @@ subroutine test_u_los(ntests,npass)
              rhat = (/cos(0.7*k),sin(0.7*k)*cos(theta(j)),sin(0.7*k)*sin(theta(j))/)
              call get_metric(pos,gcov,gcon,sqrtg)
              do ia=1,nv
-                call get_u0(gcov,vel(ia)*rhat,u0,ierr)
+                vi = vel(ia)*rhat
+                call get_u0(gcov,vi,u0,ierr)
                 if (ierr /= 0) cycle  ! skip velocities faster than light
                 ua = get_u_los(gcov,vel(ia),rhat,u0max)
                 do ib=1,nv
-                   call get_u0(gcov,vel(ib)*rhat,u0,ierr)
+                   vi = vel(ib)*rhat
+                   call get_u0(gcov,vi,u0,ierr)
                    if (ierr /= 0) cycle
                    ub = get_u_los(gcov,vel(ib),rhat,u0max)
                    if ((ua - ub)*(vel(ia) - vel(ib)) < 0.) nwrong = nwrong + 1
@@ -871,7 +873,7 @@ subroutine test_entropy_step(ntests,npass)
        cycle
     endif
     rho = rho_cgs(k)/unit_density
-    u   = get_u_from_rhoT(rho,temp0(k),ieos)
+    u   = get_u_from_rhoT(rho,temp0(k),gmw,ieos)
     vxyzu0(4) = u
     pres = get_pressure(ieos,xyz0,rho,vxyzu0)
     temp = get_temperature(ieos,xyz0,rho,vxyzu0)
@@ -889,7 +891,7 @@ subroutine test_entropy_step(ntests,npass)
        dsdt = dudt/(kboltz*temp)
        dsdt = correct_entropy_derivative(ien_entropy_s,x,dsdt,dt,ieos,xyz0,rho,u,pres)
        call get_p_from_rho_s(ieos,s + dt*dsdt,rho,gmw,pres1,temp1)
-       u1   = get_u_from_rhoT(rho,temp1,ieos)
+       u1   = get_u_from_rhoT(rho,temp1,gmw,ieos)
        call checkval(u1/uexact,1.,tol(k),nerr((k-1)*nx+j),'u/u_exact after s entropy step')
     enddo
  enddo

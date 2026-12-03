@@ -1909,7 +1909,7 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
                       else
                          wdrag = wkern_drag(q2j,qj)*hj21*hj1*cnormk_drag
                       endif
-                      if (projvstar<0) then  ! projvstar < 0 = particles are crossing
+                      if (projvstar < 0. .and. dustfraci(l) > 0.) then  ! projvstar < 0 = particles are crossing
                          fsum(ivreldispxi) = fsum(ivreldispxi) + 3.*pmassj*projvstar*runix*wdrag/(rhoi*dustfraci(l))
                          fsum(ivreldispyi) = fsum(ivreldispyi) + 3.*pmassj*projvstar*runiy*wdrag/(rhoi*dustfraci(l))
                          fsum(ivreldispzi) = fsum(ivreldispzi) + 3.*pmassj*projvstar*runiz*wdrag/(rhoi*dustfraci(l))
@@ -2773,7 +2773,7 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
  use part,           only:iboundary,igas,isink,maxphase,maxvxyzu,nptmass,xyzmh_ptmass,eos_vars, &
                           massoftype,get_partinfo,tstop,strain_from_dvdx,ithick,iradP,sinks_have_heating,&
                           luminosity,nucleation,idK2,idkappa,dust_temp,ndustsmall,imu,&
-                          igamma,aprmassoftype
+                          igamma,aprmassoftype,iX,iZ
  use cooling,        only:energ_cooling,cooling_in_step
  use ptmass_heating, only:energ_sinkheat
  use nuclear_burning,only:inuclear,energ_nuclear,can_burn
@@ -2797,7 +2797,7 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
  use growth,         only:get_size
  use dust,           only:idrag,get_ts
  use physcon,        only:fourpi
- use part,           only:Omega_k
+ use growth,         only:Omega_k
  use io,             only:warning
  use physcon,        only:c,kboltz
  use eos_stamatellos,only:duSPH,gradP_cool
@@ -3181,21 +3181,26 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
                    ! abundances in the 'abund' format
                    !
                    call energ_cooling(xi,yi,zi,vxyzu(4,i),rhoi,dt,divcurlv(1,i),dudtcool,&
-                        dust_temp(i),eos_vars(imu,i), eos_vars(igamma,i))
+                        dust_temp(i),eos_vars(imu,i), eos_vars(igamma,i),&
+                        X_local=eos_vars(iX,i),Z_local=eos_vars(iZ,i))
                 elseif (store_dust_temperature) then
                    ! cooling with stored dust temperature
                    if (do_nucleation) then
                       call energ_cooling(xi,yi,zi,vxyzu(4,i),rhoi,dt,divcurlv(1,i),dudtcool,&
-                           dust_temp(i),eos_vars(imu,i),eos_vars(igamma,i),nucleation(idK2,i),nucleation(idkappa,i))
+                           dust_temp(i),eos_vars(imu,i),eos_vars(igamma,i),nucleation(idK2,i),nucleation(idkappa,i),&
+                           X_local=eos_vars(iX,i),Z_local=eos_vars(iZ,i))
                    elseif (update_muGamma) then
                       call energ_cooling(xi,yi,zi,vxyzu(4,i),rhoi,dt,divcurlv(1,i),dudtcool,&
-                           dust_temp(i),eos_vars(imu,i),eos_vars(igamma,i))
+                           dust_temp(i),eos_vars(imu,i),eos_vars(igamma,i),&
+                           X_local=eos_vars(iX,i),Z_local=eos_vars(iZ,i))
                    else
-                      call energ_cooling(xi,yi,zi,vxyzu(4,i),rhoi,dt,divcurlv(1,i),dudtcool,dust_temp(i))
+                      call energ_cooling(xi,yi,zi,vxyzu(4,i),rhoi,dt,divcurlv(1,i),dudtcool,dust_temp(i),&
+                           X_local=eos_vars(iX,i),Z_local=eos_vars(iZ,i))
                    endif
                 else
                    ! cooling without stored dust temperature
-                   call energ_cooling(xi,yi,zi,vxyzu(4,i),rhoi,dt,divcurlv(1,i),dudtcool)
+                   call energ_cooling(xi,yi,zi,vxyzu(4,i),rhoi,dt,divcurlv(1,i),dudtcool,&
+                        X_local=eos_vars(iX,i),Z_local=eos_vars(iZ,i))
                 endif
                 fxyz4 = fxyz4 + fac*dudtcool
              endif
