@@ -2788,7 +2788,7 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
  use kernel,         only:kernel_softening
  use neighkdtree,    only:get_distance_from_centre_of_mass,expand_fgrav_in_taylor_series
  use nicil,          only:nicil_get_dudt_nimhd,nicil_get_dt_nimhd
- use timestep,       only:C_cour,C_force,C_rad,bignumber,dtmax,psidecayfac,overcleanfac
+ use timestep,       only:C_cour,C_force,C_cool,C_rad,bignumber,dtmax,psidecayfac,overcleanfac
  use units,          only:get_c_code
  use eos_shen,       only:eos_shen_get_dTdu
  use metric_tools,   only:unpack_metric
@@ -2867,7 +2867,7 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
  real    :: tstopint,gmassi,gdensi
  integer :: ireg
  integer               :: ip,i
- real                  :: densi,vxi,vyi,vzi,u0i,dudtcool,dudtheat
+ real                  :: densi,vxi,vyi,vzi,u0i,dudtcool,dudtheat,dudtnuc
  real                  :: posi(3),veli(3),gcov(0:3,0:3),metrici(0:3,0:3,2)
  integer               :: ii,ia,ib,ic,ierror
  eni = 0.
@@ -3158,7 +3158,12 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
              !--add nuclear heating
              if (inuclear > 0 .and. allocated(xspecies)) then
                 if (can_burn(xi,yi,zi,nptmass,xyzmh_ptmass)) then
-                   fxyz4 = fxyz4 + fac*energ_nuclear(rhoi,tempi,xspecies(:,i))
+                   dudtnuc = energ_nuclear(rhoi,tempi,xspecies(:,i))
+                   fxyz4 = fxyz4 + fac*dudtnuc
+                   ! limit the timestep so that burning cannot change the thermal energy by more
+                   ! than a fraction C_cool in one step. The composition changes by much less than
+                   ! this, since the energy available from the fuel far exceeds the thermal energy
+                   if (dudtnuc > 0.) dtcool = min(dtcool,C_cool*vxyzu(4,i)/dudtnuc)
                 endif
              endif
              !--add sink heating

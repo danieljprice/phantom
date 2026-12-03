@@ -173,6 +173,13 @@ subroutine read_aton(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mst
     do i = 1,ncols
        do k = 1,size(species_label)
           if (trim(lcase(header(i)))==trim(species_label(k))) species(:,k) = dat(1:lines,i)
+          ! hydrogen and helium can also be given under the names used for X and Y
+          select case(trim(species_label(k))//':'//trim(lcase(header(i))))
+          case('h1:x_mass_fraction_h','h1:x','h1:xfrac','h1:hydrogen','he4:y_mass_fraction_he','he4:y','he4:yfrac','he4:helium')
+             species(:,k) = dat(1:lines,i)
+          case('h1:log_x','he4:log_y')
+             species(:,k) = 10**dat(1:lines,i)
+          end select
        enddo
     enddo
     if (r(1) > r(lines)) species = species(lines:1:-1,:)

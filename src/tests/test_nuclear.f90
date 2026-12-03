@@ -47,6 +47,7 @@ subroutine test_nuclear(ntests,npass)
  call test_pp_cno_transition(ntests,npass)
  call test_helium_burn(ntests,npass)
  call test_hydrogen_burn(ntests,npass)
+ call test_reaction_energies(ntests,npass)
  call test_composition(ntests,npass)
  call test_can_burn(ntests,npass)
 
@@ -289,6 +290,28 @@ subroutine test_hydrogen_burn(ntests,npass)
  call update_test_scores(ntests,nfailed,npass)
 
 end subroutine test_hydrogen_burn
+
+!--------------------------------------------
+!+
+!  Check the tabulated energy of each reaction against the change in
+!  rest mass less the energy lost to neutrinos, and that each
+!  reaction conserves mass number
+!+
+!--------------------------------------------
+subroutine test_reaction_energies(ntests,npass)
+ use nuclear_network, only:nreac,q_mev,mass_excess,stoich,q_neutrino,aion
+ integer, intent(inout) :: ntests,npass
+ integer :: nfailed(2)
+ real :: q(nreac)
+
+ if (id==master) write(*,"(/,a)") '--> testing energy and mass conservation of each reaction'
+ nfailed = 0
+ q = -matmul(mass_excess,stoich) - q_neutrino
+ call checkval(nreac,q_mev,q,1.e-8,nfailed(1),'energy of each reaction')
+ call checkval(maxval(abs(matmul(aion,stoich))),0.,tiny(0.),nfailed(2),'mass number conserved by each reaction')
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_reaction_energies
 
 !--------------------------------------------
 !+

@@ -537,7 +537,7 @@ subroutine set_star_species(composition,comp_label,m_compo,mcore,eos_outputs_mu,
  logical,           intent(in)  :: eos_outputs_mu
  integer,           intent(in)  :: npart
  real,              intent(in)  :: xyzh(:,:)
- real,              intent(out) :: eos_vars(:,:)
+ real,              intent(inout) :: eos_vars(:,:)
  integer,           intent(out) :: ierr
  integer, intent(in), optional :: npin
  real,    intent(in), optional :: x0(3)

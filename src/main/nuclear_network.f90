@@ -73,14 +73,14 @@ module nuclear_network
  private
 
  ! atomic mass excess of each species in MeV (AME2020)
- real, parameter :: mass_excess(nspecies) = &
+ real, parameter, public :: mass_excess(nspecies) = &
     (/7.288971064,14.93121888,2.42491587,0.,2.8634168,-4.7370021,-7.0419322,-13.933578/)
  !
  ! reactions in the network: change in the number of each species,
  ! the (up to three) reactants, the number of reactants, the factor
  ! for identical reactants and the mean energy lost to neutrinos in MeV
  !
- integer, parameter :: nreac = 13
+ integer, parameter, public :: nreac = 13
  integer, parameter :: jpp     = 1, &
                        jhe3he3 = 2, &
                        jhe3he4 = 3, &
@@ -95,7 +95,7 @@ module nuclear_network
                        jne20a  = 12,&
                        jc12c12 = 13
 
- real, parameter :: stoich(nspecies,nreac) = reshape((/ &
+ real, parameter, public :: stoich(nspecies,nreac) = reshape((/ &
  ! h1  he3  he4  c12  n14  o16 ne20 mg24
     -3.,  1.,  0.,  0.,  0.,  0.,  0.,  0., & ! 3 h1 -> he3
      2., -2.,  1.,  0.,  0.,  0.,  0.,  0., & ! 2 he3 -> he4 + 2 h1
@@ -129,12 +129,16 @@ module nuclear_network
 
  integer, parameter :: nreactant(nreac) = (/2,2,2,2,2,2,2,3,2,2,2,2,2/)
  real,    parameter :: fac_identical(nreac) = (/0.5,0.5,1.,1.,1.,1.,1.,1./6.,1.,1.,1.,1.,0.5/)
- real,    parameter :: q_neutrino(nreac) = (/0.2668,0.,0.814,0.706,0.9964,0.9964,1.0132,0.,0.,0.5561,0.,0.,0./)
+ real,    parameter, public :: q_neutrino(nreac) = (/0.2668,0.,0.814,0.706,0.9964,0.9964,1.0132,0.,0.,0.5561,0.,0.,0./)
  !
- ! energy released per mole of each reaction in erg/mol: the change in
- ! rest mass less the energy lost to neutrinos
+ ! energy released by each reaction in MeV: the change in rest mass less the energy lost
+ ! to neutrinos, i.e. -matmul(mass_excess,stoich) - q_neutrino. Written out since not all
+ ! compilers allow matmul in the definition of a parameter (checked in the unit tests)
  !
- real, parameter :: q(nreac) = real(avogadro*1.e6*eV)*(-matmul(mass_excess,stoich) - q_neutrino)
+ real, parameter, public :: q_mev(nreac) = &
+    (/ 6.668894312,12.859579762,18.981274074,11.008525328,14.020043058,21.181961028, 3.539407358, &
+       7.274747610, 7.161917970,12.986622805, 4.729845970, 9.316561670, 4.617016330/)
+ real, parameter :: q(nreac) = real(avogadro*1.e6*eV)*q_mev  ! in erg/mol
  !
  ! coefficients of the REACLIB fits to each rate: the rate is the sum over
  ! the sets iset(i):iset(i+1)-1 for rate i of

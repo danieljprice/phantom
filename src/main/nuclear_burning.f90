@@ -29,6 +29,7 @@ module nuclear_burning
  implicit none
  integer, public :: inuclear = 0
 
+ public :: set_missing_species
  public :: init_nuclear,energ_nuclear,update_composition,can_burn
  public :: burn,get_enuc,get_composition_from_species,species_from_xyz,get_z_for_eos
  public :: write_options_nuclear,read_options_nuclear
@@ -45,14 +46,12 @@ contains
 !+
 !-----------------------------------------------------------------------
 subroutine init_nuclear(npart,ierr)
- use part,    only:xspecies,allocate_species,eos_vars,iX,iZ
- use eos,     only:X_in,Z_in
- use options, only:use_var_comp
+ use part,    only:xspecies,allocate_species
  use io,      only:warning,error,id,master
  use dim,     only:gr
  integer, intent(in)  :: npart
  integer, intent(out) :: ierr
- integer :: i,nset
+ integer :: nset
 
  ierr = 0
  if (inuclear <= 0) return
@@ -64,11 +63,36 @@ subroutine init_nuclear(npart,ierr)
 
  call allocate_species(nspecies)
  if (size(xspecies,1) /= nspecies) then
+    call error('init_nuclear','number of species in dump file does not match the nuclear network',&
+               var='nspecies',ival=size(xspecies,1))
     ierr = 1
     return
  endif
+ call set_missing_species(1,npart,nset)
+ if (nset > 0 .and. id==master) call warning('init_nuclear',&
+    'species not found: composition set from X and Z w/solar mix of metals on n particles',ival=nset)
+
+end subroutine init_nuclear
+
+!-----------------------------------------------------------------------
+!+
+!  set the species mass fractions on particles i1 to i2 where they
+!  have not been set (negative), from the hydrogen fraction and
+!  metallicity. Used at the start of a calculation and for particles
+!  injected during it
+!+
+!-----------------------------------------------------------------------
+subroutine set_missing_species(i1,i2,nset)
+ use part,    only:xspecies,eos_vars,iX,iZ
+ use eos,     only:X_in,Z_in
+ use options, only:use_var_comp
+ integer, intent(in)  :: i1,i2
+ integer, intent(out) :: nset
+ integer :: i
+
  nset = 0
- do i=1,npart
+ if (inuclear <= 0 .or. .not.allocated(xspecies)) return
+ do i=i1,i2
     if (any(xspecies(:,i) < 0.)) then
        nset = nset + 1
        if (use_var_comp) then
@@ -78,10 +102,8 @@ subroutine init_nuclear(npart,ierr)
        endif
     endif
  enddo
- if (nset > 0 .and. id==master) call warning('init_nuclear',&
-    'species not found: composition set from X and Z w/solar mix of metals on n particles',ival=nset)
 
-end subroutine init_nuclear
+end subroutine set_missing_species
 
 !-----------------------------------------------------------------------
 !+
@@ -119,6 +141,8 @@ real function energ_nuclear(rhoi,tempi,xmass) result(dudt)
  use units, only:unit_density,unit_ergg,utime
  real, intent(in) :: rhoi,tempi,xmass(nspecies)
 
+ dudt = 0.
+ if (any(xmass < 0.)) return  ! species not set on this particle
  dudt = get_enuc(real(rhoi*unit_density),tempi,xmass)*real(utime/unit_ergg)
 
 end function energ_nuclear
@@ -141,7 +165,7 @@ subroutine update_composition(rhoi,tempi,dt,xmass,X,Z)
  real    :: enuc,mu
  integer :: ierr
 
- if (tempi > temp_min_burn) then
+ if (tempi > temp_min_burn .and. all(xmass >= 0.)) then
     call burn(real(rhoi*unit_density),tempi,real(dt*utime),xmass,enuc,ierr)
     if (ierr /= 0) call warning('nuclear_burning',&
                         'burn did not complete in maximum number of sub-steps')

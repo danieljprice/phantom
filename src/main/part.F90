@@ -599,10 +599,9 @@ subroutine allocate_species(nspecies)
  use allocutils, only:allocate_array
  integer, intent(in) :: nspecies
 
- if (allocated(xspecies)) then
-    if (size(xspecies,1) == nspecies) return
-    deallocate(xspecies)
- endif
+ ! if already allocated, e.g. read from a dump file, keep the existing values: the
+ ! calling routine should check that the number of species is as expected
+ if (allocated(xspecies)) return
  call allocate_array('xspecies',xspecies,nspecies,maxp)
  xspecies(:,:) = -1.
 

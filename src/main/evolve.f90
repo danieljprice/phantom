@@ -19,8 +19,8 @@ module evolve
 ! :Dependencies: HIIRegion, apr, boundary_dyn, centreofmass,
 !   checkconserved, dim, divb_projection, dynamic_dtmax, easter_egg,
 !   energies, evolve_utils, forcing, growth_coala, inject, io, io_control,
-!   io_summary, mpiutils, part, partinject, ptmass, radiation_utils,
-!   step_lf_global, timestep, timestep_ind, timing
+!   io_summary, mpiutils, nuclear_burning, part, partinject, ptmass,
+!   radiation_utils, step_lf_global, timestep, timestep_ind, timing
 !
  use dim, only:ind_timesteps
  implicit none
@@ -173,6 +173,7 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  use HIIRegion,    only:iH2R,HIIuprate,HIIdt,HIIupdateflag
  use io_control,   only:nfulldump
  use mpiutils,     only:reduceall_mpi
+ use nuclear_burning,only:inuclear,set_missing_species
  use part,         only:npart,npartoftype,xyzh,vxyzu,fxyzu,apr_level,&
                         xyzmh_ptmass,vxyz_ptmass,gravity,iboundary,ntot,ibin,iphase,rho
  use partinject,   only:update_injected_particles
@@ -186,7 +187,7 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  integer,      intent(out)   :: nactive
  logical,      intent(in)    :: inject_flag_present
  real(kind=4) :: twallperdump
- integer :: npart_old,nalive,istepHII
+ integer :: npart_old,nalive,istepHII,nset_species
 
  !
  ! Sink creation
@@ -200,6 +201,7 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
     npart_old = npart
     call inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
     call update_injected_particles(npart_old,npart,istepfrac,nbinmax,time,dtmax,dt,dtinject)
+    if (inuclear > 0) call set_missing_species(npart_old+1,npart,nset_species)
     dtlast = dt
  endif
 

@@ -58,6 +58,8 @@ Things to be aware of:
   decays in each chain. Thermal neutrino losses are not included
 - reverse reactions (photodisintegration) are not included, so the network should not be
   used above :math:`10^9` K. At higher temperatures the rates are evaluated at :math:`10^9` K
+- the timestep is limited so that burning cannot change the thermal energy of a particle
+  by more than a fraction ``C_cool`` in one step
 - each burn is performed at fixed density and temperature over the timestep,
   using a linearly implicit method with sub-stepping
 - there is no burning below :math:`10^6` K
@@ -97,14 +99,15 @@ When setting up a star from a MESA, Kepler or ATON profile with ``use_var_comp =
 (see :doc:`/examples/softstar`), the species are interpolated onto the particles
 from the columns of the profile with the same names as the species (``h1``, ``he4``,
 ``c12`` and so on). Mass in isotopes that are not in the network is added to mg24,
-so that the mass fractions sum to one. The species are only set by the setup routine
+so that the mass fractions sum to one. Hydrogen and helium are also recognised under the
+column names used for X and Y. The species are only set by the setup routine
 if the profile contains columns for h1, he4 and at least one of the metals in the
 network. Otherwise a message is printed, and the species are set at the start of
 the run as described below.
 
 If burning is switched on for a dump file that does not contain the species, they
 are set from the hydrogen fraction and metallicity of each particle, assuming a
-solar mix of metals.
+solar mix of metals. The same is done for particles injected during the calculation.
 
 Composition and the equation of state
 -------------------------------------
