@@ -29,6 +29,7 @@ module eos
 !    23 = Hypervelocity Impact of solids-fluids from Tillotson EOS (Tillotson 1962 - implemented by Brundage A. 2013
 !    24 = read tabulated eos (for use with icooling == 9)
 !    25 = zero temperature eos (simplified eos for white dwarfs, Helmholtz is the better choice)
+!    26 = two-phase locally isothermal/atomic warm neutral EOS
 !
 ! :References:
 !    Lodato & Pringle (2007)
@@ -37,16 +38,19 @@ module eos
 ! :Owner: Daniel Price
 !
 ! :Runtime parameters:
-!   - C_ent              : *restrict timestep when ds/dt is too large*
+!   - T_warm             : *temperature of atomic warm neutral background in K*
 !   - X                  : *H mass fraction (ignored if variable composition)*
 !   - Z                  : *metallicity (ignored if variable composition)*
-!   - ien_type           : *energy variable (0=auto, 1=entropy, 2=energy, 3=entropy_s)*
+!   - ien_type           : *energy variable (0=auto,1=entropy,2=entropy_s)*
 !   - ieos               : *eqn of state (1=isoth;2=adiab;3=locally iso;8=barotropic)*
 !   - ipdv_heating       : *heating from PdV work (0=off, 1=on)*
 !   - iresistive_heating : *resistive heating (0=off, 1=on)*
 !   - ishock_heating     : *shock heating (0=off, 1=on)*
+!   - isink              : *sink used as centre of locally isothermal EOS*
 !   - metallicity        : *metallicity*
 !   - mu                 : *mean molecular weight*
+!   - mu_warm            : *mean molecular weight of atomic warm neutral background*
+!   - rho_branch_cgs     : *density threshold for warm branch in g cm^-3*
 !
 ! :Dependencies: dim, dump_utils, eos_HIIR, eos_barotropic, eos_gasradrec,
 !   eos_helmholtz, eos_idealplusrad, eos_mesa, eos_piecewise, eos_shen,
@@ -54,11 +58,11 @@ module eos
 !   infile_utils, io, ionization_mod, mesa_microphysics, part, physcon,
 !   units
 !
- use part,          only:ien_etotal,ien_entropy,ien_type
+ use part,          only:ien_entropy,ien_entropy_s,ien_type
  use dim,           only:gr,do_radiation
  use eos_gasradrec, only:irecomb
  implicit none
- integer, parameter, public :: maxeos = 25
+ integer, parameter, public :: maxeos = 26
  real,               public :: polyk, polyk2, gamma
  real,               public :: qfacdisc = 0.75, qfacdisc2 = 0.75
  real,               public :: cs_min = 0.0
@@ -70,11 +74,12 @@ module eos
  public  :: eos_is_non_ideal,eos_outputs_mu,eos_outputs_gamma,eos_outputs_gasP
  public  :: eos_outputs_temp,get_local_u_internal,get_temperature_from_u
  public  :: calc_temp_and_ene,entropy,get_rho_from_p_s,get_u_from_rhoT,get_u_from_rho_s
- public  :: calc_rho_from_PT,get_entropy,get_p_from_rho_s
+ public  :: calc_rho_from_PT,get_entropy,get_p_from_rho_s,correct_entropy_derivative,get_gamma1
  public  :: init_eos,finish_eos
  public  :: write_options_eos,read_options_eos,set_defaults_eos
  public  :: write_headeropts_eos,read_headeropts_eos
- public  :: eos_requires_isothermal,eos_works_with_radiation,eos_requires_polyk
+ public  :: eos_requires_isothermal,eos_works_with_radiation,eos_requires_polyk,eos_conserves_energy
+ public  :: eos_works_with_gr
  public  :: eos_allows_shock_and_work,eos_is_not_implemented,eos_has_pressure_without_u
 
  public :: irecomb  ! propagated from eos_gasradrec
@@ -84,6 +89,9 @@ module eos
  integer, public :: ieos          = 1
  integer, public :: iopacity_type = 0      ! used for radiation
  real,    public :: gmw           = 2.381  ! default mean molecular weight
+ real,    public :: T_warm        = 1.42e3  ! temperature of warm neutral medium (ieos=26)
+ real,    public :: mu_warm       = 1.17    ! mean molecular weight of warm medium (ieos=26)
+ real,    public :: rho_branch_cgs = 5.0e-19 ! density below which gas is warm (ieos=26)
  real,    public :: X_in          = 0.74   ! default metallicities
  real,    public :: Z_in          = 0.02   ! default metallicities
  logical, public :: use_var_comp  = .false. ! use variable composition
@@ -92,9 +100,9 @@ module eos
  ! options for heating and cooling
  !
  integer, public :: ishock_heating,ipdv_heating,icooling,iresistive_heating
- real,    public :: C_ent
 
  logical, public :: done_init_eos = .false.
+ logical :: ien_type_auto = .true.  ! ien_type=0: choose GR energy variable from the eos
 
  !
  ! error codes for calls to init_eos
@@ -146,7 +154,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
  use eos_piecewise,    only:get_eos_piecewise
  use eos_tillotson,    only:equationofstate_tillotson
  use eos_stamatellos
- use eos_HIIR,         only:get_eos_HIIR_iso,get_eos_HIIR_adiab
+ use eos_HIIR,         only:get_eos_HIIR
  use eos_zerotemp,     only:get_zerotemp_pressure,get_zerotemp_spsoundi
  integer, intent(in)    :: eos_type
  real,    intent(in)    :: rhoi,xi,yi,zi
@@ -165,7 +173,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
  !
  ! Check to see if equation of state is compatible with GR cons2prim routines
  !
- if (gr .and. .not.any((/2,4,10,11,12/)==eos_type)) then
+ if (gr .and. .not.eos_works_with_gr(eos_type)) then
     ponrhoi = 0.; spsoundi = 0. ! avoid compiler warning
     call fatal('eos','GR currently only works for ieos=2,4,10,12 or 11',&
          var='eos_type',val=real(eos_type))
@@ -175,8 +183,10 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
  mui    = gmw
  X_i    = X_in
  Z_i    = Z_in
- if (present(gamma_local)) gammai = gamma_local
- if (present(mu_local)) mui = mu_local
+ ! gamma_local / mu_local are inputs for most eos, but for eos that compute
+ ! them (eos_outputs_gamma / eos_outputs_mu) they are outputs only — do not read
+ if (present(gamma_local) .and. .not.eos_outputs_gamma(eos_type)) gammai = gamma_local
+ if (present(mu_local) .and. .not.eos_outputs_mu(eos_type)) mui = mu_local
  if (present(Xlocal)) X_i = Xlocal
  if (present(Zlocal)) Z_i = Zlocal
 
@@ -238,7 +248,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
 
     tempi = temperature_coef*mui*ponrhoi
 
- case(3)
+ case(3,26)
 !
 !--Locally isothermal disc as in Lodato & Pringle (2007) where
 !
@@ -249,10 +259,18 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
 !  :math:`c_s = c_{s,0} r^{-q}` where :math:`r = \sqrt{x^2 + y^2 + z^2}`
 !
 
-    ponrhoi  = polyk*(xi**2 + yi**2 + zi**2)**(-qfacdisc) ! polyk is cs^2, so this is (R^2)^(-q)
-    ponrhoi = max(ponrhoi, cs_min*cs_min)
+    if (eos_type==26 .and. rhoi*unit_density < rho_branch_cgs) then
+       !--two-phase eos: low density gas is a warm neutral medium at fixed T
+       mui      = mu_warm
+       ponrhoi  = kb_on_mh*T_warm/mui/unit_velocity**2
+       tempi    = T_warm
+       if (present(mu_local)) mu_local = mui
+    else
+       ponrhoi  = polyk*(xi**2 + yi**2 + zi**2)**(-qfacdisc) ! polyk is cs^2, so this is (R^2)^(-q)
+       ponrhoi  = max(ponrhoi, cs_min*cs_min)
+       tempi    = temperature_coef*mui*ponrhoi
+    endif
     spsoundi = sqrt(ponrhoi)
-    tempi    = temperature_coef*mui*ponrhoi
 
  case(4)
 !
@@ -369,7 +387,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
     cgseni       = eni * unit_ergg
     call get_idealplusrad_temp(cgsrhoi,cgseni,mui,temperaturei,ierr)
     call get_idealplusrad_pres(cgsrhoi,temperaturei,mui,cgspresi)
-    call get_idealplusrad_spsoundi(cgsrhoi,cgspresi,cgseni,spsoundi,gammai)
+    call get_idealplusrad_spsoundi(cgsrhoi,cgspresi,cgseni,temperaturei,mui,spsoundi,gammai)
     if (present(gamma_local)) gamma_local = gammai ! gamma is an output
     spsoundi = spsoundi / unit_velocity
     presi    = cgspresi / unit_pressure
@@ -471,19 +489,10 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
 !
 !--HII region two temperature "equation of state"
 !
-!  flips the temperature depending on whether a particle is ionised or not,
-!  use with ISOTHERMAL=yes
+!  two isothermal phases, adiabatic gas at the ionisation front (with iH2R > 0)
 !
-    call get_eos_HIIR_iso(polyk,temperature_coef,mui,tempi,ponrhoi,spsoundi)
-
- case(22)
-!
-!--HII region two temperature "equation of state"
-!
-!  flips the temperature depending on whether a particle is ionised or not,
-!  use with ISOTHERMAL=no
-!
-    call get_eos_HIIR_adiab(polyk,temperature_coef,mui,tempi,ponrhoi,rhoi,eni,gammai,spsoundi)
+    if (.not.present(eni)) call fatal('eos','ieos=21 requires the thermal energy as input')
+    call get_eos_HIIR(polyk,temperature_coef,mui,gammai,eni,tempi,ponrhoi,spsoundi)
  case(23)
 !
 !--Tillotson (1962) equation of state for solids (basalt, granite, ice, etc.)
@@ -530,7 +539,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
     ponrhoi = presi/rhoi
     gammai = 1.d0 + presi/(eni*rhoi)
     spsoundi = sqrt(gammai*ponrhoi)
-   case (25) ! zero temperature EOS
+ case (25) ! zero temperature EOS
     cgsrhoi = rhoi * unit_density
 
     call get_zerotemp_pressure(cgsrhoi,cgspresi)
@@ -636,9 +645,9 @@ subroutine init_eos(eos_type,ierr)
        write(*,'(a,f7.5,a,f7.5)') 'Assuming fixed composition X = ',X_in,', Z = ',Z_in
     endif
 
- case(21,22)
+ case(21)
 
-    call init_eos_HIIR(gamma,polyk,gmw,temperature_coef,ierr)
+    call init_eos_HIIR(gamma,polyk,gmw,temperature_coef,X_in,Z_in,ierr)
 
  case(23)
     call init_eos_tillotson(ierr)
@@ -656,6 +665,7 @@ subroutine init_eos(eos_type,ierr)
 
  end select
  done_init_eos = .true.
+ if (gr .and. ien_type_auto) ien_type = get_auto_ien_type(eos_type)
 
  if (do_radiation) then
     if (.not. eos_works_with_radiation(eos_type)) then
@@ -912,18 +922,26 @@ end function get_local_u_internal
 !+
 !-----------------------------------------------------------------------
 real function get_u_from_rhoT(rho,temp,eos_type,uguess) result(u)
- use eos_mesa, only:get_eos_u_from_rhoT_mesa
+ use eos_mesa,         only:get_eos_u_from_rhoT_mesa
+ use eos_idealplusrad, only:get_idealplusrad_enfromtemp
+ use units,            only:unit_density,unit_ergg
  integer, intent(in) :: eos_type
  real,    intent(in) :: rho,temp
  real,    intent(in), optional :: uguess
 
+ ! rho and u are in code units, temperature in K
  select case (eos_type)
- case(10) ! MESA EoS
+ case(10) ! MESA EoS, tables are in cgs units
     if (present(uguess)) then
-       call get_eos_u_from_rhoT_mesa(rho,temp,u,uguess)
+       call get_eos_u_from_rhoT_mesa(real(rho*unit_density),temp,u,real(uguess*unit_ergg))
     else
-       call get_eos_u_from_rhoT_mesa(rho,temp,u)
+       call get_eos_u_from_rhoT_mesa(real(rho*unit_density),temp,u)
     endif
+    u = u/unit_ergg
+
+ case(12) ! ideal gas plus radiation
+    call get_idealplusrad_enfromtemp(real(rho*unit_density),temp,gmw,u)
+    u = u/unit_ergg
 
  case default
     u = temp/(gmw*temperature_coef*(gamma-1.))
@@ -1051,9 +1069,9 @@ end subroutine calc_rho_from_PT
 !-----------------------------------------------------------------------
 function entropy(rho,pres,mu_in,ientropy,eint_in,ierr,T_in,Trad_in)
  use io,                only:fatal,warning
- use physcon,           only:radconst,kb_on_mh,Rg, kboltz, avogadro
+ use physcon,           only:radconst,Rg,kboltz
  use eos_idealplusrad,  only:get_idealgasplusrad_tempfrompres
- use eos_mesa,          only:get_eos_eT_from_rhop_mesa
+ use eos_mesa,          only:get_eos_eT_from_rhop_mesa,mesa_tables_initialised
  use mesa_microphysics, only:getvalue_mesa
  real,    intent(in) :: rho,pres,mu_in
  integer, intent(in) :: ientropy
@@ -1074,7 +1092,7 @@ function entropy(rho,pres,mu_in,ientropy,eint_in,ierr,T_in,Trad_in)
  case(1) ! Only include gas contribution
     ! check temp
     if (temp < tiny(0.)) call warning('entropy','temperature = 0 will give minus infinity with s entropy')
-    entropy = kb_on_mh / mu * log(temp**1.5/rho)
+    entropy = Rg / mu * log(temp**1.5/rho)
 
  case(2) ! Include both gas and radiation contributions (up to additive constants)
     if (present(T_in)) then
@@ -1090,10 +1108,11 @@ function entropy(rho,pres,mu_in,ientropy,eint_in,ierr,T_in,Trad_in)
     endif
     ! check temp
     if (temp < tiny(0.)) call warning('entropy','temperature = 0 will give minus infinity with s entropy')
-    entropy = kb_on_mh / mu * log(temp**1.5/rho) + 4.*radconst*Trad**3 / (3.*rho)
+    entropy = Rg / mu * log(temp**1.5/rho) + 4.*radconst*Trad**3 / (3.*rho)
 
  case(3) ! Get entropy from MESA tables if using MESA EoS
-    if (ieos /= 10 .and. ieos /= 20) call fatal('eos','Using MESA tables to calculate S from rho and pres, but not using MESA EoS')
+    if (.not.mesa_tables_initialised()) &
+       call fatal('eos','Using MESA tables to calculate S from rho and pres, but MESA EoS not initialised')
 
     if (present(eint_in)) then
        eint = eint_in
@@ -1101,15 +1120,13 @@ function entropy(rho,pres,mu_in,ientropy,eint_in,ierr,T_in,Trad_in)
        call get_eos_eT_from_rhop_mesa(rho,pres,eint,temp)
     endif
 
-    ! Get entropy from rho and eint from MESA tables (output is not logs, it is s)
+    ! Get entropy from rho and eint from MESA tables (output is not logs, it is S in erg/g/K)
 
     if (present(ierr)) then
        call getvalue_mesa(rho,eint,9,entropy,ierr)
     else
        call getvalue_mesa(rho,eint,9,entropy)
     endif
-    entropy = entropy * kboltz*avogadro ! the MESA tables are specific entropy divided by (avo*kerg).
-    ! the units of entropy with cgs inputs should be erg/g/K now
  case default
     entropy = 0.
     call fatal('eos','Unknown ientropy (can only be 1, 2, or 3)')
@@ -1140,6 +1157,94 @@ real function get_entropy(rho,pres,mu_in,ieos)
  get_entropy = cgss/unit_ergg ! units in erg/grK, here it turns to code units
 
 end function get_entropy
+
+!-----------------------------------------------------------------------
+!+
+!  adiabatic index Gamma_1 = cs^2 rho/P given density and pressure in
+!  code units, obtained by inverting the equation of state for the
+!  internal energy and computing the sound speed. Returns ierr /= 0
+!  if the equation of state cannot be inverted or Gamma_1 is invalid.
+!  Composition is as in calc_temp_and_ene (defaults to gmw, X_in, Z_in)
+!+
+!-----------------------------------------------------------------------
+real function get_gamma1(eos_type,rho,pres,ierr,mu_local,X_local,Z_local) result(gamma1)
+ use, intrinsic :: ieee_arithmetic, only:ieee_is_finite
+ use units,   only:unit_density,unit_pressure,unit_ergg
+ use physcon, only:Rg,radconst
+ use dim,     only:gr
+ integer, intent(in)  :: eos_type
+ real,    intent(in)  :: rho,pres
+ integer, intent(out) :: ierr
+ real,    intent(in), optional :: mu_local,X_local,Z_local
+ real :: rho_cgs,p_cgs,mu,X,Z,tempi,eni,ponrhoi,spsoundi
+
+ gamma1 = -1.
+ ierr = 1
+ if (rho <= 0. .or. pres <= 0.) return
+ ! calc_temp_and_ene does not invert the Helmholtz eos for the temperature given P
+ if (eos_type == 15) return
+
+ mu = gmw
+ X  = X_in
+ Z  = Z_in
+ if (present(mu_local)) mu = mu_local
+ if (present(X_local))  X  = X_local
+ if (present(Z_local))  Z  = Z_local
+ rho_cgs = rho*unit_density
+ p_cgs   = pres*unit_pressure
+ tempi   = min((3.*p_cgs/radconst)**0.25, p_cgs*mu/(rho_cgs*Rg))  ! temperature guess
+ call calc_temp_and_ene(eos_type,rho_cgs,p_cgs,eni,tempi,ierr,mu_local=mu,X_local=X,Z_local=Z)
+ if (ierr /= 0) return
+
+ call equationofstate(eos_type,ponrhoi,spsoundi,rho,0.,0.,0.,tempi,real(eni/unit_ergg),mu_local=mu,Xlocal=X,Zlocal=Z)
+ gamma1 = spsoundi**2/ponrhoi
+ ! in GR the ideal gas sound speed is divided by the specific enthalpy h = 1 + u + P/rho (c=1)
+ if (gr .and. eos_type == 2) gamma1 = gamma1*(1. + eni/unit_ergg + ponrhoi)
+ if (.not.ieee_is_finite(gamma1) .or. gamma1 <= 0.) ierr = 2
+
+end function get_gamma1
+
+!-----------------------------------------------------------------------
+!+
+!  Correct the time derivative of the GR entropy variable so that an
+!  explicit step of length dt gives a physical change in u. Input x is
+!  dt*(du/dt)/u, the fractional change in u implied by dsdt.
+!
+!  As for u in the non-GR code, cooling that would make u negative is
+!  limited. For K entropy u is proportional to K at fixed density, so
+!  nothing else is needed. For s entropy an Euler step ds = du/(kT)
+!  overshoots when cold gas is strongly heated, overflowing T(s), so for
+!  large |x| we instead return the derivative that gives the entropy of
+!  the state with internal energy u(1+x) at fixed density from the eos
+!+
+!-----------------------------------------------------------------------
+real function correct_entropy_derivative(ien,x,dsdt,dt,eos_type,xyzi,dens,u,pres) result(dsdt_new)
+ integer, intent(in) :: ien,eos_type
+ real,    intent(in) :: x,dsdt,dt,xyzi(3),dens,u,pres
+ real, parameter :: xmin = 1.e-2  ! below this an Euler step in s is accurate
+ real :: xlim,pnew,vxyzui(4)
+
+ ! limit cooling so that u stays positive
+ if (x <= -1.) then
+    xlim = x/(1. - x)
+ else
+    xlim = x
+ endif
+
+ dsdt_new = dsdt
+ select case(ien)
+ case(ien_entropy)
+    if (x <= -1.) dsdt_new = dsdt*xlim/x
+ case(ien_entropy_s)
+    if (abs(x) > xmin) then
+       vxyzui(1:3) = 0.
+       vxyzui(4)   = u*(1. + xlim)
+       pnew = get_pressure(eos_type,xyzi,dens,vxyzui)
+       dsdt_new = (get_entropy(dens,pnew,gmw,eos_type) - get_entropy(dens,pres,gmw,eos_type))/dt
+    endif
+ end select
+
+end function correct_entropy_derivative
 
 !-----------------------------------------------------------------------
 !+
@@ -1178,7 +1283,7 @@ end subroutine get_rho_from_p_s
 !+
 !-----------------------------------------------------------------------
 subroutine get_p_from_rho_s(ieos,S,rho,mu,P,temp,niter_out)
- use physcon, only:Rg,mass_proton_cgs
+ use physcon, only:Rg,kboltz
  use io,      only:fatal
  use eos_idealplusrad, only:get_idealgasplusrad_tempfrompres,get_idealplusrad_pres,&
                             get_idealplusrad_tempfromrhoS
@@ -1188,10 +1293,10 @@ subroutine get_p_from_rho_s(ieos,S,rho,mu,P,temp,niter_out)
  real,    intent(inout) :: temp
  real,    intent(out)   :: P
  integer, intent(in)    :: ieos
- real                :: cgsrho,cgspres,cgss
+ integer, intent(out), optional :: niter_out
  real,    parameter  :: eoserr=1e-12
  integer, parameter  :: nitermax = 1000
- integer, intent(out), optional :: niter_out
+ real                :: cgsrho,cgspres,cgss
 
  ! change to cgs unit
  cgsrho = rho*unit_density
@@ -1200,11 +1305,11 @@ subroutine get_p_from_rho_s(ieos,S,rho,mu,P,temp,niter_out)
 
  select case (ieos)
  case (2,5)
-    temp = (cgsrho * exp(mu*cgss*mass_proton_cgs))**(2./3.)
+    temp = (cgsrho * exp(mu*cgss*kboltz/Rg))**(2./3.)
     cgspres = cgsrho*Rg*temp / mu
  case(10)
-    !!! For GR
-    call get_eos_ptemp_from_rhos_mesa_gr(cgsrho,cgss,cgspres,temp)
+    ! cgss is s/kB (see get_entropy) but the GR table lookup takes s as returned by entropy()
+    call get_eos_ptemp_from_rhos_mesa_gr(cgsrho,real(cgss*kboltz),cgspres,temp)
  case (12)
     call get_idealplusrad_tempfromrhoS(cgsrho,cgss,mu,temp,cgspres,niter_out)
  case default
@@ -1213,8 +1318,7 @@ subroutine get_p_from_rho_s(ieos,S,rho,mu,P,temp,niter_out)
  end select
 
  ! check temp
- if (temp > huge(0.)) call fatal('entropy','entropy too large gives infinite temperature:'// &
-                                 ' suggest to reduce C_ent for one dump')
+ if (temp > huge(0.)) call fatal('entropy','entropy too large gives infinite temperature')
 
  ! change back to code unit
  P = cgspres / unit_pressure
@@ -1228,11 +1332,12 @@ end subroutine get_p_from_rho_s
 !-----------------------------------------------------------------------
 subroutine get_u_from_rho_s(ieos,S,rho,u)
  use io,      only:fatal
+ use physcon, only:kboltz
  use units,   only:unit_density,unit_ergg
  use eos_mesa,          only: get_eos_u_from_rhos_mesa_gr
- real,    intent(in)    :: S,rho
- real,    intent(out)   :: u
- integer, intent(in)    :: ieos
+ real,    intent(in)  :: S,rho
+ real,    intent(out) :: u
+ integer, intent(in)  :: ieos
  real                :: cgsrho,cgss, cgsu
 
  ! change to cgs unit
@@ -1241,8 +1346,8 @@ subroutine get_u_from_rho_s(ieos,S,rho,u)
 
  select case (ieos)
  case(10)
-    !!! For GR
-    call get_eos_u_from_rhos_mesa_gr(cgsrho,cgss,cgsu)
+    ! cgss is s/kB (see get_entropy) but the GR table lookup takes s as returned by entropy()
+    call get_eos_u_from_rhos_mesa_gr(cgsrho,real(cgss*kboltz),cgsu)
 
  case default
     cgsu = 0.
@@ -1351,7 +1456,7 @@ subroutine setpolyk(eos_type,iprint,utherm,xyzhi,npart)
        write(iprint,*) 'WARNING! different utherms but run is isothermal'
     endif
 
- case(2,5,22)
+ case(2,5)
 !
 !--ideal gas or polytropic eos
 !  this routine is ONLY called if utherm is NOT stored, so polyk matters
@@ -1464,8 +1569,10 @@ end function eos_outputs_mu
 logical function eos_outputs_gamma(ieos)
  integer, intent(in) :: ieos
 
+ ! true if equationofstate computes gamma as an output (ieos=5 stores
+ ! gamma via update_muGamma from H2 chemistry, but uses it as an input)
  select case(ieos)
- case(5,10,20)
+ case(10,20)
     eos_outputs_gamma = .true.
  case default
     eos_outputs_gamma = .false.
@@ -1499,7 +1606,7 @@ logical function eos_outputs_temp(ieos)
  integer, intent(in) :: ieos
 
  select case(ieos)
- case(21,22)
+ case(21)
     eos_outputs_temp = .true.
  case default
     eos_outputs_temp = eos_is_non_ideal(ieos)
@@ -1527,6 +1634,39 @@ end function eos_works_with_radiation
 
 !-----------------------------------------------------------------------
 !+
+!  Query function for whether the equation of state is compatible
+!  with the GR cons2prim routines
+!+
+!-----------------------------------------------------------------------
+logical function eos_works_with_gr(ieos)
+ integer, intent(in) :: ieos
+
+ select case(ieos)
+ case(2,4,10,11,12)
+    eos_works_with_gr = .true.
+ case default
+    eos_works_with_gr = .false.
+ end select
+
+end function eos_works_with_gr
+
+!-----------------------------------------------------------------------
+!+
+!  Query function for whether total energy should be conserved:
+!  adiabatic eos with no cooling and all heating terms included
+!+
+!-----------------------------------------------------------------------
+logical function eos_conserves_energy()
+ use dim, only:mhd,maxvxyzu
+
+ eos_conserves_energy = (maxvxyzu==4 .and. ieos==2 .and. icooling==0 .and. &
+                         ipdv_heating==1 .and. ishock_heating==1 .and. &
+                         (.not.mhd .or. iresistive_heating==1))
+
+end function eos_conserves_energy
+
+!-----------------------------------------------------------------------
+!+
 !  Query function for whether the equation of state requires
 !  the code to be compiled without a thermal energy variable
 !+
@@ -1535,10 +1675,10 @@ logical function eos_requires_isothermal(ieos)
  integer, intent(in) :: ieos
 
  select case(ieos)
- case(1,3,6,7,8,13,14,21)
+ case(1,3,6,7,8,13,14,26)
     eos_requires_isothermal = .true.
  case default
-    !case(2,5,4,10,11,12,15,16,20,22,23,24,25,9)
+    !case(2,5,4,10,11,12,15,16,20,23,24,25,9)
     eos_requires_isothermal = .false.
  end select
 
@@ -1554,7 +1694,7 @@ logical function eos_allows_shock_and_work(ieos)
  integer, intent(in) :: ieos
 
  select case(ieos)
- case(2,5,10,12,15,16,21,22,24,25)
+ case(2,5,10,12,15,16,21,24,25)
     eos_allows_shock_and_work = .true.
  case default
     eos_allows_shock_and_work = .false.
@@ -1571,7 +1711,7 @@ end function eos_allows_shock_and_work
 logical function eos_requires_polyk(ieos)
  integer, intent(in) :: ieos
 
- eos_requires_polyk = eos_requires_isothermal(ieos) .or. ieos==9
+ eos_requires_polyk = eos_requires_isothermal(ieos) .or. ieos==9 .or. ieos==21
 
 end function eos_requires_polyk
 
@@ -1643,6 +1783,9 @@ subroutine eosinfo(eos_type,iprint)
     endif
  case(3)
     write(iprint,"(/,a,f10.6,a,f10.6)") ' Locally isothermal eq of state (R_sph): cs^2_0 = ',polyk,' qfac = ',qfacdisc
+ case(26)
+    write(iprint,"(/,a,f10.6,a,f10.6)") ' Two-phase eos: cs^2_0 = ',polyk,' qfac = ',qfacdisc
+    write(iprint,"(a,es10.3,2(a,f8.2))") ' warm if rho < ',rho_branch_cgs,' g/cc: T=',T_warm,' K, mu=',mu_warm
  case(5)
     if (maxvxyzu >= 4) then
        write(iprint,"(' Adiabatic equation of state: P = (gamma-1)*rho*u, where gamma & mu depend on the formation of H2')")
@@ -1708,6 +1851,12 @@ subroutine write_headeropts_eos(ieos,hdr,ierr)
     call add_to_rheader(z0,'z0',hdr,ierr)
  endif
 
+ if (ieos==26) then
+    call add_to_rheader(T_warm,'T_warm',hdr,ierr)
+    call add_to_rheader(mu_warm,'mu_warm',hdr,ierr)
+    call add_to_rheader(rho_branch_cgs,'rho_branch_cgs',hdr,ierr)
+ endif
+
 end subroutine write_headeropts_eos
 
 !-----------------------------------------------------------------------
@@ -1750,7 +1899,7 @@ subroutine read_headeropts_eos(ieos,hdr,ierr)
  endif
 
  ierr = 0
- if (ieos==3 .or. ieos==6 .or. ieos==7) then
+ if (ieos==3 .or. ieos==6 .or. ieos==7 .or. ieos==26) then
     if (qfacdisc <= tiny(qfacdisc)) then
        if (id==master) write(iprint,*) 'ERROR: qfacdisc <= 0'
        ierr = 2
@@ -1770,6 +1919,12 @@ subroutine read_headeropts_eos(ieos,hdr,ierr)
     else
        if (id==master .and. iverbose >= 0) write(iprint,*) 'qfacdisc2 = ',qfacdisc2
     endif
+ endif
+
+ if (ieos==26) then
+    call extract('T_warm',T_warm,hdr,ierr)
+    call extract('mu_warm',mu_warm,hdr,ierr)
+    call extract('rho_branch_cgs',rho_branch_cgs,hdr,ierr)
  endif
 
 end subroutine read_headeropts_eos
@@ -1796,6 +1951,7 @@ subroutine write_options_eos(iunit)
  if (.not. (use_krome .or. eos_outputs_mu(ieos) .or. use_var_comp)) then
     call write_inopt(gmw,'mu','mean molecular weight',iunit)
  endif
+ if (ieos == 6) call write_inopt(isink,'isink','sink used as centre of locally isothermal EOS',iunit)
 
  select case(ieos)
  case(8)
@@ -1813,10 +1969,17 @@ subroutine write_options_eos(iunit)
        call write_inopt(X_in,'X','H mass fraction (ignored if variable composition)',iunit)
        call write_inopt(Z_in,'Z','metallicity (ignored if variable composition)',iunit)
     endif
+ case(21)
+    call write_inopt(X_in,'X','H mass fraction (composition of the ionised gas)',iunit)
+    call write_inopt(Z_in,'Z','metallicity (composition of the ionised gas)',iunit)
  case(23)
     call write_options_eos_tillotson(iunit)
  case(25)
-   call write_options_eos_zerotemp(iunit)
+    call write_options_eos_zerotemp(iunit)
+ case(26)
+    call write_inopt(T_warm,'T_warm','temperature of atomic warm neutral background in K',iunit)
+    call write_inopt(mu_warm,'mu_warm','mean molecular weight of atomic warm neutral background',iunit)
+    call write_inopt(rho_branch_cgs,'rho_branch_cgs','density threshold for warm branch in g cm^-3',iunit)
  end select
 
  if (.not.isothermal .and. eos_allows_shock_and_work(ieos)) then
@@ -1824,8 +1987,11 @@ subroutine write_options_eos(iunit)
     call write_inopt(ishock_heating,'ishock_heating','shock heating (0=off, 1=on)',iunit)
     if (mhd) call write_inopt(iresistive_heating,'iresistive_heating','resistive heating (0=off, 1=on)',iunit)
     if (gr) then
-       call write_inopt(ien_type,'ien_type','energy variable (0=auto, 1=entropy, 2=energy, 3=entropy_s)',iunit)
-       if (ien_type == 3) call write_inopt(C_ent,'C_ent','restrict timestep when ds/dt is too large',iunit)
+       if (ien_type_auto) then
+          call write_inopt(0,'ien_type','energy variable (0=auto,1=entropy,2=entropy_s)',iunit)
+       else
+          call write_inopt(ien_type,'ien_type','energy variable (0=auto,1=entropy,2=entropy_s)',iunit)
+       endif
     endif
  endif
 
@@ -1839,7 +2005,7 @@ end subroutine write_options_eos
 subroutine read_options_eos(db,nerr)
  use infile_utils,   only:inopts,read_inopt
  use dim,            only:store_dust_temperature,update_muGamma,compiled_with_mcfost,isothermal,mhd
- use io,             only:fatal
+ use io,             only:error
  use eos_barotropic, only:read_options_eos_barotropic
  use eos_piecewise,  only:read_options_eos_piecewise
  use eos_gasradrec,  only:read_options_eos_gasradrec
@@ -1856,29 +2022,65 @@ subroutine read_options_eos(db,nerr)
     update_muGamma = .true.
  endif
  if (.not.compiled_with_mcfost) then
-    if (.not.isothermal .and. eos_requires_isothermal(ieos)) &
-       call fatal(label,'storing thermal energy but eos choice requires ISOTHERMAL=yes')
+    if (.not.isothermal .and. eos_requires_isothermal(ieos)) then
+       call error(label,'storing thermal energy but eos choice requires ISOTHERMAL=yes')
+       nerr = nerr + 1
+    endif
  endif
 
  call read_inopt(gmw,'mu',db,errcount=nerr,min=0.,default=gmw)
+ if (ieos == 6) call read_inopt(isink,'isink',db,errcount=nerr,min=1,default=isink)
  call read_inopt(X_in,'X',db,errcount=nerr,min=0.,max=1.,default=X_in)
  call read_inopt(Z_in,'Z',db,errcount=nerr,min=0.,max=1.,default=Z_in)
  if (.not.isothermal .and. eos_allows_shock_and_work(ieos)) then
     call read_inopt(ipdv_heating,'ipdv_heating',db,errcount=nerr,min=0,max=1,default=ipdv_heating)
     call read_inopt(ishock_heating,'ishock_heating',db,errcount=nerr,min=0,max=1,default=ishock_heating)
     if (mhd) call read_inopt(iresistive_heating,'iresistive_heating',db,errcount=nerr,min=0,max=1,default=iresistive_heating)
-    call read_inopt(ien_type,'ien_type',db,errcount=nerr,min=0,max=3,default=ien_type)
-    if (ien_type == 3) call read_inopt(C_ent,'C_ent',db,errcount=nerr,min=0.,max=3.,default=C_ent)
+    if (gr) then
+       if (ien_type_auto) ien_type = 0
+       call read_inopt(ien_type,'ien_type',db,errcount=nerr,min=0,max=2,default=ien_type)
+       ien_type_auto = (ien_type == 0)
+       if (ien_type_auto) ien_type = get_auto_ien_type(ieos)
+    endif
  endif
 
  if (ieos== 8) call read_options_eos_barotropic(db,nerr)
  if (ieos== 9) call read_options_eos_piecewise(db,nerr)
  if (ieos==15) call read_options_eos_helmholtz(db,nerr)
  if (ieos==20) call read_options_eos_gasradrec(db,nerr)
+ if (ieos==22) then
+    call error(label,'ieos=22 is replaced by ieos=21 (HII regions)')
+    nerr = nerr + 1
+ endif
  if (ieos==23) call read_options_eos_tillotson(db,nerr)
  if (ieos==25) call read_options_eos_zerotemp(db,nerr)
+ if (ieos==26) then
+    call read_inopt(T_warm,'T_warm',db,errcount=nerr,min=0.,default=T_warm)
+    call read_inopt(mu_warm,'mu_warm',db,errcount=nerr,min=0.1,default=mu_warm)
+    call read_inopt(rho_branch_cgs,'rho_branch_cgs',db,errcount=nerr,min=0.,default=rho_branch_cgs)
+ endif
 
 end subroutine read_options_eos
+
+!-----------------------------------------------------------------------
+!+
+!  automatic choice of the energy variable in GR:
+!  entropy K = P/rho^gamma for an ideal gas, entropy s for
+!  equations of state that are not a simple ideal gas
+!  (gas + radiation, MESA)
+!+
+!-----------------------------------------------------------------------
+pure integer function get_auto_ien_type(eos_type) result(ien)
+ integer, intent(in) :: eos_type
+
+ select case(eos_type)
+ case(10,12)
+    ien = ien_entropy_s
+ case default
+    ien = ien_entropy
+ end select
+
+end function get_auto_ien_type
 
 !------------------------------------------
 !+
@@ -1898,10 +2100,14 @@ subroutine set_defaults_eos
  iresistive_heating = 1
  icooling           = 0
  ien_type           = 0
- if (gr) ien_type   = ien_entropy
- C_ent              = 3.
+ ien_type_auto      = .true.
+ if (gr) ien_type   = get_auto_ien_type(ieos)
  polyk2             = 0. ! only used for ieos=8
  use_var_comp = .false.  ! variable composition
+ T_warm         = 1.42e3
+ mu_warm        = 1.17
+ rho_branch_cgs = 5.0e-19
+
 end subroutine set_defaults_eos
 
 end module eos

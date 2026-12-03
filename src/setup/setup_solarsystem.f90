@@ -81,12 +81,12 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real,              intent(inout) :: massoftype(:)
  real,              intent(inout) :: polyk,gamma,hfact
  real,              intent(inout) :: time
- character(len=20), intent(in)    :: fileprefix
+ character(len=*),  intent(in)    :: fileprefix
  real,              intent(out)   :: vxyzu(:,:)
  integer :: ierr,i,nerr,n_apophis_part,i_apophis_first,i_apophis_last,ierr_spin
  integer, parameter :: iearth = 4  ! Earth sink index when apophis_only=F
  !integer :: values(8),year,month,day
- real    :: period,semia,mtot,dx
+ real    :: period,semia,mtot
  real    :: r_apophis,m_apophis,vol_apophis,rtidal,spsoundmin
  real    :: dr(3),sep_km,sep_re,rperi,rperi_km,rperi_re,ecc,vrel_kms
  real    :: dv(3),spin_axis_resolved(3),torque_align_deg

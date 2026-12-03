@@ -956,6 +956,7 @@ subroutine ptmass_accrete(is,nptmass,xi,yi,zi,hi,pxi,pyi,pzi,fxi,fyi,fzi, &
  ifail     = 0
  icand     = 0
  epartprev = huge(epartprev)
+ if (present(nfaili)) nfaili = ifail
  if (present(listneigh) .and. present(nneigh)) then
     fast_search = .true.
     if (nneigh == 0) return
@@ -1119,7 +1120,7 @@ end subroutine update_ptmass
 !-------------------------------------------------------------------------
 subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,poten,&
                          massoftype,xyzmh_ptmass,pxyzu_ptmass,fxyz_ptmass,fxyz_ptmass_sinksink,dptmass,time)
- use part,          only:ihacc,ihsoft,itbirth,igas,iamtype,get_partinfo,iphase,iactive,maxphase,rhoh, &
+ use part,          only:ihacc,ihsoft,itbirth,igas,iamtype,get_partinfo,iphase,iactive,maxphase,rho, &
                          ispinx,ispiny,ispinz,eos_vars,igasP,igamma,ndptmass,apr_level,aprmassoftype,metrics_ptmass,&
                          isftype,inseed
  use dim,           only:maxp,maxvxyzu,maxptmass,ind_timesteps,use_apr,maxpsph,gr
@@ -1128,7 +1129,9 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
 #ifdef PERIODIC
  use boundary,      only:dxbound,dybound,dzbound
 #endif
- use part,          only:ibin,ibin_wake
+ use part,          only:ibin,twas
+ use timestep,      only:dtmax
+ use timestep_ind,  only:wake_particle
  use neighkdtree,   only:getneigh_pos,leaf_is_active,listneigh=>listneigh_global
  use eos,           only:gamma
  use eos_barotropic,only:gamma_barotropic
@@ -1148,11 +1151,11 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  real,    intent(inout) :: xyzmh_ptmass(:,:),dptmass(ndptmass,maxptmass)
  real,    intent(inout) :: pxyzu_ptmass(:,:),fxyz_ptmass(4,maxptmass),fxyz_ptmass_sinksink(4,maxptmass)
  real,    intent(in)    :: time
- integer(kind=1)    :: iphasei,ibin_wakei,ibin_itest
+ integer(kind=1)    :: iphasei,ibin_wakei,ibin_itest,apr_leveli
  integer            :: nneigh
  integer, parameter :: maxcache      = 12000
  integer, parameter :: nneigh_thresh = 1024 ! approximate epot if neigh>neigh_thresh; (-ve for off)
- real, save :: xyzcache(3,maxcache)
+ real, allocatable, save :: xyzcache(:,:)
  real    :: xi,yi,zi,hi,hi1,hi21,xj,yj,zj,hj1,hj21,xk,yk,zk,hk1
  real    :: rij2,rik2,rjk2,dx,dy,dz
  real    :: vxi,vyi,vzi,dv2,dvx,dvy,dvz,rhomax
@@ -1168,6 +1171,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
 
  ifail       = 0
  ifail_array = 0
+ apr_leveli  = 1_1
  poteni      = 0._4
  potenj_min  = huge(poteni)
 !
@@ -1178,7 +1182,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  if (itest > 0 .and. itest <= npart) then
     iphasei = iphase(itest)
     itype   = iamtype(iphasei)
-    rhomax  = rhoh(xyzh(4,itest),massoftype(itype))
+    rhomax  = rho(itest)
  endif
  call reduceloc_mpi('max',rhomax,id_rhomax)
  ForceCreation = (f_crit_override > 0. .and. rhomax > f_crit_override*rho_crit)
@@ -1201,6 +1205,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
     vyi = pxyzu(2,itest)
     vzi = pxyzu(3,itest)
     iphasei = iphase(itest)
+    if (use_apr) apr_leveli = apr_level(itest)
     divvi = divcurlv(1,itest)
     if (ind_timesteps) ibin_itest = ibin(itest)
     if (gravity) poteni = poten(itest)
@@ -1216,6 +1221,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  call bcast_mpi(vyi,id_rhomax)
  call bcast_mpi(vzi,id_rhomax)
  call bcast_mpi(iphasei,id_rhomax)
+ if (use_apr) call bcast_mpi(apr_leveli,id_rhomax)
  call bcast_mpi(divvi,id_rhomax)
  if (ind_timesteps) call bcast_mpi(ibin_itest,id_rhomax)
  if (gravity) call bcast_mpi(poteni,id_rhomax)
@@ -1235,7 +1241,11 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  else
     itype = igas
  endif
- pmassi = massoftype(itype)
+ if (use_apr) then
+    pmassi = aprmassoftype(itype,apr_leveli)
+ else
+    pmassi = massoftype(itype)
+ endif
  pmassj = massoftype(igas)
  pmassk = pmassj
  itypej = igas
@@ -1243,7 +1253,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  iactivej = .true.
  pmassgas1 = 1.0/pmassj
 
- if (id==id_rhomax) call summary_variable_rhomax(itest,rhoh(hi,pmassi)*real(unit_density),iprint,nptmass)
+ if (id==id_rhomax) call summary_variable_rhomax(itest,rho(itest)*real(unit_density),iprint,nptmass)
 
  if (iverbose >= 1 .and. id==id_rhomax) &
     write(iprint,"(a,i10,a,i2,a)",advance='no') &
@@ -1286,6 +1296,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
 
  ! CHECK 3: all neighbours are all active ( & perform math for checks 4-6)
  ! find neighbours within the checking radius of hcheck
+ if (.not. allocated(xyzcache)) allocate(xyzcache(3,maxcache))
  call getneigh_pos((/xi,yi,zi/),0.,hcheck,listneigh,nneigh,xyzcache,maxcache,leaf_is_active)
  ! determine if we should approximate epot
  calc_exact_epot = .true.
@@ -1293,12 +1304,12 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
 !$omp parallel default(none) &
 !$omp shared(nprocs) &
 !$omp shared(maxp,maxphase,npart,maxpsph) &
-!$omp shared(nneigh,listneigh,xyzh,xyzcache,pxyzu,massoftype,iphase,pmassgas1,calc_exact_epot,hcheck2,eos_vars) &
+!$omp shared(nneigh,listneigh,xyzh,xyzcache,pxyzu,massoftype,iphase,pmassgas1,calc_exact_epot,hcheck2,eos_vars,rho) &
 !$omp shared(itest,id,id_rhomax,ifail,xi,yi,zi,hi,vxi,vyi,vzi,hi1,hi21,itype,pmassi,ieos,gamma,poten) &
 #ifdef PERIODIC
 !$omp shared(dxbound,dybound,dzbound) &
 #endif
-!$omp shared(ibin_wake,ibin_itest,apr_level,aprmassoftype) &
+!$omp shared(ibin,twas,ibin_itest,time,dtmax,apr_level,aprmassoftype) &
 !$omp private(n,j,xj,yj,zj,hj1,hj21,psoftj,rij2,nk,k,xk,yk,zk,hk1,psoftk,rjk2,psofti,rik2) &
 !$omp private(dx,dy,dz,dvx,dvy,dvz,dv2,isgasj,isdustj) &
 !$omp private(rhoj,q2i,qi,fsoft,rcrossvx,rcrossvy,rcrossvz,radxy2,radyz2,radxz2) &
@@ -1342,7 +1353,9 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
     if (rij2 < hcheck2) then
 
        if (ind_timesteps) then
-          ibin_wake(j) = max(ibin_wake(j),ibin_itest)
+          ! wake j now into the bin of the candidate, so that it is active at the next step
+          ! of the candidate, i.e. the next time the candidate can be tested
+          call wake_particle(ibin(j),twas(j),ibin_itest,time,dtmax)
           if (.not.iactivej .or. ifail==inosink_active) then
              ifail = inosink_active
              cycle over_neigh
@@ -1377,7 +1390,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
 
        ! thermal energy (for gas only)
        if (itypej==igas) then
-          rhoj = rhoh(xyzh(4,j),pmassj)
+          rhoj = rho(j)
           if (maxvxyzu >= 4) then
              etherm = etherm + pmassj*pxyzu(4,j)
           else
@@ -1707,7 +1720,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  ! print details to file, if requested
  if (record_created) then
     write(iscfile,'(es18.10,1x,3(i18,1x),8(es18.9,1x),8(i18,1x))') &
-       time,nptmass+1,itest,nneigh_act,rhoh(hi,pmassi),divvi,alpha_grav,alphabeta_grav,etot,epot,ekin,etherm,ifail_array
+       time,nptmass+1,itest,nneigh_act,real(rho(itest)),divvi,alpha_grav,alphabeta_grav,etot,epot,ekin,etherm,ifail_array
     call flush(iscfile)
  endif
 
@@ -2631,7 +2644,7 @@ subroutine write_options_ptmass(iunit)
     call write_inopt(r_neigh, 'r_neigh', 'searching radius to detect subgroups', iunit)
  endif
  if (use_sinktree) then
-    call write_inopt(use_regnbody, 'use_sinktree', 'allow ptmasses to be pushed in the kd-tree', iunit)
+    call write_inopt(use_sinktree,'use_sinktree','allow ptmasses to be pushed in the kd-tree',iunit)
  endif
 
 end subroutine write_options_ptmass
@@ -2642,7 +2655,7 @@ end subroutine write_options_ptmass
 !+
 !-----------------------------------------------------------------------
 subroutine read_options_ptmass(db,nerr)
- use io,           only:warning,fatal
+ use io,           only:warning,error
  use subgroup,     only:r_neigh
  use dim,          only:use_sinktree
  use infile_utils, only:inopts,read_inopt
@@ -2678,7 +2691,10 @@ subroutine read_options_ptmass(db,nerr)
 
  if (icreate_sinks==1 .and. r_crit < 2.0*h_acc) call warning(label,'Strongly suggest r_crit >= 2.0*h_acc')
 
- if (f_crit_override > 0. .and. f_crit_override < 10. ) call fatal(label,'Give star formation a chance! Reset to > 10')
+ if (f_crit_override > 0. .and. f_crit_override < 10. ) then
+    call error(label,'Give star formation a chance! Reset to > 10')
+    nerr = nerr + 1
+ endif
  if (f_crit_override > 0.) l_crit_override = .true.
 
  if (icreate_sinks==1 .and. r_merge_uncond < 2.0*h_acc) call warning(label,'Strongly suggest r_merge_uncond >= 2.0*h_acc')

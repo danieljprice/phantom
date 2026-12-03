@@ -14,9 +14,10 @@ module testsetstar
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: checksetup, datafiles, dim, eos, io, mpidomain, options,
-!   part, physcon, radiation_utils, readwrite_mesa, relaxstar, setstar,
-!   setstar_utils, sortutils, table_utils, testutils, units
+! :Dependencies: checksetup, datafiles, dim, eos, infile_utils, io,
+!   mpidomain, options, part, physcon, radiation_utils, readwrite_aton,
+!   readwrite_mesa, relaxstar, rho_profile, setstar, setstar_utils,
+!   sortutils, table_utils, testutils, units, vectorutils
 !
  use testutils, only:checkval,update_test_scores
  implicit none
@@ -45,6 +46,14 @@ subroutine test_setstar(ntests,npass)
 
  ! test the get_mass_coordinate routine in relax_star
  call test_get_mass_coord(ntests,npass)
+ call test_spin_options(ntests,npass)
+ call test_convective_stability(ntests,npass)
+
+ ! test that the regridded softened core ends exactly at the core radius
+ call test_regrid_core(ntests,npass)
+
+ ! test that a star moved onto a circular orbit is set corotating
+ call test_shift_star_corotate(ntests,npass)
 
  ! test polytrope
  if (.not. do_radiation) call test_polytrope(ntests,npass)
@@ -55,7 +64,107 @@ subroutine test_setstar(ntests,npass)
  ! test white dwarf
  call test_whitedwarf(ntests,npass)
 
+ ! test reading and writing ATON stellar profiles
+ call test_read_aton(ntests,npass)
+
 end subroutine test_setstar
+
+!-----------------------------------------------------------------------
+!+
+!   Check that the uniform grid in the softened core ends exactly at the
+!   requested core radius, with the profile interpolated there, and that
+!   only the original grid points outside the core radius are retained.
+!   Profiles are linear in r, so linear interpolation is exact
+!+
+!-----------------------------------------------------------------------
+subroutine test_regrid_core(ntests,npass)
+ use setsoftenedcore, only:calc_regrid_core
+ use table_utils,     only:linspace
+ use io,              only:id,master
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: npts = 10, Ncore = 100
+ real,    parameter :: rc_test(2) = (/4.6e10,4.e10/)  ! between grid points (nearer 5e10), and on a grid point
+ character(len=*), parameter :: label(2) = (/'rc between grid points','rc on a grid point    '/)
+ real, allocatable :: r2(:),den2(:),pres2(:),m2(:),X2(:),Y2(:),mu2(:)
+ real    :: r1(npts),den1(npts),pres1(npts),m1(npts),X1(npts),Y1(npts),mu1(npts),rc,frac
+ integer :: i,nfail(7)
+
+ if (id==master) write(*,"(/,a,/)") '--> testing regrid of softened core'
+
+ call linspace(r1,1.e10,1.e11)
+ call linspace(den1,9.,0.)
+ call linspace(pres1,2.,20.)
+ call linspace(m1,3.,30.)
+ call linspace(X1,0.74,0.65)
+ call linspace(Y1,0.24,0.33)
+ call linspace(mu1,0.62,0.8)
+
+ do i=1,size(rc_test)
+    rc = rc_test(i)
+    frac = (rc - r1(1))/(r1(npts) - r1(1))  ! fractional position of rc along the linear profiles
+    call calc_regrid_core(Ncore,rc,r1,den1,pres1,m1,X1,Y1,mu1,r2,den2,pres2,m2,X2,Y2,mu2)
+    nfail = 0
+    call checkval(size(r2),Ncore+count(r1 > rc),0,nfail(1),'number of points, '//trim(label(i)))
+    call checkval(r2(Ncore),rc,0.,nfail(2),'core grid ends at rc, '//trim(label(i)))
+    call checkval(den2(Ncore),9.*(1.-frac),1.e-14,nfail(3),'density at rc, '//trim(label(i)))
+    call checkval(m2(Ncore),3.+27.*frac,1.e-14,nfail(4),'mass at rc, '//trim(label(i)))
+    call checkval(mu2(Ncore),0.62+0.18*frac,1.e-14,nfail(5),'mu at rc, '//trim(label(i)))
+    call checkval(count(r1 > rc),r2(Ncore+1:),pack(r1,r1 > rc),0.,nfail(6),'envelope points retained, '//trim(label(i)))
+    call checkval(count(r2(2:) <= r2(1:size(r2)-1)),0,0,nfail(7),'radius increasing, '//trim(label(i)))
+    call update_test_scores(ntests,nfail,npass)
+ enddo
+
+end subroutine test_regrid_core
+
+!-----------------------------------------------------------------------
+!+
+!   Check that shift_star with corotate puts a star into rigid rotation
+!   with its orbit: on a circular orbit v = omega x r for every particle,
+!   so the star spins the same way as it orbits, and on an eccentric orbit
+!   the star keeps its full orbital velocity (including the radial part),
+!   v = v0 + omega x (r - x0)
+!+
+!-----------------------------------------------------------------------
+subroutine test_shift_star_corotate(ntests,npass)
+ use setstar,     only:shift_star
+ use vectorutils, only:cross_product3D
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: np = 3
+ integer :: i,npartoftype(1),nfail(2)
+ real    :: xyz0(3,np),xyz(3,np),vxyz(3,np),vexact(3,np),x0(3),v0(3),omega(3),dv(3)
+
+ ! particles at the centre and around it, initially at rest
+ xyz0(:,1) = (/0.,0.,0./)
+ xyz0(:,2) = (/0.1,0.,0./)
+ xyz0(:,3) = (/0.,0.2,-0.1/)
+ npartoftype = np
+ xyz  = xyz0
+ vxyz = 0.
+
+ ! circular orbit at radius 2 with speed 1, so omega = (0,0,1/2)
+ x0 = (/2.,0.,0./)
+ v0 = (/0.,1.,0./)
+ omega = (/0.,0.,0.5/)
+ call shift_star(np,npartoftype,xyz,vxyz,x0,v0,corotate=.true.)
+ do i=1,np
+    call cross_product3D(omega,xyz(:,i),vexact(:,i))
+ enddo
+ call checkval(3*np,reshape(vxyz,(/3*np/)),reshape(vexact,(/3*np/)),epsilon(0.),nfail(1),'v = omega x r for corotating star')
+
+ ! eccentric orbit: same position and angular momentum, so the same omega, plus a radial velocity
+ xyz  = xyz0
+ vxyz = 0.
+ v0 = (/0.3,1.,0./)
+ call shift_star(np,npartoftype,xyz,vxyz,x0,v0,corotate=.true.)
+ do i=1,np
+    call cross_product3D(omega,xyz(:,i)-x0,dv)
+    vexact(:,i) = v0 + dv
+ enddo
+ call checkval(3*np,reshape(vxyz,(/3*np/)),reshape(vexact,(/3*np/)),epsilon(0.),nfail(2),&
+               'v = v0 + omega x (r - x0) on eccentric orbit')
+ call update_test_scores(ntests,nfail,npass)
+
+end subroutine test_shift_star_corotate
 
 !-----------------------------------------------------------------------
 !+
@@ -65,16 +174,18 @@ end subroutine test_setstar
 !-----------------------------------------------------------------------
 subroutine test_get_mass_coord(ntests,npass)
  use sortutils,     only:r2func,find_rank
- use part,          only:xyzh,massoftype,igas,iorder=>ll
+ use part,          only:xyzh,massoftype,igas,init_part
  use setstar_utils, only:get_mass_coord
  use table_utils,   only:linspace
  use testutils,     only:checkvalbuf,checkvalbuf_end
  integer, intent(inout) :: ntests,npass
  real,    allocatable   :: mass_enclosed_r(:)
+ integer, allocatable :: iorder(:)
  integer :: i,i1,itest,np,nfail(1),ncheck
  real    :: massri,errmax,x0(3)
  real, parameter :: tol = 1.e-14
 
+ call init_part()
  i1 = 10  ! start at non-zero offset to check this
  np = 100
  x0 = 0.
@@ -129,6 +240,92 @@ end subroutine test_get_mass_coord
 
 !-----------------------------------------------------------------------
 !+
+!   Unit tests of the convective stability check: with an ideal gas
+!   (gamma=5/3), polytropes with n >= 3/2 are stable (n=3/2 is neutrally
+!   stable, i.e. isentropic) while n < 3/2 (e.g. n=1) is unstable everywhere
+!+
+!-----------------------------------------------------------------------
+subroutine test_convective_stability(ntests,npass)
+ use setstar_utils, only:check_convective_stability
+ use rho_profile,   only:rho_polytrope,calc_mass_enc
+ use units,         only:set_units
+ use physcon,       only:solarr,solarm
+ use io,            only:id,master
+ use eos,           only:gamma
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: ng = 5000, ieos = 2
+ real,    parameter :: gamma_poly(3) = (/5./3.,3./2.,2./)  ! not n=3, for which rho_polytrope cannot rescale the mass
+ integer, parameter :: nunstable_exact(3) = (/0,0,1/)
+ character(len=*), parameter :: label(3) = (/'n=3/2','n=2  ','n=1  '/)
+ real    :: r(ng),den(ng),pres(ng),mu(ng),X(ng),Y(ng),m(ng),polyk,mstar,rstar,rinner,gamma_old
+ integer :: i,npts,nunstable,nfail(2)
+
+ if (id==master) write(*,"(/,a,/)") '--> testing convective stability check'
+ call set_units(dist=solarr,mass=solarm,G=1.d0)
+
+ gamma_old = gamma
+ gamma = 5./3.  ! adiabatic index of the ideal gas equation of state
+ mu = 0.6
+ X  = 0.7
+ Y  = 0.28
+ do i=1,size(gamma_poly)
+    mstar = 1.
+    rstar = 1.
+    polyk = 1.
+    call rho_polytrope(gamma_poly(i),polyk,mstar,r,den,npts,set_polyk=.true.,Rstar=rstar)
+    pres(1:npts) = polyk*den(1:npts)**gamma_poly(i)
+    call calc_mass_enc(npts,r,den,mtab=m(1:npts))
+    call check_convective_stability(ieos,r(1:npts),den(1:npts),pres(1:npts),&
+                                    mu(1:npts),X(1:npts),Y(1:npts),m(1:npts),0.,nunstable,rinner)
+
+    nfail = 0
+    call checkval(nunstable,nunstable_exact(i),0,nfail(1),'number of unstable regions for '//trim(label(i))//' polytrope')
+    if (nunstable > 0) call checkval(rinner,0.,0.,nfail(2),'unstable from centre for '//trim(label(i))//' polytrope')
+    call update_test_scores(ntests,nfail,npass)
+ enddo
+ gamma = gamma_old
+
+end subroutine test_convective_stability
+
+!-----------------------------------------------------------------------
+!+
+!   Check signed spin periods and backwards-compatible setup files
+!+
+!-----------------------------------------------------------------------
+subroutine test_spin_options(ntests,npass)
+ use infile_utils, only:inopts
+ use setstar, only:star_t,set_defaults_star,read_options_star
+ use units, only:set_units,in_code_units
+ use physcon, only:solarm,solarr
+ integer, intent(inout) :: ntests,npass
+ type(star_t) :: star
+ type(inopts) :: db(5)
+ integer :: i,nerr,nfailed(2)
+ character(len=20), parameter :: periods(*) = [character(len=20) :: &
+    '24 hr','-24 hr','0 hr','24 rsun','invalid','NaN hr','Inf hr']
+
+ call set_units(dist=solarr,mass=solarm,G=1.d0)
+ db(1:4) = [inopts('iprofile1','2',.false.),inopts('np1','1000',.false.), &
+            inopts('Mstar1','1*msun',.false.),inopts('Rstar1','1*rsun',.false.)]
+ call set_defaults_star(star)
+ nerr = 0
+ call read_options_star(star,db(1:4),nerr,label='1')
+ call checkval(nerr,0,0,nfailed(1),'legacy setup needs no spin period')
+ call checkval(in_code_units(star%spin_period,nerr),0.,0.,nfailed(2),'default star has no spin')
+ call update_test_scores(ntests,nfailed,npass)
+ do i=1,size(periods)
+    call set_defaults_star(star)
+    db(5) = inopts('spin_period1',periods(i),.false.)
+    nerr = 0
+    call read_options_star(star,db,nerr,label='1')
+    call checkval(nerr,merge(0,1,i<=3),0,nfailed(1),'spin period validation: '//trim(periods(i)))
+    call update_test_scores(ntests,nfailed(1:1),npass)
+ enddo
+
+end subroutine test_spin_options
+
+!-----------------------------------------------------------------------
+!+
 !   test that we can successfully relax a polytrope
 !   and that the profile matches the analytic solution
 !+
@@ -136,19 +333,20 @@ end subroutine test_get_mass_coord
 subroutine test_polytrope(ntests,npass)
  use io,        only:id,master,iverbose
  use part,      only:npart,npartoftype,xyzh,vxyzu,eos_vars,rad,massoftype,hfact,&
-                     xyzmh_ptmass,vxyz_ptmass,nptmass
+                     xyzmh_ptmass,vxyz_ptmass,nptmass,apr_level
+ use dim,       only:use_apr
  use mpidomain, only:i_belong
  use options,   only:ieos
  use physcon,   only:solarr,solarm,pi
  use eos,       only:gamma,X_in,Z_in,polyk
  use setstar,   only:star_t,set_star,set_defaults_star,ipoly
- use units,     only:set_units
+ use units,     only:set_units,in_code_units
  use checksetup, only:check_setup
  integer, intent(inout) :: ntests,npass
  type(star_t) :: star
- real :: rhozero,rmserr,ekin,x0(3)
+ real :: rhozero,rmserr,ekin,x0(3),v0(3),omega,velocity_error,jz,nbase
  integer(kind=8) :: ntot
- integer :: ierr,nfail(1),i,nerror,nwarn
+ integer :: ierr,nfail(1),i,j,i1,nerror,nwarn
 
  npart = 0
  npartoftype = 0
@@ -163,16 +361,25 @@ subroutine test_polytrope(ntests,npass)
  star%iprofile = ipoly  ! a polytrope
  star%np = 1000
  x0 = 0.
- ! do this test twice, to check the second star relaxes...
- do i=1,2
-    if (i==2) x0 = [3.,0.,0.]
+ v0 = 0.
+ ! Also relax prograde and retrograde stars after an existing star.
+ do i=1,3
+    if (i > 1) then
+       x0 = [3.*(i-1),0.,0.]
+       v0 = [0.2,-0.1,0.3]
+       star%spin_period = '24 hr'
+       if (i==3) star%spin_period = '-24 hr'
+    endif
+    omega = 0.
+    if (i > 1) omega = 2.*pi/in_code_units(star%spin_period,ierr)
+    i1 = npart
 
     call set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
                npart,npartoftype,massoftype,hfact,&
                xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
                relax=.true.,use_var_comp=.false.,write_rho_to_file=.false.,&
                rhozero=rhozero,npart_total=ntot,mask=i_belong,ierr=ierr,&
-               write_files=.false.,density_error=rmserr,energy_error=ekin,x0=x0)
+               write_files=.false.,density_error=rmserr,energy_error=ekin,x0=x0,v0=v0)
 
     call checkval(ierr,0,0,nfail(1),'set_star runs with ierr = 0')
     call update_test_scores(ntests,nfail,npass)
@@ -195,9 +402,28 @@ subroutine test_polytrope(ntests,npass)
 
     call checkval(ekin,0.,1e-7,nfail(1),'ekin/epot < 1.e-7')
     call update_test_scores(ntests,nfail,npass)
+    velocity_error = 0.
+    jz = 0.
+    do j=i1+1,npart
+       velocity_error = max(velocity_error,abs(vxyzu(1,j)-v0(1)+omega*(xyzh(2,j)-x0(2))), &
+                            abs(vxyzu(2,j)-v0(2)-omega*(xyzh(1,j)-x0(1))),abs(vxyzu(3,j)-v0(3)))
+       jz = jz + (xyzh(1,j)-x0(1))*(vxyzu(2,j)-v0(2)) - (xyzh(2,j)-x0(2))*(vxyzu(1,j)-v0(1))
+    enddo
+    call checkval(velocity_error,0.,1.e-12,nfail(1),'physical spin and bulk velocity after relaxation')
+    call update_test_scores(ntests,nfail,npass)
+    if (i > 1) then
+       call checkval(jz*omega > 0.,.true.,nfail(1),'spin angular momentum has requested sign')
+       call update_test_scores(ntests,nfail,npass)
+    endif
  enddo
 
- call checkval(npart,2*star%np,0,nfail(1),'np = 2000')
+ if (use_apr) then
+    ! each particle at level l is one of 2**(l-1) children of an original particle
+    nbase = sum(0.5**(apr_level(1:npart)-1))
+    call checkval(nint(nbase),3*star%np,0,nfail(1),'np = 3000 before refinement')
+ else
+    call checkval(npart,3*star%np,0,nfail(1),'np = 3000')
+ endif
  call update_test_scores(ntests,nfail,npass)
 
 end subroutine test_polytrope
@@ -209,17 +435,137 @@ end subroutine test_polytrope
 !+
 !-----------------------------------------------------------------------
 subroutine test_redsupergiant(ntests,npass)
+ use eos,     only:gmw,X_in,Z_in,irecomb
+ use setstar, only:star_t,set_defaults_star
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: ieos_list(4) = (/2,12,10,20/)  ! ideal gas, gas+rad, MESA, gas+rad+recombination
+ type(star_t) :: star
+
+ gmw     = 0.61821
+ X_in    = 0.698
+ Z_in    = 1.-X_in-0.287
+ irecomb = 0
+ call set_defaults_star(star)
+ star%isinkcore = .true.
+ star%hsoft     = '9.25'
+ star%hacc      = '0.0'
+ star%mcore     = '3.8405'
+ call test_relax_mesa_star(ntests,npass,'lau22.data','red supergiant',star,ieos_list,100,0.04)
+
+end subroutine test_redsupergiant
+
+!-----------------------------------------------------------------------
+!+
+!   test that we can successfully relax a white dwarf with the
+!   Helmholtz and zero temperature equations of state (Ali Pourmand)
+!+
+!-----------------------------------------------------------------------
+subroutine test_whitedwarf(ntests,npass)
+ use eos,     only:X_in,Z_in
+ use setstar, only:star_t,set_defaults_star
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: ieos_list(2) = (/15,25/)  ! Helmholtz, zero temperature
+ type(star_t) :: star
+
+ X_in = 0.
+ Z_in = 1.
+ call set_defaults_star(star)
+ call test_relax_mesa_star(ntests,npass,'pourmandwd.data','white dwarf',star,ieos_list,1500,0.05)
+
+end subroutine test_whitedwarf
+
+!-----------------------------------------------------------------------
+!+
+!   test reading an ATON stellar profile (0.814 Msun AGB star) against
+!   values in the file, and that write_aton/read_aton is a round trip.
+!   Skipped if the profile is not found.
+!+
+!-----------------------------------------------------------------------
+subroutine test_read_aton(ntests,npass)
+ use io,             only:id,master,warning
+ use datafiles,      only:find_phantom_datafile
+ use readwrite_aton, only:read_aton,write_aton
+ use physcon,        only:solarm
+ integer, intent(inout) :: ntests,npass
+ character(len=*), parameter :: profile = 'ATONStar.txt'
+ character(len=120) :: filepath,fileout
+ real, parameter :: tol = 1.e-14
+ real, allocatable :: r(:),den(:),pres(:),temp(:),en(:),m(:),Xfrac(:),Yfrac(:),mu(:)
+ real, allocatable :: r2(:),den2(:),pres2(:),temp2(:),en2(:),m2(:),Xfrac2(:),Yfrac2(:),mu2(:)
+ real    :: Mstar,Mstar2
+ integer :: ierr,ierr_del,n,iunit,nfail(9)
+ logical :: iexist
+
+ if (id==master) write(*,"(/,a,/)") '--> testing read of ATON stellar profile'
+ filepath = find_phantom_datafile(profile,'star_data_files/aton')
+ inquire(file=trim(filepath),exist=iexist)
+ if (.not.iexist) then
+    call warning('test_setstar',profile//' not found, skipping ATON reader test')
+    return
+ endif
+
+ ! read profile in cgs units and compare to the first (centre) and last (surface) rows of the file
+ call read_aton(filepath,den,r,pres,m,en,temp,0.7,0.02,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits=.true.)
+ nfail = 0
+ call checkval(ierr,0,0,nfail(1),'read_aton error code')
+ call update_test_scores(ntests,nfail(1:1),npass)
+ if (ierr /= 0) return
+ n = size(r)
+ call checkval(n,3910,0,nfail(1),'number of rows read from '//profile)
+ call checkval(real(Mstar/solarm),8.12039437e-1,tol,nfail(2),'stellar mass')
+ call checkval(r(1),3.27413918e5,tol,nfail(3),'central radius')
+ call checkval(den(1),2.14646095e6,tol,nfail(4),'central density')
+ call checkval(pres(1),8.45420888e22,tol,nfail(5),'central pressure')
+ call checkval(temp(n),2.51499584e3,tol,nfail(6),'surface temperature')
+ call checkval(Xfrac(n),7.02133193e-1,tol,nfail(7),'surface hydrogen mass fraction')
+ call checkval(mu(n),1.31212579,tol,nfail(8),'surface mean molecular weight')
+ call checkval(count(r(2:n) <= r(1:n-1) .or. m(2:n) < m(1:n-1)),0,0,nfail(9),'r and m increase outwards')
+ call update_test_scores(ntests,nfail,npass)
+
+ ! write the profile and read it back, using a separate file on each MPI rank
+ write(fileout,"(a,i0,a)") 'test_aton_profile_',id,'.txt'
+ call write_aton(fileout,m,pres,temp,r,den,en,Xfrac,Yfrac,mu=mu)
+ call read_aton(fileout,den2,r2,pres2,m2,en2,temp2,0.7,0.02,Xfrac2,Yfrac2,mu2,Mstar2,ierr,cgsunits=.true.)
+ open(newunit=iunit,file=fileout,status='old',iostat=ierr_del)
+ if (ierr_del==0) close(iunit,status='delete')
+ nfail = 0
+ call checkval(ierr,0,0,nfail(1),'read_aton error code after write_aton')
+ call update_test_scores(ntests,nfail(1:1),npass)
+ if (ierr /= 0) return
+ call checkval(size(r2),n,0,nfail(1),'number of rows after write/read')
+ call update_test_scores(ntests,nfail(1:1),npass)
+ if (size(r2) /= n) return
+ call checkval(n,m2,m,tol,nfail(1),'mass after write/read')
+ call checkval(n,r2,r,tol,nfail(2),'radius after write/read')
+ call checkval(n,den2,den,tol,nfail(3),'density after write/read')
+ call checkval(n,pres2,pres,tol,nfail(4),'pressure after write/read')
+ call checkval(n,temp2,temp,tol,nfail(5),'temperature after write/read')
+ call checkval(n,en2,en,tol,nfail(6),'internal energy after write/read')
+ call checkval(n,Xfrac2,Xfrac,tol,nfail(7),'hydrogen after write/read')
+ call checkval(n,Yfrac2,Yfrac,tol,nfail(8),'helium after write/read')
+ call checkval(n,mu2,mu,tol,nfail(9),'mean molecular weight after write/read')
+ call update_test_scores(ntests,nfail,npass)
+
+end subroutine test_read_aton
+
+!-----------------------------------------------------------------------
+!+
+!   set up and relax a star from a MESA profile with each of the
+!   requested equations of state, and check the relaxed star matches
+!   the profile. Skipped if the profile is not found.
+!+
+!-----------------------------------------------------------------------
+subroutine test_relax_mesa_star(ntests,npass,profile,label,star,ieos_list,maxits_in,tol_relax)
  use io,        only:id,master,iverbose,warning
  use dim,       only:do_radiation
  use datafiles, only:find_phantom_datafile
  use part,      only:init_part,npart,npartoftype,xyzh,vxyzu,eos_vars,rad,massoftype,hfact,&
-                     xyzmh_ptmass,vxyz_ptmass,nptmass,rhoh,igas,igasP,imu,iX,iZ,iradxi,&
-                     eos_vars,itemp
+                     xyzmh_ptmass,vxyz_ptmass,nptmass,rho,iradxi,itemp
  use mpidomain, only:i_belong
  use options,   only:ieos
  use physcon,   only:solarr,solarm
- use eos,       only:init_eos,gamma,gmw,X_in,Z_in,irecomb,eos_works_with_radiation
- use setstar,   only:star_t,set_star,set_defaults_star,imesa,ierr_radiation_conflict
+ use eos,       only:init_eos,gamma,X_in,Z_in,eos_works_with_radiation
+ use setstar,   only:star_t,set_star,imesa,ierr_radiation_conflict
  use units,     only:set_units
  use relaxstar, only:maxits
  use checksetup,  only:check_setup
@@ -227,20 +573,22 @@ subroutine test_redsupergiant(ntests,npass)
  use table_utils, only:yinterp
  use readwrite_mesa,  only:read_mesa
  use radiation_utils, only:Trad_from_radxi
- integer, intent(inout) :: ntests,npass
- type(star_t) :: star
+ integer,          intent(inout) :: ntests,npass
+ character(len=*), intent(in)    :: profile,label
+ type(star_t),     intent(inout) :: star
+ integer,          intent(in)    :: ieos_list(:),maxits_in
+ real,             intent(in)    :: tol_relax
+ real, parameter :: tolprof = 0.05
  character(len=500) :: filepath
- real :: rhozero,rmserr,rmserr_mu,rmserr_X,rmserr_Z,ekin,x0(3),errmax(2)
- real :: Mstar,tolprof,tolcomposition,rhoj,rhoj_mesa,rj,Tgas,Trad
+ real :: rhozero,rmserr,ekin,errmax(2),Mstar,rhoj,rhoj_mesa,rhomax,rj,Tgas,Trad
  integer(kind=8) :: ntot
  integer :: ierr,nfail(2),ncheck(2),i,j,nerror,nwarn,iunit,expected_error
- logical :: relax_star,var_comp
- real, allocatable :: r(:),den(:),pres(:),temp(:),en(:),mtab(:),Xfrac(:),Yfrac(:),Zfrac(:),mu(:)
+ real, allocatable :: r(:),den(:),pres(:),temp(:),en(:),mtab(:),Xfrac(:),Yfrac(:),mu(:)
 
- filepath = find_phantom_datafile('lau22.data','star_data_files')
+ filepath = find_phantom_datafile(profile,'star_data_files')
  open(newunit=iunit,file=filepath,status="old",iostat=ierr)
  if (ierr /= 0) then
-    call warning('test_setstar','lau22.data not found, skipping red supergiant test')
+    call warning('test_setstar',trim(profile)//' not found, skipping '//trim(label)//' test')
     return
  else
     close(unit=iunit)
@@ -249,53 +597,29 @@ subroutine test_redsupergiant(ntests,npass)
  iverbose = 0
  call set_units(dist=solarr,mass=solarm,G=1.d0)
  gamma = 5./3.
- gmw = 0.61821
- X_in = 0.698
- Z_in = 1.-X_in-0.287
- irecomb = 0
- relax_star = .true.
- maxits = 100
- var_comp = .false.
- call set_defaults_star(star)
- star%isinkcore   = .true.
- star%hsoft          = '9.25'
- star%hacc           = '0.0'
- star%mcore          = '3.8405'
- star%np             = 10000
- star%input_profile  = trim(filepath)
- star%iprofile = imesa
- x0 = 0.
+ maxits = maxits_in
+ star%np            = 10000
+ star%input_profile = trim(filepath)
+ star%iprofile      = imesa
 
  nfail = 0; ncheck = 0; errmax = 0.
- tolprof = 0.08
- tolcomposition = 0.08
-
  call read_mesa(filepath,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
- Zfrac = 1.-Xfrac-Yfrac
 
- do i=1,4
+ do i=1,size(ieos_list)
     call init_part()
-    if (i==1) then  ! ideal gas EoS
-       ieos = 2
-    elseif (i==2) then  ! ideal gas + radiation EoS
-       ieos = 12
-    elseif (i==3) then  ! MESA EoS
-       ieos = 10
-    elseif (i==4) then  ! Gas + radiation + recombination energy EoS
-       ieos = 20
-    elseif (i==5) then  ! ideal gas + radiation EoS, with variable composition
-       ieos = 12
-       var_comp = .true.
-    endif
-
-    if (id==master) write(*,"(/,a,i2/)") '--> Testing ieos = ',ieos
+    ieos = ieos_list(i)
+    if (id==master) write(*,"(/,a,i2/)") '--> Testing '//trim(label)//' with ieos = ',ieos
     call init_eos(ieos,ierr)
+    if (ierr /= 0) then  ! e.g. eos tables not available
+       call warning('test_setstar','could not initialise eos, skipping '//trim(label)//' test',var='ieos',ival=ieos)
+       cycle
+    endif
 
     rmserr = 0.
     call set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
                npart,npartoftype,massoftype,hfact,&
                xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
-               relax=relax_star,use_var_comp=var_comp,write_rho_to_file=.false.,&
+               relax=.true.,use_var_comp=.false.,write_rho_to_file=.false.,&
                rhozero=rhozero,npart_total=ntot,mask=i_belong,ierr=ierr,&
                write_files=.false.,density_error=rmserr,energy_error=ekin)
 
@@ -312,166 +636,39 @@ subroutine test_redsupergiant(ntests,npass)
     call checkval(nerror+nwarn,0,0,nfail(1),'no errors or warnings')
     call update_test_scores(ntests,nfail,npass)
 
-    call checkval(rmserr,0.0,0.04,nfail(1),'error in density profile')
+    call checkval(rmserr,0.0,tol_relax,nfail(1),'error in density profile')
     call update_test_scores(ntests,nfail,npass)
 
     call checkval(ekin,0.,5e-6,nfail(1),'ekin/epot < 1.e-7')
     call update_test_scores(ntests,nfail,npass)
 
     rmserr = 0.
-    rmserr_mu = 0.
-    rmserr_X = 0.
-    rmserr_Z = 0.
+    rhomax = 0.
     do j=1,npart
        rj = sqrt(dot_product(xyzh(1:3,j),xyzh(1:3,j)))
-       rhoj = rhoh(xyzh(4,j),massoftype(igas))
+       rhoj = rho(j)
        rhoj_mesa = yinterp(den,r,rj)
-       rmserr = rmserr + (1-rhoj/rhoj_mesa)**2
+       rmserr = rmserr + (rhoj - rhoj_mesa)**2
+       rhomax = max(rhomax,rhoj_mesa)
 
        if (do_radiation) then
           Trad = Trad_from_radxi(rhoj, rad(iradxi,j))
           Tgas = eos_vars(itemp,j)
           call checkvalbuf(Trad/Tgas,1.,1e-15,'Trad/Tgas = 1 for radiative star',nfail(2),ncheck(2),errmax(2),use_rel_tol=.true.)
        endif
-
-       if (i==5) then  ! calculate rms error in mu, X, Z, not implemented yet
-          rmserr_mu = rmserr_mu + (1-abs(eos_vars(imu,j)/yinterp(mu,r,rj)))**2
-          rmserr_X = rmserr_X + (1-abs(eos_vars(iX,j)/yinterp(Xfrac,r,rj)))**2
-          rmserr_Z = rmserr_Z + (1-abs(eos_vars(iZ,j)/yinterp(Zfrac,r,rj)))**2
-       endif
     enddo
-    rmserr = sqrt(rmserr/npart)  ! root mean square relative error
+    ! L2 error norm normalised by the maximum density, as in splash (a relative error
+    ! per particle is dominated by the unresolved low density surface layers)
+    rmserr = sqrt(rmserr/npart)/rhomax
     call checkval(rmserr,0.,tolprof,nfail(1),'density matches MESA profile')
     call update_test_scores(ntests,nfail,npass)
 
-    call checkvalbuf_end('Trad/Tgas ~ 1 for radiative star',ncheck(2),nfail(2),errmax(2),1.e-15)
-    call update_test_scores(ntests,nfail,npass)
-
-    if (i==5) then  ! not implemented yet
-       rmserr_mu = sqrt(rmserr_mu/npart)
-       rmserr_X = sqrt(rmserr_X/npart)
-       rmserr_Z = sqrt(rmserr_Z/npart)
-       call checkval(rmserr_mu,0.,tolcomposition,nfail(1),'mu matches MESA profile')
-       call update_test_scores(ntests,nfail,npass)
-       call checkval(rmserr_X,0.,tolcomposition,nfail(1),'X matches MESA profile')
-       call update_test_scores(ntests,nfail,npass)
-       call checkval(rmserr_Z,0.,tolcomposition,nfail(1),'Z matches MESA profile')
+    if (do_radiation) then
+       call checkvalbuf_end('Trad/Tgas ~ 1 for radiative star',ncheck(2),nfail(2),errmax(2),1.e-15)
        call update_test_scores(ntests,nfail,npass)
     endif
-
  enddo
 
-end subroutine test_redsupergiant
-
-!-----------------------------------------------------------------------
-!+
-!   test that we can successfully relax a white dwarf with the
-!   zero temperature EoS and Helmholtz eos(Ali Pourmand, similar to test_redsupergiant)
-!+
-!-----------------------------------------------------------------------
-subroutine test_whitedwarf(ntests,npass)
- use io,        only:id,master,iverbose,warning
- use dim,       only:do_radiation
- use datafiles, only:find_phantom_datafile
- use part,      only:init_part,npart,npartoftype,xyzh,vxyzu,eos_vars,rad,massoftype,hfact,&
-                     xyzmh_ptmass,vxyz_ptmass,nptmass,rhoh,igas,&
-                     eos_vars
- use mpidomain, only:i_belong
- use options,   only:ieos
- use physcon,   only:solarr,solarm
- use eos,       only:init_eos,gamma,X_in,Z_in
- use setstar,   only:star_t,set_star,set_defaults_star,imesa
- use units,     only:set_units
- use relaxstar, only:maxits
- use checksetup,  only:check_setup
- use testutils,   only:checkvalbuf,checkvalbuf_end
- use table_utils, only:yinterp
- use readwrite_mesa,  only:read_mesa
- integer, intent(inout) :: ntests,npass
- type(star_t) :: star
- character(len=500) :: filepath
- real :: rhozero,rmserr,ekin,x0(3),errmax(2)
- real :: Mstar,tolprof,rhoj,rhoj_mesa,rj
- integer(kind=8) :: ntot
- integer :: ierr,nfail(2),ncheck(2),i,j,nerror,nwarn,iunit,expected_error
- logical :: relax_star,var_comp
- real, allocatable :: r(:),den(:),pres(:),temp(:),en(:),mtab(:),Xfrac(:),Yfrac(:),Zfrac(:),mu(:)
-
- filepath = find_phantom_datafile('pourmandwd.data','star_data_files')
- open(newunit=iunit,file=filepath,status="old",iostat=ierr)
- if (ierr /= 0) then
-    call warning('test_setstar','pourmandwd.data not found, skipping white dwarf test')
-    return
- else
-    close(unit=iunit)
- endif
-
- iverbose = 0
- call set_units(dist=solarr,mass=solarm,G=1.d0)
- gamma = 5./3.
- X_in = 0.
- Z_in = 1.
- relax_star = .true.
- maxits = 1500
- var_comp = .false.
- call set_defaults_star(star)
- star%np             = 10000
- star%input_profile  = trim(filepath)
- star%iprofile = imesa
- x0 = 0.
-
- nfail = 0; ncheck = 0; errmax = 0.
- tolprof = 0.1
-
- call read_mesa(filepath,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
- Zfrac = 1.-Xfrac-Yfrac
-
- do i=1,2
-    call init_part()
-    if (i==1) then  ! EOS Helmholtz
-       ieos = 15
-    elseif (i==2) then  ! zero Temperature EOS
-       ieos = 25
-    endif
-
-    if (id==master) write(*,"(/,a,i2/)") '--> Testing ieos = ',ieos
-    call init_eos(ieos,ierr)
-
-    rmserr = 0.
-    call set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
-               npart,npartoftype,massoftype,hfact,&
-               xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
-               relax=relax_star,use_var_comp=var_comp,write_rho_to_file=.false.,&
-               rhozero=rhozero,npart_total=ntot,mask=i_belong,ierr=ierr,&
-               write_files=.false.,density_error=rmserr,energy_error=ekin)
-
-    call checkval(ierr,expected_error,0,nfail(1),'set_star runs with expected ierr')
-    call update_test_scores(ntests,nfail,npass)
-
-    call check_setup(nerror,nwarn,restart=.false.)
-    call checkval(nerror+nwarn,0,0,nfail(1),'no errors or warnings')
-    call update_test_scores(ntests,nfail,npass)
-
-    call checkval(rmserr,0.0,0.05,nfail(1),'error in density profile')
-    call update_test_scores(ntests,nfail,npass)
-
-    call checkval(ekin,0.,5e-6,nfail(1),'ekin/epot < 1.e-7')
-    call update_test_scores(ntests,nfail,npass)
-
-    rmserr = 0.
-    do j=1,npart
-       rj = sqrt(dot_product(xyzh(1:3,j),xyzh(1:3,j)))
-       rhoj = rhoh(xyzh(4,j),massoftype(igas))
-       rhoj_mesa = yinterp(den,r,rj)
-       rmserr = rmserr + (1-rhoj/rhoj_mesa)**2
-
-    enddo
-    rmserr = sqrt(rmserr/npart)  ! root mean square relative error
-    call checkval(rmserr,0.,tolprof,nfail(1),'density matches MESA profile')
-    call update_test_scores(ntests,nfail,npass)
-
- enddo
-
-end subroutine test_whitedwarf
+end subroutine test_relax_mesa_star
 
 end module testsetstar

@@ -38,6 +38,11 @@ module io
  public :: set_io_unit_numbers,real4,warn,error,fatal,die,comment
  public :: formatreal,formatint,cstring,warning
 
+ !--format either real*4's or real*8's as a string
+ interface formatreal
+  module procedure formatreal8,formatreal4
+ end interface formatreal
+
  !--generic interface to convert either real*8's or integers
  !  to real*4 for output
  interface real4
@@ -155,96 +160,116 @@ end function reali4
 
 !--------------------------------------------------------------------
 !+
-!  routine that copies a formats a real variable to a string
-!  in the neatest possible way
+!  format a real variable as a string in the neatest possible way,
+!  e.g. for use in string concatenation:
+!
+!   default : number of decimal places depends on the magnitude
+!             (or on precision, if given), using exponent notation
+!             for |val| < 1e-3 or |val| >= 1e4
+!   sigfigs : given number of significant figures, e.g. 0.575, 14.7
+!             or 119 for sigfigs=3, using exponent notation only
+!             outside the range [0.01,1000)
+!   width   : right-justify in a string of this length, for aligned output
 !+
 !--------------------------------------------------------------------
-subroutine formatreal(val,string,ierror,precision)
- real,             intent(in)  :: val
- character(len=*), intent(out) :: string
- integer,          intent(out), optional :: ierror
- real,             intent(in),  optional :: precision
- integer :: ierr,i !,idot
- !logical :: nonzero
- real    :: prec
+function formatreal8(val,precision,sigfigs,width) result(string)
+ real(kind=8), intent(in) :: val
+ real(kind=8), intent(in), optional :: precision
+ integer,      intent(in), optional :: sigfigs,width
+ character(len=:), allocatable :: string
+ character(len=24) :: tmp,fmtstring
+ real(kind=8) :: prec
+ integer :: i,ndec,ierr
 
- if (present(precision)) then
-    prec = precision
+ tmp = ''
+ if (present(sigfigs)) then
+    if (val == 0.) then
+       tmp = '0'
+    elseif (abs(val) >= 1.e-2 .and. abs(val) < 1.e3) then
+       ndec = sigfigs - 1 - floor(log10(abs(val)))  ! decimal places for sigfigs significant figures
+       if (ndec <= 0) then
+          ! round to the nearest 10**(-ndec), e.g. 123 -> 120 for sigfigs=2
+          write(tmp,"(i0)",iostat=ierr) nint(val/10.d0**(-ndec))*10**(-ndec)
+       else
+          write(fmtstring,"('(f0.',i0,')')") ndec
+          write(tmp,fmtstring,iostat=ierr) val
+       endif
+    else
+       write(fmtstring,"('(es',i0,'.',i0,')')") max(sigfigs,1) + 6,max(sigfigs-1,0)
+       write(tmp,fmtstring,iostat=ierr) val
+    endif
  else
     prec = 1.e3  ! large number
+    if (present(precision)) prec = precision
+    if (abs(val) >= 1.d99) then
+       write(tmp,"(es10.3)",iostat=ierr) val
+    elseif (abs(val) < 1.e-3 .or. abs(val) >= 1.e4 .or. abs(prec) < 1.e-3) then
+       write(tmp,"(es9.2)",iostat=ierr) val
+    elseif (abs(val) < 0.01 .or. abs(prec) < 0.01) then
+       write(tmp,"(f10.4)",iostat=ierr) val
+    elseif (abs(val) < 0.1  .or. abs(prec) < 0.1) then
+       write(tmp,"(f9.3)",iostat=ierr) val
+    elseif (abs(val) < 1. .or. abs(prec) < 1.) then
+       write(tmp,"(f8.2)",iostat=ierr) val
+    elseif (abs(val) < 10. .or. abs(prec) < 10.) then
+       write(tmp,"(f8.1)",iostat=ierr) val
+    else
+       write(tmp,"(f8.0)",iostat=ierr) val
+    endif
+ endif
+ tmp = adjustl(tmp)
+
+ ! strip the decimal place if it is the last character
+ i = len_trim(tmp)
+ if (i > 0) then
+    if (tmp(i:i)=='.') tmp(i:i) = ' '
+ endif
+ ! add leading zero omitted by some compilers, e.g. .575 -> 0.575
+ if (tmp(1:1) == '.') tmp = '0'//tmp(1:len(tmp)-1)
+ if (tmp(1:2) == '-.') tmp = '-0'//tmp(2:len(tmp)-1)
+
+ string = trim(tmp)
+ if (present(width)) string = repeat(' ',max(0,width-len(string)))//string
+
+end function formatreal8
+
+function formatreal4(val,precision,sigfigs,width) result(string)
+ real(kind=4), intent(in) :: val
+ real(kind=4), intent(in), optional :: precision
+ integer,      intent(in), optional :: sigfigs,width
+ character(len=:), allocatable :: string
+
+ if (present(precision)) then
+    string = formatreal8(real(val,kind=8),real(precision,kind=8),sigfigs,width)
+ else
+    string = formatreal8(real(val,kind=8),sigfigs=sigfigs,width=width)
  endif
 
- if (abs(val) >= 1.d99) then
-    write(string,"(es10.3)",iostat=ierr) val
- elseif (abs(val) < 1.e-3 .or. abs(val) >= 1.e4 .or. abs(prec) < 1.e-3) then
-    write(string,"(es9.2)",iostat=ierr) val
- elseif (abs(val) < 0.01 .or. abs(prec) < 0.01) then
-    write(string,"(f10.4)",iostat=ierr) val
- elseif (abs(val) < 0.1  .or. abs(prec) < 0.1) then
-    write(string,"(f9.3)",iostat=ierr) val
- elseif (abs(val) < 1. .or. abs(prec) < 1.) then
-    write(string,"(f8.2)",iostat=ierr) val
- elseif (abs(val) < 10. .or. abs(prec) < 10.) then
-    write(string,"(f8.1)",iostat=ierr) val
- elseif (abs(val) < 100. .or. abs(prec) < 100.) then
-    write(string,"(f8.0)",iostat=ierr) val
- else !if (abs(val) >= 100.) then
-    write(string,"(f8.0)",iostat=ierr) val
-    !else
-    !   write(string,"(f8.2)",iostat=ierr) val
- endif
- string = adjustl(trim(string))
-
- if (present(ierror)) ierror = ierr
-
- !
- !--strip trailing zeros after the decimal place
- !  (and the decimal place if it is the last character)
- !
- i = len_trim(string)
- if (string(i:i)=='.') string(i:i) = ' '
-
-! idot = index(string,'.')
-! if (idot > 0) then
-!    nonzero = .false.
-!    do i = len_trim(string),idot,-1
-!       if (.not.nonzero .and. string(i:i)=='0') then
-!          string(i:i) = ' '
-!       elseif (.not.nonzero .and. string(i:i)=='.') then
-!          string(i:i) = ' '
-!          nonzero = .true.
-!       else
-!          nonzero = .true.
-!       endif
-!    enddo
-! endif
- string = trim(adjustl(string))
-
-end subroutine formatreal
+end function formatreal4
 
 !--------------------------------------------------------------------
 !+
-!  routine that copies a formats an integer variable to a string
-!  in the neatest possible way
+!  format an integer variable as a string with no padding,
+!  e.g. for use in string concatenation
 !+
 !--------------------------------------------------------------------
-subroutine formatint4(ival,string)
- integer(kind=4),  intent(in)  :: ival
- character(len=*), intent(out) :: string
+function formatint4(ival) result(string)
+ integer(kind=4), intent(in) :: ival
+ character(len=:), allocatable :: string
 
- write(string,"(i12)") ival
- string = trim(adjustl(string))
+ string = formatint8(int(ival,kind=8))
 
-end subroutine formatint4
+end function formatint4
 
-subroutine formatint8(ival,string)
- integer(kind=8),  intent(in)  :: ival
- character(len=*), intent(out) :: string
+function formatint8(ival) result(string)
+ integer(kind=8), intent(in) :: ival
+ character(len=:), allocatable :: string
+ character(len=20) :: tmp
 
- write(string,"(i12)") ival
- string = trim(adjustl(string))
+ write(tmp,"(i0)") ival
+ string = trim(tmp)
 
-end subroutine formatint8
+end function formatint8
 
 !---------------------------------------------------------------------------
 !
@@ -461,7 +486,6 @@ subroutine warning(wherefrom,string,i,var,val,ival)
  real,             intent(in), optional :: val
  integer,          intent(in), optional :: ival
  character(len=50) :: newstring
- character(len=12) :: stringi
 
  newstring = ' '
  if (present(i)) then
@@ -475,8 +499,7 @@ subroutine warning(wherefrom,string,i,var,val,ival)
     write(newstring,"(1x,a,' = ',es10.3)") trim(adjustl(newstring)),val
  endif
  if (present(ival)) then
-    call formatint(ival,stringi)
-    write(newstring,"(1x,a,' = ',a)") trim(adjustl(newstring)),trim(stringi)
+    newstring = ' '//trim(adjustl(newstring))//' = '//formatint(ival)
  endif
 
  call warn(wherefrom,string//trim(newstring),2)
@@ -495,7 +518,6 @@ subroutine error(wherefrom,string,i,var,val,ival)
  real,             intent(in), optional :: val
  integer,          intent(in), optional :: ival
  character(len=50) :: newstring
- character(len=12) :: stringi
 
  newstring = ' '
  if (present(i)) then
@@ -509,8 +531,7 @@ subroutine error(wherefrom,string,i,var,val,ival)
     write(newstring,"(1x,a,' = ',es10.3)") trim(adjustl(newstring)),val
  endif
  if (present(ival)) then
-    call formatint(ival,stringi)
-    write(newstring,"(1x,a,' = ',a)") trim(adjustl(newstring)),trim(stringi)
+    newstring = ' '//trim(adjustl(newstring))//' = '//formatint(ival)
  endif
 
  call warn(wherefrom,string//trim(newstring),3)
@@ -529,7 +550,6 @@ subroutine fatal(wherefrom,string,i,var,val,ival)
  real,             intent(in), optional :: val
  integer,          intent(in), optional :: ival
  character(len=50) :: newstring
- character(len=12) :: stringi
 
  newstring = ' '
  if (present(i)) then
@@ -543,8 +563,7 @@ subroutine fatal(wherefrom,string,i,var,val,ival)
     write(newstring,"(1x,a,' = ',es10.3)") trim(adjustl(newstring)),val
  endif
  if (present(ival)) then
-    call formatint(ival,stringi)
-    write(newstring,"(1x,a,' = ',a)") trim(adjustl(newstring)),trim(stringi)
+    newstring = ' '//trim(adjustl(newstring))//' = '//formatint(ival)
  endif
  call warn(wherefrom,string//trim(newstring),4)
 

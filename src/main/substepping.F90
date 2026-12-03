@@ -26,7 +26,7 @@ module substepping
 ! :Runtime parameters: None
 !
 ! :Dependencies: chem, cons2primsolver, cooling, cooling_ism, damping, dim,
-!   dust_formation, eos_HIIR, extern_gr, externalforces, io, io_summary,
+!   dust_formation, extern_gr, externalforces, io, io_summary,
 !   krome_interface, metric, metric_tools, mpiutils, neighkdtree, options,
 !   part, ptmass, ptmass_radiation, ptmass_tree, subgroup, timestep, timing
 !
@@ -43,7 +43,7 @@ module substepping
 contains
 
 subroutine substep_sph_gr(dt,npart,xyzh,vxyzu,dens,pxyzu,metrics)
- use part,            only:isdead_or_accreted,igas,massoftype,rhoh,eos_vars,igasP,&
+ use part,            only:isdead_or_accreted,rho,eos_vars,igasP,&
                               ien_type,eos_vars,igamma,itemp
  use cons2primsolver, only:conservative2primitive
  use io,              only:warning
@@ -61,8 +61,8 @@ subroutine substep_sph_gr(dt,npart,xyzh,vxyzu,dens,pxyzu,metrics)
  real    :: rhoi,pri,tempi,gammai
 
  !$omp parallel do default(none) &
- !$omp shared(npart,xyzh,vxyzu,dens,dt,xtol) &
- !$omp shared(pxyzu,metrics,massoftype,ien_type,eos_vars) &
+ !$omp shared(npart,xyzh,vxyzu,dens,dt,xtol,rho) &
+ !$omp shared(pxyzu,metrics,ien_type,eos_vars) &
  !$omp private(i,niter,diff,xpred,vold,converged,ierr) &
  !$omp private(pri,rhoi,tempi,gammai)
  do i=1,npart
@@ -72,7 +72,7 @@ subroutine substep_sph_gr(dt,npart,xyzh,vxyzu,dens,pxyzu,metrics)
        pri    = eos_vars(igasP,i)
        tempi  = eos_vars(itemp,i)
        gammai = eos_vars(igamma,i)
-       rhoi   = rhoh(xyzh(4,i),massoftype(igas))
+       rhoi   = rho(i)
 
        call conservative2primitive(xyzh(1:3,i),metrics(:,:,:,i),vxyzu(1:3,i),dens(i),vxyzu(4,i),&
                                       pri,tempi,gammai,rhoi,pxyzu(1:3,i),pxyzu(4,i),ierr,ien_type)
@@ -163,7 +163,7 @@ subroutine substep_gr(npart,ntypes,nptmass,dtsph,dtextforce,time,xyzh,vxyzu,pxyz
     endif
 
     call get_timings(t1,tcpu1)
-    call kickdrift_gr(dt,npart,nptmass,ntypes,nsubsteps,xyzh,vxyzu,pxyzu,dens,metrics,metricderivs,fext,timei,&
+    call kickdrift_gr(dt,npart,nptmass,nsubsteps,xyzh,vxyzu,pxyzu,dens,metrics,metricderivs,fext,timei,&
                       xyzmh_ptmass,vxyz_ptmass,pxyzu_ptmass,fxyz_ptmass,metrics_ptmass,metricderivs_ptmass,dsdt_ptmass)
     call get_timings(t2,tcpu2)
     call increment_timer(itimer_kickdrift,t2-t1,tcpu2-tcpu1)
@@ -283,7 +283,7 @@ subroutine substep(npart,ntypes,nptmass,dtsph,dtextforce,time,xyzh,vxyzu,fext, &
  use externalforces, only:is_velocity_dependent
  use ptmass,         only:use_fourthorder,use_regnbody,ck,dk,ptmass_check_stars,icreate_sinks
  use subgroup,     only:subgroup_search
- use timing,       only:get_timings,increment_timer,itimer_kick,itimer_drift,itimer_sg_id
+ use timing,       only:get_timings,increment_timer,itimer_kick,itimer_kickdrift,itimer_sg_id
  integer,         intent(in)    :: npart,ntypes
  integer,         intent(inout) :: n_group,n_ingroup,n_sing,nptmass
  integer,         intent(inout) :: group_info(:,:)
@@ -333,17 +333,11 @@ subroutine substep(npart,ntypes,nptmass,dtsph,dtextforce,time,xyzh,vxyzu,fext, &
 ! Main integration scheme
 !
     call get_timings(t1,tcpu1)
-    call kick(dk(1),dt,npart,nptmass,ntypes,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass, &
-              fext,fxyz_ptmass,dsdt_ptmass)
+    call kickdrift(dk(1),ck(1),dt,time_par,npart,nptmass,ntypes,xyzh,vxyzu,fext, &
+                   xyzmh_ptmass,vxyz_ptmass,fxyz_ptmass,dsdt_ptmass,gtgrad, &
+                   n_group,n_ingroup,group_info,bin_info)
     call get_timings(t2,tcpu2)
-    call increment_timer(itimer_kick,t2-t1,tcpu2-tcpu1)
-
-    call get_timings(t1,tcpu1)
-    call drift(ck(1),dt,time_par,npart,nptmass,ntypes,xyzh,xyzmh_ptmass,&
-               vxyzu,vxyz_ptmass,fxyz_ptmass,gtgrad,n_group,n_ingroup,&
-               group_info,bin_info)
-    call get_timings(t2,tcpu2)
-    call increment_timer(itimer_drift,t2-t1,tcpu2-tcpu1)
+    call increment_timer(itimer_kickdrift,t2-t1,tcpu2-tcpu1)
 
     call get_force(nptmass,npart,nsubsteps,ntypes,time_par,dtextforce,xyzh,vxyzu,fext,xyzmh_ptmass, &
                    vxyz_ptmass,fxyz_ptmass,fxyz_ptmass_tree,dsdt_ptmass,dt,dk(2),force_count,&
@@ -357,17 +351,11 @@ subroutine substep(npart,ntypes,nptmass,dtsph,dtextforce,time,xyzh,vxyzu,fext, &
                       extf_vdep_flag,bin_info,group_info,nmatrix,fsink_old)
 
        call get_timings(t1,tcpu1)
-       call kick(dk(2),dt,npart,nptmass,ntypes,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,&
-                 fext,fxyz_ptmass,dsdt_ptmass)
+       call kickdrift(dk(2),ck(2),dt,time_par,npart,nptmass,ntypes,xyzh,vxyzu,fext, &
+                      xyzmh_ptmass,vxyz_ptmass,fxyz_ptmass,dsdt_ptmass,gtgrad, &
+                      n_group,n_ingroup,group_info,bin_info)
        call get_timings(t2,tcpu2)
-       call increment_timer(itimer_kick,t2-t1,tcpu2-tcpu1)
-
-       call get_timings(t1,tcpu1)
-       call drift(ck(2),dt,time_par,npart,nptmass,ntypes,xyzh,xyzmh_ptmass,&
-                  vxyzu,vxyz_ptmass,fxyz_ptmass,gtgrad,n_group,n_ingroup,&
-                  group_info,bin_info)
-       call get_timings(t2,tcpu2)
-       call increment_timer(itimer_drift,t2-t1,tcpu2-tcpu1)
+       call increment_timer(itimer_kickdrift,t2-t1,tcpu2-tcpu1)
 
        call get_force(nptmass,npart,nsubsteps,ntypes,time_par,dtextforce,xyzh,vxyzu,fext,xyzmh_ptmass, &
                       vxyz_ptmass,fxyz_ptmass,fxyz_ptmass_tree,dsdt_ptmass,dt,dk(3),force_count,&
@@ -558,6 +546,62 @@ subroutine kick(dki,dt,npart,nptmass,ntypes,xyzh,pxyzu,xyzmh_ptmass,pxyz_ptmass,
 
 end subroutine kick
 
+!----------------------------------------------------------------
+!+
+!  kick followed by drift for the whole system (part and ptmass),
+!  doing both in a single pass over the gas particles
+!+
+!----------------------------------------------------------------
+subroutine kickdrift(dki,cki,dt,time_par,npart,nptmass,ntypes,xyzh,vxyzu,fext, &
+                     xyzmh_ptmass,vxyz_ptmass,fxyz_ptmass,dsdt_ptmass,gtgrad, &
+                     n_group,n_ingroup,group_info,bin_info)
+ use part,     only:isdead_or_accreted,iamtype,iamboundary,iphase,igas
+ use dim,      only:maxp,maxphase
+ real,    intent(in)    :: dki,cki,dt
+ integer, intent(in)    :: npart,nptmass,ntypes
+ real,    intent(inout) :: time_par
+ real,    intent(inout) :: xyzh(:,:),vxyzu(:,:),fext(:,:)
+ real,    intent(inout) :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:),fxyz_ptmass(:,:),dsdt_ptmass(:,:)
+ real,    intent(inout) :: gtgrad(:,:),bin_info(:,:)
+ integer, intent(in)    :: n_ingroup,n_group
+ integer, intent(inout) :: group_info(:,:)
+ integer :: i,itype
+ real    :: dkdt,ckdt
+ !
+ ! Kick then drift sink particles only
+ !
+ call kick(dki,dt,0,nptmass,ntypes,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass, &
+           fext,fxyz_ptmass,dsdt_ptmass)
+ call drift(cki,dt,time_par,0,nptmass,ntypes,xyzh,xyzmh_ptmass,&
+            vxyzu,vxyz_ptmass,fxyz_ptmass,gtgrad,n_group,n_ingroup,&
+            group_info,bin_info)
+ !
+ ! Kick then drift gas particles
+ !
+ itype = igas
+ dkdt = dki*dt
+ ckdt = cki*dt
+ !$omp parallel do default(none) &
+ !$omp shared(maxp,maxphase,iphase,ntypes,npart,fext,xyzh,vxyzu,dkdt,ckdt) &
+ !$omp private(i) &
+ !$omp firstprivate(itype)
+ do i=1,npart
+    if (.not.isdead_or_accreted(xyzh(4,i))) then
+       if (ntypes > 1 .and. maxphase==maxp) itype = iamtype(iphase(i))
+       if (.not.iamboundary(itype)) then
+          vxyzu(1,i) = vxyzu(1,i) + dkdt*fext(1,i)
+          vxyzu(2,i) = vxyzu(2,i) + dkdt*fext(2,i)
+          vxyzu(3,i) = vxyzu(3,i) + dkdt*fext(3,i)
+       endif
+       xyzh(1,i) = xyzh(1,i) + ckdt*vxyzu(1,i)
+       xyzh(2,i) = xyzh(2,i) + ckdt*vxyzu(2,i)
+       xyzh(3,i) = xyzh(3,i) + ckdt*vxyzu(3,i)
+    endif
+ enddo
+ !$omp end parallel do
+
+end subroutine kickdrift
+
  !----------------------------------------------------------------
  !+
  !  Accretion routine interface, checks and accounts accreted particles
@@ -568,15 +612,16 @@ subroutine accretion(npart,nptmass,ntypes,xyzh,pxyzu,xyzmh_ptmass,pxyz_ptmass,&
                      nbinmax,timei,fxyz_ptmass_sinksink,accreted)
  use part,           only:isdead_or_accreted,massoftype,iamtype,iamboundary,iphase,ispinx,ispiny,ispinz,igas,ndptmass
  use part,           only:apr_level,aprmassoftype,ihacc
- use ptmass,         only:f_acc,ptmass_accrete,pt_write_sinkev,update_ptmass,ptmass_kick
+ use ptmass,         only:f_acc,ptmass_accrete,pt_write_sinkev,update_ptmass,ptmass_kick,icreate_sinks,h_acc
  use externalforces, only:accrete_particles
  use options,        only:iexternalforce
  use io  ,           only:id,master,fatal,iprint,iverbose
  use io_summary,     only:summary_accrete,summary_accrete_fail
  use mpiutils,       only:bcast_mpi,reduce_in_place_mpi,reduceall_mpi
  use dim,            only:ind_timesteps,maxp,maxphase,use_apr
- use timing,         only:get_timings,increment_timer,itimer_acc
+ use kernel,         only:radkern
  use neighkdtree,    only:listneigh
+ use timing,         only:get_timings,increment_timer,itimer_acc
  use ptmass_tree,    only:ptmasskdtree,build_ptmass_tree,get_ptmass_neigh,nfastacc
  integer,         intent(in)    :: npart,nptmass,ntypes
  real,            intent(inout) :: xyzh(:,:)
@@ -594,14 +639,19 @@ subroutine accretion(npart,nptmass,ntypes,xyzh,pxyzu,xyzmh_ptmass,pxyz_ptmass,&
  integer         :: i,itype,nfaili
  integer         :: naccreted,nfail,nlive,nboundary,nneigh
  real            :: pmassi,xi,yi,zi,fxi,fyi,fzi,accretedmass
- real            :: rsearch
+ real            :: rsearch,rsearch_sink
 
  call get_timings(t1,tcpu1)
 
  fast_acc = nptmass > nfastacc
 
  if (fast_acc) then
-    call build_ptmass_tree(xyzmh_ptmass,nptmass,ptmasskdtree)
+    if (icreate_sinks == 2) then
+       !--stars (hacc < h_acc) do not accrete, see ptmass_check_acc
+       call build_ptmass_tree(xyzmh_ptmass,nptmass,ptmasskdtree,hacc_min=h_acc)
+    else
+       call build_ptmass_tree(xyzmh_ptmass,nptmass,ptmasskdtree)
+    endif
  endif
  itype = igas
  pmassi = massoftype(igas)
@@ -611,7 +661,7 @@ subroutine accretion(npart,nptmass,ntypes,xyzh,pxyzu,xyzmh_ptmass,pxyz_ptmass,&
  nlive        = 0
  nboundary    = 0
  ibin_wakei   = 0
- rsearch      = maxval(xyzmh_ptmass(ihacc,1:nptmass))
+ rsearch_sink = maxval(xyzmh_ptmass(ihacc,1:nptmass))
  dptmass(:,1:nptmass) = 0.
  !$omp parallel do default(none) &
  !$omp shared(maxp,maxphase) &
@@ -619,8 +669,9 @@ subroutine accretion(npart,nptmass,ntypes,xyzh,pxyzu,xyzmh_ptmass,pxyz_ptmass,&
  !$omp shared(xyzmh_ptmass,pxyz_ptmass,fxyz_ptmass,f_acc,apr_level,aprmassoftype) &
  !$omp shared(iexternalforce,ptmasskdtree) &
  !$omp shared(nbinmax,ibin_wake,fast_acc) &
- !$omp private(i,was_accreted,nfaili,xi,yi,zi,fxi,fyi,fzi,nneigh) &
- !$omp firstprivate(itype,pmassi,ibin_wakei,rsearch) &
+ !$omp shared(rsearch_sink) &
+ !$omp private(i,was_accreted,nfaili,xi,yi,zi,fxi,fyi,fzi,nneigh,rsearch) &
+ !$omp firstprivate(itype,pmassi,ibin_wakei) &
  !$omp reduction(+:accretedmass) &
  !$omp reduction(+:nfail) &
  !$omp reduction(+:naccreted) &
@@ -666,7 +717,8 @@ subroutine accretion(npart,nptmass,ntypes,xyzh,pxyzu,xyzmh_ptmass,pxyz_ptmass,&
           xi      = xyzh(1,i)
           yi      = xyzh(2,i)
           zi      = xyzh(3,i)
-          rsearch = max(xyzh(4,i),rsearch)
+          !--sinks within hacc can accrete i, sinks within the kernel radius of i wake it
+          rsearch = max(rsearch_sink,radkern*xyzh(4,i))
 
           if (ind_timesteps) ibin_wakei = ibin_wake(i)
           if (fast_acc) then
@@ -755,7 +807,7 @@ subroutine get_force(nptmass,npart,nsubsteps,ntypes,timei,dtextforce,xyzh,vxyzu,
                            isdead_or_accreted,iamboundary,igas,iphase,iamtype,massoftype,divcurlv, &
                            fxyz_ptmass_sinksink,dsdt_ptmass_sinksink,dust_temp,tau,&
                            nucleation,idK2,idmu,idkappa,idgamma,imu,igamma,n_group,n_ingroup,n_sing,&
-                           apr_level,aprmassoftype,ipert,fgr,igasP
+                           apr_level,aprmassoftype,ipert,fgr,igasP,rho
  use cooling_ism,     only:dphot0,abundsi,abundo,abunde,abundc,nabn
  use timestep,        only:bignumber,C_force,dtf_gr_min
  use mpiutils,        only:bcast_mpi,reduce_in_place_mpi,reduceall_mpi
@@ -914,7 +966,7 @@ subroutine get_force(nptmass,npart,nsubsteps,ntypes,timei,dtextforce,xyzh,vxyzu,
  !$omp parallel default(none) &
  !$omp shared(maxp,maxphase,use_sinktree) &
  !$omp shared(npart,nptmass,xyzh,vxyzu,xyzmh_ptmass,fext) &
- !$omp shared(eos_vars,dust_temp,idamp,damp_fac,abundance,iphase,ntypes,massoftype,dens) &
+ !$omp shared(eos_vars,dust_temp,idamp,damp_fac,abundance,iphase,ntypes,massoftype,dens,rho) &
  !$omp shared(dkdt,dt,timei,iexternalforce,extf_vdep_flag,last,aprmassoftype,apr_level) &
  !$omp shared(divcurlv,dphot0,nucleation,extrap) &
  !$omp shared(abundc,abundo,abundsi,abunde,extrapfac,fsink_old) &
@@ -938,6 +990,8 @@ subroutine get_force(nptmass,npart,nsubsteps,ntypes,timei,dtextforce,xyzh,vxyzu,
           else
              pmassi = massoftype(itype)
           endif
+       elseif (use_apr) then
+          pmassi = aprmassoftype(igas,apr_level(i))
        endif
        fextx = 0.
        fexty = 0.
@@ -989,7 +1043,7 @@ subroutine get_force(nptmass,npart,nsubsteps,ntypes,timei,dtextforce,xyzh,vxyzu,
           call get_external_force_gas(xi,yi,zi,xyzh(4,i),vxyzu(1,i), &
                                       vxyzu(2,i),vxyzu(3,i),timei,i, &
                                       dtextforcenew,dtf,dkdt,fextx,fexty, &
-                                      fextz,extf_vdep_flag,iexternalforce)
+                                      fextz,extf_vdep_flag,iexternalforce,rho(i))
        endif
        !
        ! damping
@@ -1077,13 +1131,12 @@ end subroutine get_force
 subroutine cooling_abundances_update(i,pmassi,xyzh,vxyzu,eos_vars,abundance,nucleation,dust_temp, &
                                      divcurlv,abundc,abunde,abundo,abundsi,dt,dphot0)
  use dim,             only:h2chemistry,use_krome
- use part,            only:idK2,idmu,idkappa,idgamma,imu,igamma,nabundances,imu,itemp,rhoh
+ use part,            only:idK2,idmu,idkappa,idgamma,imu,igamma,nabundances,imu,itemp,rho
  use cooling_ism,     only:nabn,dphotflag
  use options,         only:icooling
  use chem,            only:update_abundances,get_dphot
  use dust_formation,  only:evolve_dust,calc_muGamma
  use cooling,         only:energ_cooling,cooling_in_step
- use eos_HIIR,        only:muion,Tion
 #ifdef KROME
  use part,            only: T_gas_cool
  use krome_interface, only:update_krome
@@ -1105,7 +1158,7 @@ subroutine cooling_abundances_update(i,pmassi,xyzh,vxyzu,eos_vars,abundance,nucl
  real :: abundi(nabn)
 
  dudtcool = 0.
- rhoi = rhoh(xyzh(4,i),pmassi)
+ rhoi = rho(i)
  !
  ! CHEMISTRY
  !
@@ -1156,15 +1209,13 @@ subroutine cooling_abundances_update(i,pmassi,xyzh,vxyzu,eos_vars,abundance,nucl
        endif
     else
        ! cooling without stored dust temperature
-       call energ_cooling(xyzh(1,i),xyzh(2,i),xyzh(3,i),vxyzu(4,i),rhoi,dt,divcurlv(1,i),dudtcool)
+       call energ_cooling(xyzh(1,i),xyzh(2,i),xyzh(3,i),vxyzu(4,i),rhoi,dt,divcurlv(1,i),dudtcool,&
+                          mu_in=eos_vars(imu,i),ipart=i)
     endif
  endif
 #endif
  ! update internal energy
- if (eos_vars(imu,i)> muion .and. (abs(eos_vars(itemp,i) - Tion) < epsilon(Tion))) then
-    dudtcool = (eos_vars(imu,i)/muion-1.)*vxyzu(4,i)/dt
- endif
- if ((icooling == 9)  .or. (abs(eos_vars(imu,i) - muion ) < epsilon(muion))) dudtcool = 0.
+ if (icooling == 9) dudtcool = 0.
  if (cooling_in_step .or. use_krome) vxyzu(4,i) = vxyzu(4,i) + dt * dudtcool
 
 end subroutine cooling_abundances_update
@@ -1175,10 +1226,10 @@ end subroutine cooling_abundances_update
  !+
  !----------------------------------------------------------------
 subroutine get_external_force_gas(xi,yi,zi,hi,vxi,vyi,vzi,timei,i,dtextforcenew,dtf,dkdt, &
-                                 fextx,fexty,fextz,extf_is_velocity_dependent,iexternalforce)
+                                 fextx,fexty,fextz,extf_is_velocity_dependent,iexternalforce,rhoi)
  use timestep,       only:C_force
  use externalforces, only:externalforce,update_vdependent_extforce
- real,    intent(in)    :: xi,yi,zi,hi,vxi,vyi,vzi,timei,dkdt
+ real,    intent(in)    :: xi,yi,zi,hi,vxi,vyi,vzi,timei,dkdt,rhoi
  real,    intent(inout) :: dtextforcenew,dtf,fextx,fexty,fextz
  integer, intent(in)    :: iexternalforce,i
  logical, intent(in)    :: extf_is_velocity_dependent
@@ -1186,7 +1237,7 @@ subroutine get_external_force_gas(xi,yi,zi,hi,vxi,vyi,vzi,timei,i,dtextforcenew,
  real :: fextv(3)
 
  call externalforce(iexternalforce,xi,yi,zi,hi, &
-                    timei,fextxi,fextyi,fextzi,poti,dtf,i)
+                    timei,fextxi,fextyi,fextzi,poti,dtf,ii=i,rhoi=rhoi)
 
  dtextforcenew = min(dtextforcenew,C_force*dtf)
 
@@ -1215,11 +1266,9 @@ end subroutine get_external_force_gas
 ! routine for calculating prediction step on gas in GR code
 ! +
 !----------------------------------------------------------------
-subroutine kickdrift_gr(dt,npart,nptmass,ntypes,nsubsteps,xyzh,vxyzu,pxyzu,dens,metrics,metricderivs,fext,timei,&
+subroutine kickdrift_gr(dt,npart,nptmass,nsubsteps,xyzh,vxyzu,pxyzu,dens,metrics,metricderivs,fext,timei,&
                         xyzmh_ptmass,vxyz_ptmass,pxyzu_ptmass,fxyz_ptmass,metrics_ptmass,metricderivs_ptmass,dsdt_ptmass)
- use dim,            only:maxp,use_apr
- use part,           only:maxphase,isdead_or_accreted,iamtype,iphase,massoftype,&
-                          aprmassoftype,igas,apr_level,massoftype,rhoh,&
+ use part,           only:isdead_or_accreted,rho,&
                           eos_vars,igamma,itemp,igasP,ien_type,fgr
  use extern_gr,      only:get_grforce
  use io,             only:warning,id,master,iverbose,iprint
@@ -1232,13 +1281,13 @@ subroutine kickdrift_gr(dt,npart,nptmass,ntypes,nsubsteps,xyzh,vxyzu,pxyzu,dens,
  real,    intent(inout) :: metrics_ptmass(:,:,:,:),metrics(:,:,:,:)
  real,    intent(inout) :: metricderivs_ptmass(:,:,:,:),metricderivs(:,:,:,:),dsdt_ptmass(:,:)
  real,    intent(in)    :: timei,dt
- integer, intent(in)    :: npart,ntypes,nsubsteps
+ integer, intent(in)    :: npart,nsubsteps
  integer, intent(inout) :: nptmass
 
- integer :: i,its,ierr,itype,pitsmax,xitsmax
+ integer :: i,its,ierr,pitsmax,xitsmax
  integer, parameter :: itsmax = 50
  logical :: converged
- real    :: hi,eni,uui,pmassi
+ real    :: hi,eni,uui
  real    :: hdt
  real    :: densi,pri,gammai,tempi,rhoi
  real    :: pmom_err,x_err,perrmax,xerrmax
@@ -1246,8 +1295,6 @@ subroutine kickdrift_gr(dt,npart,nptmass,ntypes,nsubsteps,xyzh,vxyzu,pxyzu,dens,
 
  dtf_gr_min = bignumber
 
- pmassi = massoftype(igas)
- itype = igas
  pitsmax = 0
  xitsmax = 0
  perrmax = 0.
@@ -1258,11 +1305,9 @@ subroutine kickdrift_gr(dt,npart,nptmass,ntypes,nsubsteps,xyzh,vxyzu,pxyzu,dens,
  ! predictor step for gas particles
  !
  !$omp parallel do default(none) &
- !$omp shared(xyzh,ntypes,iphase,apr_level,npart,pxyzu,vxyzu) &
- !$omp shared(maxphase,maxp,aprmassoftype,massoftype) &
+ !$omp shared(xyzh,npart,pxyzu,vxyzu,rho) &
  !$omp shared(hdt,dens,eos_vars,ien_type,metrics,metrics_ptmass) &
  !$omp shared(metricderivs,fext,ptol,dt,xtol,fgr,nsubsteps) &
- !$omp firstprivate(pmassi,itype) &
  !$omp private(eni,uui,densi,pri,gammai,tempi,rhoi) &
  !$omp private(i,hi,its,converged,ierr,pmom_err,x_err) &
  !$omp private(pprev,xyz_prev,fstar,vxyz_star,xyz,pxyz,vxyz,fexti,fprev,dtf) &
@@ -1275,16 +1320,6 @@ subroutine kickdrift_gr(dt,npart,nptmass,ntypes,nsubsteps,xyzh,vxyzu,pxyzu,dens,
     xyz(3) = xyzh(3,i)
     hi     = xyzh(4,i)
     if (.not.isdead_or_accreted(hi)) then
-       if (ntypes > 1 .and. maxphase==maxp) then
-          itype = iamtype(iphase(i))
-          if (use_apr) then
-             pmassi = aprmassoftype(itype,apr_level(i))
-          else
-             pmassi = massoftype(itype)
-          endif
-       elseif (use_apr) then
-          pmassi = aprmassoftype(igas,apr_level(i))
-       endif
 
        its       = 0
        converged = .false.
@@ -1304,7 +1339,7 @@ subroutine kickdrift_gr(dt,npart,nptmass,ntypes,nsubsteps,xyzh,vxyzu,pxyzu,dens,
        pri       = eos_vars(igasP,i)
        gammai    = eos_vars(igamma,i)
        tempi     = eos_vars(itemp,i)
-       rhoi      = rhoh(hi,pmassi)
+       rhoi      = rho(i)
        ! since fext includes both the sink-gas interaction and the external force,
        ! we need to work out the "previous" force from the metric derivatives in order
        ! to perform the pmom_iterations

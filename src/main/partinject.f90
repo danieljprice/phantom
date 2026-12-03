@@ -18,7 +18,7 @@ module partinject
 ! :Runtime parameters: None
 !
 ! :Dependencies: cons2prim, cooling_ism, dim, eos, extern_gr, io,
-!   metric_tools, options, part, timestep_ind
+!   metric_tools, mpiutils, options, part, timestep_ind
 !
  implicit none
 
@@ -45,10 +45,10 @@ subroutine add_or_update_particle(itype,position,velocity,h,u,particle_number,np
  use part, only:maxalpha,alphaind,maxgradh,gradh,fxyzu,fext,set_particle_type
  use part, only:mhd,Bevol,dBevol,Bxyz,divBsymm,gr,pxyzu,apr_level
  use part, only:divcurlv,divcurlB,ndivcurlB,ntot,ibin,imu,igamma
- use part, only:iorig,norig,iseed_sink
+ use part, only:iorig,new_iorig,iseed_sink,rho,rhoh,massoftype,aprmassoftype,idgamma
  use io,   only:fatal
  use eos,  only:gamma,gmw
- use dim,  only:ind_timesteps,update_muGamma,h2chemistry,use_apr,inject_parts
+ use dim,  only:ind_timesteps,update_muGamma,h2chemistry,use_apr
  use timestep_ind, only:nbinmax
  use cooling_ism,  only:abund_default
  integer, intent(in)    :: itype
@@ -72,9 +72,8 @@ subroutine add_or_update_particle(itype,position,velocity,h,u,particle_number,np
     endif
     npartoftype(itype) = npartoftype(itype) + 1
     ! add particle ID
-    norig                  = norig + 1
-    iorig(particle_number) = norig
-    if (present(isink) .and. inject_parts) iseed_sink(particle_number) = isink
+    iorig(particle_number) = new_iorig()
+    if (present(isink) .and. size(iseed_sink) >= particle_number) iseed_sink(particle_number) = isink
  elseif (particle_number  >  npart + 1) then
     call fatal('Add particle', 'Incorrect particle number (> npart + 1).')
  elseif (particle_number <= npart) then
@@ -113,13 +112,25 @@ subroutine add_or_update_particle(itype,position,velocity,h,u,particle_number,np
  if (ndivcurlB > 0) divcurlB(:,particle_number) = 0.
  if (maxalpha==maxp) alphaind(:,particle_number) = 0.
  if (maxgradh==maxp) gradh(:,particle_number) = 0.
+ if (itype /= iboundary .or. new_particle) then
+    if (use_apr) then
+       rho(particle_number) = rhoh(h,aprmassoftype(itype,apr_level(particle_number)))
+    else
+       rho(particle_number) = rhoh(h,massoftype(itype))
+    endif
+ endif
  !if (store_dust_temperature) dust_temp(:,particle_number) = 0.
 
  if (ind_timesteps) ibin(particle_number) = nbinmax
  if (present(jKmuS)) nucleation(:,particle_number) = JKmuS(:)
  if (update_muGamma) then
     eos_vars(imu,particle_number) = gmw
-    eos_vars(igamma,particle_number) = gamma
+    ! adiabatic index from the nucleation variables of the wind if given
+    if (present(JKmuS)) then
+       eos_vars(igamma,particle_number) = JKmuS(idgamma)
+    else
+       eos_vars(igamma,particle_number) = gamma
+    endif
  endif
  if (h2chemistry) abundance(:,particle_number) = abund_default
 
@@ -170,31 +181,36 @@ end subroutine add_or_update_sink
 subroutine update_injected_particles(npartold,npart,istepfrac,nbinmax,time,dtmax,dt,dtinject)
  use dim,          only:ind_timesteps,gr
  use timestep_ind, only:get_newbin,change_nbinmax,get_dt
- use part,         only:twas,ibin,ibin_old,iphase,igas,iunknown,&
+ use part,         only:twas,ibin,ibin_old,iphase,igas,iunknown,ntot,&
                         xyzh,vxyzu,pxyzu,dens,metrics,metricderivs,fext
  use cons2prim,    only:prim2consall
  use metric_tools, only:init_metric,imet_minkowski,imetric
  use extern_gr,    only:get_grforce_all
  use options,      only:iexternalforce
+ use mpiutils,     only:reduceall_mpi
  integer,         intent(in)    :: npartold,npart
  integer,         intent(inout) :: istepfrac
  integer(kind=1), intent(inout) :: nbinmax
  real,            intent(inout) :: dt
  real,            intent(in)    :: time,dtmax,dtinject
- integer                        :: i
+ integer                        :: i,nchanged
  integer(kind=1)                :: nbinmaxprev
  real                           :: dtext_dum
  !
- !--Exit if particles not added or updated
+ !--Exit if particles not added or updated on any MPI task, so that all tasks
+ !  take the same branch (and agree on the timestep and number of bins)
  !
- if (npartold==npart .and. .not.updated_particle) return
+ nchanged = 0
+ if (npartold /= npart .or. updated_particle) nchanged = 1
+ if (reduceall_mpi('max',nchanged) == 0) return
+ ntot = reduceall_mpi('+',npart)
 
  if (gr) then
     !
     ! after injecting particles, reinitialise metrics on all particles
     !
     call init_metric(npart,xyzh,metrics,metricderivs,time=time)
-    call prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,use_dens=.false.,dens=dens)
+    call prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,dens=dens)
     if (iexternalforce > 0 .and. imetric /= imet_minkowski) then
        call get_grforce_all(npart,xyzh,metrics,metricderivs,vxyzu,fext,dtext_dum,dens=dens) ! Not 100% sure if this is needed here
     endif
@@ -231,6 +247,7 @@ subroutine update_injected_particles(npartold,npart,istepfrac,nbinmax,time,dtmax
           endif
        endif
     enddo
+    updated_particle = .false.
  endif
 
 end subroutine update_injected_particles

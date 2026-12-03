@@ -479,7 +479,7 @@ end function valid_face
 subroutine center_and_scale_vertices(vertices,bmin,bmax,scale)
  real, intent(inout) :: vertices(:,:)
  real, intent(in) :: bmin(3),bmax(3),scale
- real :: c(3),extent,maxextent,s
+ real :: c(3),extent,s
  integer :: i
 
  c = 0.5*(bmin + bmax)

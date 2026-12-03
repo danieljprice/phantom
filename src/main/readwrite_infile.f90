@@ -15,9 +15,9 @@ module readwrite_infile
 !
 ! :Runtime parameters:
 !   - dumpfile : *dump file to start from*
-!   - hfact    : *h in units of particle spacing [h = hfact(m/rho)^(1/3)]*
+!   - hfact    : *h in units of particle spacing [h = hfact*n^(-1/3)]*
 !   - logfile  : *file to which output is directed*
-!   - tolh     : *tolerance on h-rho iterations*
+!   - tolh     : *tolerance on h-n iterations*
 !
 ! :Dependencies: HIIRegion, boundary_dyn, cooling, damping, dim, dust,
 !   dust_formation, eos, externalforces, fileutils, forcing, gravwaveutils,
@@ -56,14 +56,14 @@ subroutine write_infile(infile,logfile,evfile,dumpfile,iwritein,iprint)
  use dust_formation,   only:write_options_dust_formation
  use nicil_sup,        only:write_options_nicil
  use metric,           only:write_options_metric
- use eos,              only:write_options_eos
+ use eos,              only:write_options_eos,ishock_heating
  use ptmass,           only:write_options_ptmass
  use ptmass_radiation, only:write_options_ptmass_radiation
  use cooling,          only:write_options_cooling
  use gravwaveutils,    only:write_options_gravitationalwaves
  use radiation_utils,  only:write_options_radiation
- use dim,              only:maxvxyzu,maxptmass,gravity,sink_radiation,gr,use_apr
- use part,             only:mhd,nptmass
+ use dim,              only:maxvxyzu,gravity,sink_radiation,gr,use_apr
+ use part,             only:nptmass
  use boundary_dyn,     only:write_options_boundary
  use HIIRegion,        only:write_options_H2R
  use viscosity,        only:write_options_viscosity
@@ -105,10 +105,11 @@ subroutine write_infile(infile,logfile,evfile,dumpfile,iwritein,iprint)
  write(iwritein,"(/,a)") '# options controlling accuracy'
  call write_options_timestep(iwritein)
  call write_options_tree(iwritein)
- call write_inopt(hfact,'hfact','h in units of particle spacing [h = hfact(m/rho)^(1/3)]',iwritein)
- call write_inopt(tolh,'tolh','tolerance on h-rho iterations',iwritein,exp=.true.)
+ call write_inopt(hfact,'hfact','h in units of particle spacing [h = hfact*n^(-1/3)]',iwritein)
+ call write_inopt(tolh,'tolh','tolerance on h-n iterations',iwritein,exp=.true.)
 
- call write_options_shock_capturing(iwritein)
+ ! in GR energy variable is an entropy, so ishock_heating=0 also switches off conductivity
+ call write_options_shock_capturing(iwritein,use_conductivity=.not.(gr .and. ishock_heating == 0))
  call write_options_damping(iwritein)
  !
  ! thermodynamics
@@ -163,21 +164,21 @@ end subroutine write_infile
 !+
 !-----------------------------------------------------------------
 subroutine read_infile(infile,logfile,evfile,dumpfile)
- use io,           only:ireadin,iwritein,iprint,warn,die,error,fatal,id,master,fileprefix
+ use io,           only:ireadin,iwritein,iprint,warn,die,error,id,master,fileprefix
  use infile_utils, only:open_db_from_file,close_db,inopts,check_and_unroll_infile
- use mpiutils,     only:bcast_mpi
+ use mpiutils,     only:bcast_mpi,barrier_mpi
  character(len=*), intent(inout) :: infile
  character(len=*), intent(out)   :: logfile,evfile,dumpfile
  character(len=*), parameter   :: label = 'read_infile'
  character(len=len(infile)+4)  :: infilenew
- character(len=len(dumpfile))  :: dumpfilenew
+ character(len=len(fileprefix)) :: dumpfilenew
  integer :: ierr,idot,nerr,i
  logical :: igotloops,iexist
  type(inopts), allocatable :: db(:)
 
  ierr     = 0
  idot     = index(infile,'.in') - 1
- if (idot <= 1) idot = len_trim(infile)
+ if (idot < 1) idot = len_trim(infile)
  logfile    = infile(1:idot)//'01.log'
  dumpfile   = infile(1:idot)//'_00000.tmp'
  fileprefix = infile(1:idot)
@@ -192,7 +193,7 @@ subroutine read_infile(infile,logfile,evfile,dumpfile)
        dumpfilenew = trim(fileprefix)
        ! prefix is the string before the last underscore
        idot = index(dumpfilenew,'_',back=.true.) - 1
-       if (idot <= 1) idot = len_trim(dumpfilenew)
+       if (idot < 1) idot = len_trim(dumpfilenew)
        fileprefix = dumpfilenew(1:idot)
        ! set the infile name to prefix.in
        infile = trim(fileprefix)//'.in'
@@ -217,6 +218,7 @@ subroutine read_infile(infile,logfile,evfile,dumpfile)
 
  ! if the input file is not found, create a default one
  if (ierr /= 0) then
+    call barrier_mpi()  ! wait for all ranks to finish opening before writing
     if (id == master) then
        call error('Phantom','input file '//trim(infile)//' not found')
        if (adjustl(infile(1:1)) /= ' ') then
@@ -225,6 +227,7 @@ subroutine read_infile(infile,logfile,evfile,dumpfile)
           call write_infile(infilenew,logfile,evfile,dumpfile,iwritein,iprint)
        endif
     endif
+    call barrier_mpi()  ! wait for master to finish writing before aborting
     call die
  endif
 
@@ -258,6 +261,7 @@ subroutine read_infile(infile,logfile,evfile,dumpfile)
           write(*,"(/,a)") ' (try again using revised input file)'
        endif
     endif
+    call barrier_mpi()
     call die
  endif
 
@@ -282,7 +286,7 @@ subroutine read_options_from_db(db,nerr,logfile,dumpfile,evfile)
  use io_control,       only:read_options_iocontrol
  use options,          only:read_options_output
  use shock_capturing,  only:read_options_shock_capturing
- use forcing,          only:read_options_forcing,write_options_forcing
+ use forcing,          only:read_options_forcing
  use externalforces,   only:read_options_externalforces
  use neighkdtree,      only:read_options_tree
  use dust,             only:read_options_dust
@@ -375,7 +379,7 @@ function logfile2evfile(logfile) result(evfile)
  integer :: idot
 
  idot = index(logfile,'.log') - 1
- if (idot <= 1) idot = len_trim(logfile)
+ if (idot < 1) idot = len_trim(logfile)
  evfile  = logfile(1:idot)//'.ev'
 
 end function logfile2evfile

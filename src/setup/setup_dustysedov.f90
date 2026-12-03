@@ -49,21 +49,21 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use prompting,    only:prompt
  use mpidomain,    only:i_belong
  use mpiutils,     only:bcast_mpi
- integer,           intent(in)    :: id
- integer,           intent(inout) :: npart
- integer,           intent(out)   :: npartoftype(:)
- real,              intent(out)   :: xyzh(:,:)
- real,              intent(out)   :: vxyzu(:,:)
- real,              intent(out)   :: massoftype(:)
- real,              intent(out)   :: polyk,gamma,hfact
- real,              intent(inout) :: time
- character(len=20), intent(in)    :: fileprefix
+ integer,          intent(in)    :: id
+ integer,          intent(inout) :: npart
+ integer,          intent(out)   :: npartoftype(:)
+ real,             intent(out)   :: xyzh(:,:)
+ real,             intent(out)   :: vxyzu(:,:)
+ real,             intent(out)   :: massoftype(:)
+ real,             intent(out)   :: polyk,gamma,hfact
+ real,             intent(inout) :: time
+ character(len=*), intent(in)    :: fileprefix
  integer :: i,maxp,maxvxyzu,itype,npartx,npart_previous,ifluid,nfluid
  real    :: deltax,totmass,dust_to_gas_ratio
  real    :: rblast,prblast,enblast,gam1,spsoundzero
  real(8) :: uenergy
 
- call set_units(dist=pc,mass=solarm,G=1.)
+ call set_units(dist=pc,mass=solarm,G=1.d0)
 !
 !--general parameters
 !

@@ -22,7 +22,6 @@ module ptmass_radiation
 ! :Dependencies: dim, dust_formation, infile_utils, io, part, physcon,
 !   raytracer, units
 !
-
  implicit none
  integer, public  :: isink_radiation = 0
  integer, public  :: iget_tdust      = 0
@@ -32,7 +31,7 @@ module ptmass_radiation
 
  public :: get_rad_accel_from_ptmass,calc_alpha
  public :: read_options_ptmass_radiation,write_options_ptmass_radiation
- public :: get_dust_temperature
+ public :: get_dust_temperature,get_stellar_radius,get_Teff
  public :: init_radiation_ptmass
 
  private
@@ -91,9 +90,10 @@ subroutine get_rad_accel_from_ptmass (nptmass,npart,i,xi,yi,zi,xyzmh_ptmass,fext
     !compute radiative acceleration if sink particle is assigned a non-zero luminosity
     if (Lstar > 0.d0) then
        if (extrap) then
-          dx = xi - xyzmh_ptmass(1,j) + extrapfac*fsink_old(1,j)
-          dy = yi - xyzmh_ptmass(2,j) + extrapfac*fsink_old(2,j)
-          dz = zi - xyzmh_ptmass(3,j) + extrapfac*fsink_old(3,j)
+          ! separation from the extrapolated sink position, as in get_accel_sink_gas
+          dx = xi - (xyzmh_ptmass(1,j) + extrapfac*fsink_old(1,j))
+          dy = yi - (xyzmh_ptmass(2,j) + extrapfac*fsink_old(2,j))
+          dz = zi - (xyzmh_ptmass(3,j) + extrapfac*fsink_old(3,j))
        else
           dx = xi - xyzmh_ptmass(1,j)
           dy = yi - xyzmh_ptmass(2,j)
@@ -111,7 +111,7 @@ end subroutine get_rad_accel_from_ptmass
 !+
 !-----------------------------------------------------------------------
 subroutine calc_rad_accel_from_ptmass(npart,i,dx,dy,dz,Lstar,Mstar,rstar,vwind,alpha_rad,fextx,fexty,fextz,tau)
- use part,  only:isdead_or_accreted,dust_temp,nucleation,idkappa,idalpha
+ use part,  only:dust_temp,nucleation,idkappa,idalpha
  use dim,   only:do_nucleation,itau_alloc
  use dust_formation, only:calc_kappa_bowen
  integer, intent(in)    :: npart,i
@@ -257,7 +257,7 @@ end subroutine get_radiative_acceleration_from_star
 !+
 !-----------------------------------------------------------------------
 subroutine get_dust_temperature(npart,xyzh,eos_vars,nptmass,xyzmh_ptmass,dust_temp)
- use part,      only:tau,tau_lucy,ikappa,nucleation
+ use part,      only:tau,tau_lucy,ikappa,nucleation,rho
  use raytracer, only:get_all_tau
  use dust_formation, only:calc_kappa_bowen,idust_opacity
  use dim,       only:itau_alloc
@@ -284,19 +284,19 @@ subroutine get_dust_temperature(npart,xyzh,eos_vars,nptmass,xyzmh_ptmass,dust_te
  if (iget_tdust == 4) then
     ! update tau_Lucy
     if (idust_opacity == 2) then
-       call get_all_tau(npart, nptmass, xyzmh_ptmass, xyzh, nucleation(:,ikappa),&
+       call get_all_tau(npart, nptmass, xyzmh_ptmass, xyzh, rho, nucleation(:,ikappa),&
                          iray_resolution, .false., tau_lucy)
     else
-       call get_all_tau(npart, nptmass, xyzmh_ptmass, xyzh, calc_kappa_bowen(dust_temp(1:npart)),&
+       call get_all_tau(npart, nptmass, xyzmh_ptmass, xyzh, rho, calc_kappa_bowen(dust_temp(1:npart)),&
                          iray_resolution,  .false., tau_lucy)
     endif
  elseif (itau_alloc == 1) then
     ! update tau
     if (idust_opacity == 2) then
-       call get_all_tau(npart, nptmass, xyzmh_ptmass, xyzh, nucleation(:,ikappa),&
+       call get_all_tau(npart, nptmass, xyzmh_ptmass, xyzh, rho, nucleation(:,ikappa),&
                          iray_resolution, .true., tau)
     else
-       call get_all_tau(npart, nptmass, xyzmh_ptmass, xyzh, calc_kappa_bowen(dust_temp(1:npart)),&
+       call get_all_tau(npart, nptmass, xyzmh_ptmass, xyzh, rho, calc_kappa_bowen(dust_temp(1:npart)),&
                          iray_resolution, .true., tau)
     endif
  endif
@@ -319,7 +319,8 @@ end subroutine get_dust_temperature
 !+
 !-----------------------------------------------------------------------
 subroutine get_dust_temperature_from_ptmass(npart,xyzh,eos_vars,nptmass,xyzmh_ptmass,dust_temp,tau,tau_lucy)
- use part,    only:isdead_or_accreted,iLum,iTeff,iReff,itemp
+ use, intrinsic :: ieee_arithmetic, only:ieee_is_nan
+ use part,    only:isdead_or_accreted,iLum,iTeff,itemp
  integer, intent(in)  :: nptmass,npart
  real,    intent(in)  :: xyzh(:,:),xyzmh_ptmass(:,:),eos_vars(:,:)
  real,    intent(out) :: dust_temp(:)
@@ -339,7 +340,7 @@ subroutine get_dust_temperature_from_ptmass(npart,xyzh,eos_vars,nptmass,xyzmh_pt
  j = 1
  T_star = xyzmh_ptmass(iTeff,j)
  L_star = xyzmh_ptmass(iLum,j)
- R_star = xyzmh_ptmass(iReff,j) !sqrt(L_star/(4.*pi*steboltz*utime**3/umass*R_star**4))
+ R_star = get_stellar_radius(xyzmh_ptmass(:,j))
  xa = xyzmh_ptmass(1,j)
  ya = xyzmh_ptmass(2,j)
  za = xyzmh_ptmass(3,j)
@@ -389,7 +390,7 @@ subroutine get_dust_temperature_from_ptmass(npart,xyzh,eos_vars,nptmass,xyzmh_pt
        if (.not.isdead_or_accreted(xyzh(4,i))) then
           r = sqrt((xyzh(1,i)-xa)**2 + (xyzh(2,i)-ya)**2 + (xyzh(3,i)-za)**2)
           if (r  <  R_star) r = R_star
-          if (isnan(tau_lucy(i))) tau_lucy(i) = 2./3.
+          if (ieee_is_nan(tau_lucy(i))) tau_lucy(i) = 2./3.
           dust_temp(i) = T_star * (.5*(1.-sqrt(1.-(R_star/r)**2)+3./2.*tau_lucy(i)))**(1./4.)
        endif
     enddo
@@ -441,7 +442,6 @@ end subroutine write_options_ptmass_radiation
 !+
 !-----------------------------------------------------------------------
 subroutine read_options_ptmass_radiation(db,nerr)
- use io,             only:error
  use dim,            only:itau_alloc,itauL_alloc
  use infile_utils,   only:inopts,read_inopt
  type(inopts), intent(inout) :: db(:)
@@ -467,5 +467,43 @@ subroutine read_options_ptmass_radiation(db,nerr)
  if (iget_tdust == 3) itau_alloc  = 1
 
 end subroutine read_options_ptmass_radiation
+
+!-----------------------------------------------------------------------
+!+
+!  stellar (photospheric) radius of a sink in code units, from
+!  L = 4 pi sigma R^2 Teff^4. This can be smaller than the effective
+!  radius iReff, which is where the wind is injected. If L or Teff
+!  is not set, the effective radius is returned
+!+
+!-----------------------------------------------------------------------
+real function get_stellar_radius(xyzmh_ptmassi) result(Rstar)
+ use part,    only:ilum,iTeff,iReff
+ use physcon, only:pi,steboltz
+ use units,   only:udist,unit_luminosity
+ real, intent(in) :: xyzmh_ptmassi(:)
+ real :: Lstar,Teff
+
+ Lstar = xyzmh_ptmassi(ilum)
+ Teff  = xyzmh_ptmassi(iTeff)
+ if (Lstar > 0. .and. Teff > 0.) then
+    Rstar = real(sqrt(Lstar*unit_luminosity/(4.*pi*steboltz*Teff**4))/udist)
+ else
+    Rstar = xyzmh_ptmassi(iReff)
+ endif
+
+end function get_stellar_radius
+
+!-----------------------------------------------------------------------
+!+
+!  effective temperature (K) from luminosity (Lsun) and radius (au)
+!+
+!-----------------------------------------------------------------------
+real function get_Teff(lum_lsun,reff_au)
+ use physcon, only:au,steboltz,solarl,pi
+ real, intent(in) :: lum_lsun,reff_au
+
+ get_Teff = real((lum_lsun*solarl/(4.*pi*steboltz*(reff_au*au)**2))**0.25)
+
+end function get_Teff
 
 end module ptmass_radiation

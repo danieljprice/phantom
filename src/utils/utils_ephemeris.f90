@@ -40,7 +40,8 @@ function get_ephemeris(object,got_elems,ierr,epoch) result(elems)
  character(len=*), intent(in), optional :: epoch
  real :: elems(nelem)
  character(len=512) :: url
- character(len=30)  :: localfile,filepath
+ character(len=30)  :: localfile
+ character(len=:), allocatable :: filepath
  logical :: iexist
  integer :: ierr2
 
@@ -81,7 +82,8 @@ function get_ephemeris_vectors(object,center,got_state,ierr,epoch) result(state)
  character(len=*), intent(in), optional :: epoch
  real :: state(nstate)
  character(len=512) :: url
- character(len=40)  :: localfile,filepath
+ character(len=40)  :: localfile
+ character(len=:), allocatable :: filepath
  logical :: iexist
  integer :: ierr2
 
