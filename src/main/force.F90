@@ -116,14 +116,17 @@ module forces
        imsinki         = 52, &
        idvxdxi         = 53, &
        idvzdzi         = 61, &
+ !--predicted spin of dem grains
+       ispinxi         = 62, &
+       ispinzi         = 64, &
  !--dust arrays initial index
-       idustfraci      = 62, &
+       idustfraci      = 65, &
  !--dust arrays final index
-       idustfraciend   = 62 + (maxdusttypes - 1), &
-       itstop          = 63 + (maxdusttypes - 1), &
-       itstopend       = 63 + 2*(maxdusttypes - 1), &
+       idustfraciend   = 65 + (maxdusttypes - 1), &
+       itstop          = 66 + (maxdusttypes - 1), &
+       itstopend       = 66 + 2*(maxdusttypes - 1), &
  !--final dust index
-       lastxpvdust     = 63 + 2*(maxdusttypes - 1), &
+       lastxpvdust     = 66 + 2*(maxdusttypes - 1), &
        iradxii         = lastxpvdust + 1, &
        iradfxi         = lastxpvdust + 2, &
        iradfyi         = lastxpvdust + 3, &
@@ -2068,13 +2071,13 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
              endif
           endif
           if (iamtypei==idem .and. iamtypej==idem) then
-             !--dem contact force and torque between two grains; i is a local
-             !  index here since dem friction is not supported with MPI
+             !--dem contact force and torque between two grains; the contact
+             !  history is indexed by the local i, so friction needs MPI=no
              Ri_dem   = dem_radius(hi)
              Rj_dem   = dem_radius(1./hj1)
              dr_dem   = (/dx,dy,dz/)
              dv_dem   = (/dvx,dvy,dvz/)
-             wi_dem   = spinpred(:,i)/dem_inertia(pmassi,Ri_dem)
+             wi_dem   = xpartveci(ispinxi:ispinzi)/dem_inertia(pmassi,Ri_dem)
              wj_dem   = spinpred(:,j)/dem_inertia(pmassj,Rj_dem)
              call get_ssdem_force(Ri_dem,Rj_dem,pmassi,pmassj,rij1,dr_dem,fsum(ifxi:ifzi),dv_dem,&
                                   wi_dem,wj_dem,dtdem,fsum(idspinxi:idspinzi),i,iorig(j))
@@ -2276,7 +2279,7 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
                 igradzeta,igradsoft
  use part,      only:iamgas,maxphase,igas,isink,massoftype,get_partinfo,&
                      iohm,ihall,iambi,ndustsmall,iradP,igasP,ics,itemp,aprmassoftype,ihsoft,&
-                     xyzmh_ptmass,rho,idem
+                     xyzmh_ptmass,rho,idem,spinpred
  use viscosity, only:irealvisc,bulkvisc
  use dust,      only:get_ts,idrag
  use options,   only:use_porosity,implicit_radiation
@@ -2496,6 +2499,7 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
           cell%xpartvec(igradhi1,cell%npcell)         = 1.
           cell%xpartvec(izetai,cell%npcell)           = 0.
           cell%xpartvec(igradhi2,cell%npcell)         = 0.
+          cell%xpartvec(ispinxi:ispinzi,cell%npcell)  = spinpred(:,i)
        else
           cell%xpartvec(igradhi1,cell%npcell)         = gradh(1,i)
           cell%xpartvec(izetai,cell%npcell)           = gradh(igradzeta,i)

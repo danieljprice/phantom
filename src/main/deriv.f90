@@ -88,7 +88,7 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
  use timing,         only:get_timings
  use forces,         only:force
  use part,           only:mhd,gradh,alphaind,iradxi,ifluxx,ifluxy,ifluxz,ithick,metricderivs,&
-                          use_dem,icontact,allocate_dem_contacts
+                          use_dem,icontact,allocate_dem_contacts,idem,npartoftypetot
  use dem,            only:dem_friction_on
  use derivutils,     only:do_timing
  use cons2prim,      only:cons2primall,cons2prim_everything
@@ -122,6 +122,7 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
  real,            intent(inout) :: metrics(:,:,:,:)
  integer(kind=1), intent(in)    :: apr_level(:)
  integer                     :: ierr,i
+ logical                     :: dem_only
  real(kind=4)                :: t1,tcpu1,tlast,tcpulast
 
  t1    = 0.
@@ -171,8 +172,9 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
 ! calculate density by direct summation
 !
 
- ! dem grains need no density
- if (icall==1 .and. .not.use_dem) then
+ ! dem grains need no density, so skip this if there are only dem grains
+ dem_only = use_dem .and. (npartoftypetot(idem) == sum(npartoftypetot))
+ if (icall==1 .and. .not.dem_only) then
     ! coordinate acceleration for the Cullen & Dehnen shock detector in GR
     if (gr .and. nalpha >= 2) call get_coord_accel_all(npart,xyzh,vxyzu,fxyzu,fext,dens,eos_vars,metrics)
     call densityiterate(1,npart,nactive,xyzh,vxyzu,divcurlv,divcurlB,Bevol,&
@@ -199,7 +201,7 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
     call do_timing('HII_region',tlast,tcpulast)
  endif
 
- if (.not.use_dem) then
+ if (.not.dem_only) then
     if (gr) then
        call cons2primall(npart,xyzh,metrics,pxyzu,vxyzu,dens,eos_vars,dvdx,alphaind)
     else

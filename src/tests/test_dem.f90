@@ -14,8 +14,9 @@ module testdem
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: boundary, dem, deriv, dim, energies, io, part,
-!   step_lf_global, testutils, timestep, units, vectorutils
+! :Dependencies: boundary, dem, deriv, dim, energies, eos, io, mpidomain,
+!   part, step_lf_global, testutils, timestep, timestep_ind, unifdis, units,
+!   vectorutils
 !
  implicit none
  public :: test_dem
@@ -43,6 +44,8 @@ subroutine test_dem(ntests,npass)
  call test_conservation(ntests,npass)
  call test_step_dem(ntests,npass,elastic=.true.)
  call test_step_dem(ntests,npass,elastic=.false.)
+ call test_gas_dem(ntests,npass)
+ call test_hard_surface_sink(ntests,npass)
 
  if (id==master) write(*,"(/,a)") '<-- DEM TESTS COMPLETE'
 
@@ -260,6 +263,192 @@ subroutine test_step_dem(ntests,npass,elastic)
  call init_dem()
 
 end subroutine test_step_dem
+
+!-----------------------------------------------------------------------
+!+
+!   dem grains mixed with gas: the grains keep their h, and the gas
+!   smoothing lengths and forces are the same as without the grains
+!+
+!-----------------------------------------------------------------------
+subroutine test_gas_dem(ntests,npass)
+ use io,        only:id,master,iverbose
+ use dim,       only:maxp,maxvxyzu,periodic
+ use boundary,  only:set_boundary,xmin,xmax,ymin,ymax,zmin,zmax
+ use part,      only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,hfact,&
+                     iphase,isetphase,maxphase,igas,idem,use_dem,update_npartoftypetot
+ use unifdis,   only:set_unifdis
+ use mpidomain, only:i_belong
+ use eos,       only:ieos,gamma,polyk,init_eos
+ use deriv,     only:get_derivs_global
+ use testutils, only:checkval,update_test_scores
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: ndem = 8
+ integer :: nfail(4),ngas,i,ierr
+ real    :: psep,hdem
+ real, allocatable :: h0(:),f0(:,:),hstart(:)
+
+ if (id==master) write(*,"(/,a)") '--> checking dem grains mixed with gas'
+ call init_part()
+ iverbose = 0
+ call set_boundary(-0.5,0.5,-0.5,0.5,-0.5,0.5)
+ psep = 1./16.
+ npart = 0
+ call set_unifdis('cubic',id,master,xmin,xmax,ymin,ymax,zmin,zmax,psep,hfact,npart,xyzh,&
+                  periodic,mask=i_belong)
+ ngas = npart
+ npartoftype(:) = 0
+ npartoftype(igas) = ngas
+ massoftype(igas) = 1./real(ngas)
+ if (maxphase==maxp) iphase(1:ngas) = isetphase(igas,iactive=.true.)
+ vxyzu = 0.
+ if (maxvxyzu >= 4) then
+    ieos = 2; gamma = 5./3.; vxyzu(4,1:ngas) = 1.
+ else
+    ieos = 1; gamma = 1.; polyk = 1.
+ endif
+ call init_eos(ieos,ierr)
+ fxyzu = 0.; fext = 0.
+ use_dem = .false.
+ call update_npartoftypetot()
+ call get_derivs_global()
+ ! reference: the same density and force evaluation, from the same h, without grains
+ hstart = xyzh(4,1:ngas)
+ call get_derivs_global()
+ h0 = xyzh(4,1:ngas)
+ f0 = fxyzu(1:3,1:ngas)
+ xyzh(4,1:ngas) = hstart
+
+ ! add a line of separated dem grains through the gas
+ hdem = 0.02
+ do i=1,ndem
+    xyzh(1:3,ngas+i) = (/-0.4 + 0.1*i,0.013,-0.021/)
+    xyzh(4,ngas+i)   = hdem
+ enddo
+ if (maxphase==maxp) iphase(ngas+1:ngas+ndem) = isetphase(idem,iactive=.true.)
+ npart = ngas + ndem
+ npartoftype(idem) = ndem
+ massoftype(idem) = 1.e-3
+ use_dem = .true.
+ call update_npartoftypetot()
+ call get_derivs_global()
+
+ nfail = 0
+ call checkval(ngas,xyzh(4,1:ngas),h0,1.e-15,nfail(1),'gas h unchanged by dem grains')
+ ! the gas forces on the lattice are round-off, summed in a different order with the grains
+ call checkval(ngas,fxyzu(1,1:ngas),f0(1,:),6.e-15,nfail(2),'gas force unchanged by dem grains')
+ call checkval(ndem,xyzh(4,ngas+1:npart),hdem,0.,nfail(3),'dem grains keep their h')
+ call checkval(ndem,fxyzu(1,ngas+1:npart),0.,0.,nfail(4),'no force on separated dem grains')
+ call update_test_scores(ntests,nfail,npass)
+
+ use_dem = .false.
+
+end subroutine test_gas_dem
+
+!-----------------------------------------------------------------------
+!+
+!   gas falling on to a sink with a hard surface (isink_potential=2):
+!   the gas should not reach the surface or be accreted, and the
+!   linear and angular momentum should be conserved to round-off, with
+!   the energy conserved to the timestepping accuracy
+!+
+!-----------------------------------------------------------------------
+subroutine test_hard_surface_sink(ntests,npass)
+ use io,             only:id,master,iverbose
+ use dim,            only:maxp,maxvxyzu,mpi,ind_timesteps
+ use boundary,       only:set_boundary
+ use part,           only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,&
+                          iphase,isetphase,maxphase,igas,update_npartoftypetot,&
+                          nptmass,xyzmh_ptmass,vxyz_ptmass,ihacc,ihsoft,iReff
+ use ptmass,         only:isink_potential
+ use random,         only:ran2
+ use eos,            only:ieos,gamma,init_eos
+ use deriv,          only:get_derivs_global
+ use step_lf_global, only:step,init_step
+ use timestep,       only:dtmax
+ use timestep_ind,   only:nbinmax
+ use energies,       only:compute_energies,etot,xmom,ymom,zmom,angx,angy,angz
+ use testutils,      only:checkval,update_test_scores
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: ngas = 400, nsteps = 500
+ integer :: nfail(5),i,istep,ierr,iseed
+ real    :: r,theta,phi,rmin,t,dt,dtext,dtnew,e0,p0(3),l0(3),p1(3),l1(3),tolen
+ real, parameter :: rsurf = 1., tolmom = 1.e-15
+
+ if (mpi) then
+    if (id==master) write(*,"(/,a)") '--> SKIPPING HARD SURFACE SINK TEST (needs MPI=no)'
+    return
+ endif
+ if (id==master) write(*,"(/,a)") '--> checking gas on a hard-surface sink'
+ call init_part()
+ iverbose = 0
+ call set_boundary(-20.,20.,-20.,20.,-20.,20.)
+ isink_potential = 2
+ nptmass = 1
+ xyzmh_ptmass(:,1) = 0.
+ xyzmh_ptmass(4,1) = 1.
+ xyzmh_ptmass(ihacc,1) = 0.1*rsurf
+ xyzmh_ptmass(ihsoft,1) = 0.
+ xyzmh_ptmass(iReff,1) = rsurf
+ vxyz_ptmass(:,1) = 0.
+
+ ! a shell of gas between 1.2 and 2 surface radii with random velocities
+ iseed = -2365
+ npart = ngas
+ do i=1,ngas
+    r     = rsurf*(1.2 + 0.8*ran2(iseed))
+    theta = acos(2.*ran2(iseed) - 1.)
+    phi   = 2.*acos(-1.)*ran2(iseed)
+    xyzh(1:3,i) = r*(/sin(theta)*cos(phi),sin(theta)*sin(phi),cos(theta)/)
+    xyzh(4,i)   = 0.4*rsurf
+    vxyzu(1:3,i) = 0.3*(/ran2(iseed)-0.5,ran2(iseed)-0.5,ran2(iseed)-0.5/)
+ enddo
+ npartoftype(:) = 0
+ npartoftype(igas) = ngas
+ massoftype(igas) = 1.e-4/real(ngas)
+ if (maxphase==maxp) iphase(1:ngas) = isetphase(igas,iactive=.true.)
+ if (maxvxyzu >= 4) vxyzu(4,1:ngas) = 0.01
+ ieos = 2; gamma = 5./3.
+ if (maxvxyzu < 4) ieos = 1
+ call init_eos(ieos,ierr)
+ call update_npartoftypetot()
+ fxyzu = 0.; fext = 0.
+
+ t = 0.
+ call get_derivs_global()
+ call compute_energies(t)
+ e0 = etot; p0 = (/xmom,ymom,zmom/); l0 = (/angx,angy,angz/)
+
+ ! fixed dt, small enough that individual timesteps keep all particles in bin 0
+ dt = 0.01
+ dtmax = dt
+ nbinmax = 0
+ call init_step(npart,t,dtmax)
+ rmin = huge(rmin)
+ do istep=1,nsteps
+    t = t + dt
+    dtext = dt
+    call step(npart,npart,t,dt,dtext,dtnew)
+    do i=1,npart
+       rmin = min(rmin,sqrt(dot_product(xyzh(1:3,i)-xyzmh_ptmass(1:3,1),xyzh(1:3,i)-xyzmh_ptmass(1:3,1))))
+    enddo
+ enddo
+ call compute_energies(t)
+ p1 = (/xmom,ymom,zmom/); l1 = (/angx,angy,angz/)
+
+ nfail = 0
+ call checkval(npart,ngas,0,nfail(1),'no gas accreted on to the sink')
+ call checkval(rmin > 0.5*rsurf,.true.,nfail(2),'gas stays outside the surface')
+ call checkval(3,p1,p0,tolmom,nfail(3),'linear momentum (hard surface)')
+ call checkval(3,l1,l0,tolmom,nfail(4),'angular momentum (hard surface)')
+ tolen = 1.e-6
+ call checkval(etot,e0,tolen,nfail(5),'energy (hard surface)')
+ call update_test_scores(ntests,nfail,npass)
+
+ isink_potential = 0
+ nptmass = 0
+ if (ind_timesteps) nbinmax = 0
+
+end subroutine test_hard_surface_sink
 
 !-----------------------------------------------------------------------
 !+

@@ -153,7 +153,7 @@ module dim
 ! xpartveci
  integer, parameter :: maxxpartvecidens = 15 + radenxpartvetden
 
- integer, parameter :: maxxpartvecvars = 63 ! Number of scalars in xpartvec
+ integer, parameter :: maxxpartvecvars = 66 ! Number of scalars in xpartvec
  integer, parameter :: maxxpartvecarrs = 2  ! Number of arrays in xpartvec
  integer, parameter :: maxxpartvecGR   = 33 ! dens, 16 gcov, 16 gcon
  integer, parameter :: maxxpartveciforce = maxxpartvecvars + &              ! Total number of values

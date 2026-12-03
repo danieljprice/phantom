@@ -28,7 +28,7 @@ module ptmass
 !   - h_soft_sinkgas  : *softening length for new sink particles*
 !   - h_soft_sinksink : *softening length between sink particles*
 !   - icreate_sinks   : *allow automatic sink particle creation*
-!   - isink_potential : *sink potential (0=1/r,1=Ayliffe&Bate,2=robust surface)*
+!   - isink_potential : *sink potential (0=1/r,1=surf,2=surf+dem contacts)*
 !   - r_crit          : *critical radius for point mass creation (no new sinks < r_crit from existing sink)*
 !   - r_merge_cond    : *sinks will merge if bound within this radius*
 !   - r_merge_uncond  : *sinks will unconditionally merge within this separation*
@@ -262,8 +262,8 @@ subroutine get_accel_sink_gas(nptmass,xi,yi,zi,hi,xyzmh_ptmass,fxi,fyi,fzi,phi, 
        ! acceleration of sink from gas
        if (tofrom) f2 = pmassi*dr3
 
-       ! modified potential
-       if (isink_potential==1) call get_surface_force(xyzmh_ptmass(iReff,j),pmassj,ddr,phi,f1,f2)
+       ! modified potential, giving gas a surface to sit on (also for hard-surface sinks)
+       if (isink_potential >= 1) call get_surface_force(xyzmh_ptmass(iReff,j),pmassj,ddr,phi,f1,f2)
 
        ftmpxi = ftmpxi - dx*f1
        ftmpyi = ftmpyi - dy*f1
@@ -2614,7 +2614,7 @@ subroutine write_options_ptmass(iunit)
  integer, intent(in) :: iunit
 
  write(iunit,"(/,a)") '# options controlling sink particles'
- call write_inopt(isink_potential,'isink_potential','sink potential (0=1/r,1=surf,2=dem)',iunit)
+ call write_inopt(isink_potential,'isink_potential','sink potential (0=1/r,1=surf,2=surf+dem contacts)',iunit)
  if (gravity) then
     call write_inopt(icreate_sinks,'icreate_sinks','allow automatic sink particle creation',iunit)
     if (icreate_sinks > 0) then

@@ -1483,7 +1483,7 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,fxyzu,fext,Bevol,rad,apr_level)
  use io,          only:fatal
  use dim,         only:maxp,maxvxyzu,do_radiation,use_apr,maxpsph,gr
  use part,        only:maxphase,get_partinfo,mhd,igas,iamgas,&
-                       iamboundary,ibasetype,iradxi,rho,agr
+                       iamboundary,ibasetype,iradxi,rho,agr,idem
 
  type(celldens),  intent(inout) :: cell
  integer(kind=1), intent(in)    :: iphase(:)
@@ -1518,6 +1518,7 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,fxyzu,fext,Bevol,rad,apr_level)
     if (.not.iactivei) then ! skip boundary particles + inactive particles
        cycle over_parts
     endif
+    if (iamtypei == idem) cycle over_parts ! dem grains have fixed h and need no density
 
     cell%npcell = cell%npcell + 1
 
