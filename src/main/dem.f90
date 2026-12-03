@@ -69,9 +69,9 @@ contains
 subroutine init_dem()
  use units, only:umass,udist,utime
 
- kn_code  = kn_cgs/(umass/utime**2)
+ kn_code  = real(kn_cgs/(umass/utime**2))
  kt_code  = 2./7.*kn_code
- coh_code = 10.*cohesion_pa/(umass/(udist*utime**2))  ! Pa -> dyn/cm^2 -> code units
+ coh_code = real(10.*cohesion_pa/(umass/(udist*utime**2)))  ! Pa -> dyn/cm^2 -> code units
 
 end subroutine init_dem
 

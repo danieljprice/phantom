@@ -2744,8 +2744,9 @@ subroutine get_surface_force(Rsink,pmassj,ddr,phi,f1,f2)
        fac = (1. - (2. - r/Rsink)**4)
        f1 = f1*fac
        if (present(f2)) f2 = f2*fac
+       ! potential of this force, continuous with -m/r at r = 2*Rsink
        phi = phi - pmassj*(r**3/3.-4.*r**2*Rsink+24.*r*Rsink**2 &
-            -16.*Rsink**4/r-32.*Rsink**3*log(r))/Rsink**4
+            -16.*Rsink**4/r-80.*Rsink**3/3.-32.*Rsink**3*log(r/(2.*Rsink)))/Rsink**4
     endif
  endif
 

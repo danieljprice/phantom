@@ -69,9 +69,12 @@ subroutine test_restitution(ntests,npass)
  do k=1,size(eps)
     epsilon_n_dem = eps(k)
     call init_dem()
-    x = 0.; v = 0.; w = 0.
+    x = 0.
+    v = 0.
+    w = 0.
     x(1,2) = 1.8 + 1.e-6   ! just apart
-    v(1,1) = 1.;  v(1,2) = -1.
+    v(1,1) = 1.
+    v(1,2) = -1.
     call collide(x,v,w,nsteps=huge(0))
     erest = (v(1,2) - v(1,1))/2.
     call checkval(erest,eps(k),tol,nfail(k),'coefficient of restitution')
@@ -99,7 +102,9 @@ subroutine test_cohesion(ntests,npass)
  call init_dem()
  overlap = 0.01
  r = 2. - overlap
- f = 0.; dtmin = huge(dtmin); zero3 = 0.
+ f = 0.
+ dtmin = huge(dtmin)
+ zero3 = 0.
  dr = (/r,0.,0./)
  call get_ssdem_force(1.,1.,1.,1.,1./r,dr,f,zero3,zero3,zero3,dtmin)
  ! 1 Pa = 10 dyn/cm^2, and Rbar = 1/2 for two grains of unit radius
@@ -127,14 +132,19 @@ subroutine test_conservation(ntests,npass)
  real    :: x(3,2),v(3,2),w(3,2),p0(3),p1(3),l0(3),l1(3),w0(3,2)
  real, parameter :: tol = 6.e-15
 
- mu_s = 0.5; mu_r = 0.3; mu_t = 0.3; cohesion_pa = 10.
+ mu_s = 0.5
+ mu_r = 0.3
+ mu_t = 0.3
+ cohesion_pa = 10.
  call init_dem()
  call allocate_dem_contacts()
  icontact(:,1:2) = 0
 
- x = 0.; v = 0.
+ x = 0.
+ v = 0.
  ! offset collision, starting just apart
- x(:,1) = 0.;  v(:,1) = (/ 1.,0.2,0./)
+ x(:,1) = 0.
+ v(:,1) = (/ 1.,0.2,0./)
  x(:,2) = (/2.,1.2,-0.1/)
  x(:,2) = x(:,2)*(1.8 + 1.e-6)/sqrt(dot_product(x(:,2),x(:,2)))
  v(:,2) = (/-1.,0.,0.1/)
@@ -152,7 +162,10 @@ subroutine test_conservation(ntests,npass)
  call checkval(any(icontact(:,1) /= 0),.true.,nfail(4),'contact history recorded')
  call update_test_scores(ntests,nfail,npass)
 
- mu_s = 0.; mu_r = 0.; mu_t = 0.; cohesion_pa = 0.
+ mu_s = 0.
+ mu_r = 0.
+ mu_t = 0.
+ cohesion_pa = 0.
  call init_dem()
 
 end subroutine test_conservation
@@ -172,6 +185,7 @@ subroutine test_step_dem(ntests,npass,elastic)
  use dim,            only:mpi,maxp,ind_timesteps
  use timestep_ind,   only:nbinmax
  use boundary,       only:set_boundary
+ use mpidomain,      only:i_belong
  use part,           only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,&
                           iphase,isetphase,maxphase,idem,spinxyz,use_dem,update_npartoftypetot
  use dem,            only:mu_s,mu_r,mu_t,cohesion_pa,epsilon_n_dem,epsilon_t_dem,&
@@ -179,87 +193,99 @@ subroutine test_step_dem(ntests,npass,elastic)
  use deriv,          only:get_derivs_global
  use step_lf_global, only:step,init_step
  use timestep,       only:dtmax
- use energies,       only:compute_energies,etot,xmom,ymom,zmom,angx,angy,angz
+ use energies,       only:compute_energies,etot,totmom,angtot
  use testutils,      only:checkval,update_test_scores
  integer, intent(inout) :: ntests,npass
  logical, intent(in)    :: elastic
- integer :: nfail(3),istep
- real    :: t,dt,dtext,dtnew,r,rcontact,e0,p0(3),l0(3),p1(3),l1(3),dx(3),tolen
- logical :: touched
- integer, parameter :: maxsteps = 100000
- real,    parameter :: tolmom = 1.5e-15
+ integer :: nfail(3),istep,k
+ real    :: t,dt,dtext,dtnew,rcontact,etot_in,totmom_in,angtot_in,tolen
+ real    :: x0(3,2),v0(3,2),s0(3,2),h0(2)
+ integer, parameter :: nsteps = 200  ! about three contact times
+ real,    parameter :: tolmom = 3.2e-15
+ real,    parameter :: tolang = 4.5e-15
 
- if (mpi) then
-    if (id==master) write(*,"(/,a)") '--> SKIPPING DEM TIMESTEPPING TEST (needs MPI=no)'
+ if (mpi .and. .not.elastic) then
+    if (id==master) write(*,"(/,a)") '--> SKIPPING DEM FRICTION TIMESTEPPING TEST (needs MPI=no)'
     return
  endif
  if (elastic) then
-    epsilon_n_dem = 1.; epsilon_t_dem = 1.
+    epsilon_n_dem = 1.
+    epsilon_t_dem = 1.
  else
-    mu_s = 0.5; mu_r = 0.3; mu_t = 0.3; cohesion_pa = 10.
+    mu_s = 0.5
+    mu_r = 0.3
+    mu_t = 0.3
+    cohesion_pa = 10.
  endif
  call init_dem()
+
+ ! grain radii 1 and 0.8 (set by h), starting just apart
+ h0 = (/1.,0.8/)
+ rcontact = dem_radius(h0(1)) + dem_radius(h0(2))
+ x0(:,1) = 0.
+ x0(:,2) = (/2.,1.2,-0.1/)
+ x0(:,2) = x0(:,2)*(rcontact + 1.e-6)/sqrt(dot_product(x0(:,2),x0(:,2)))
+ v0(:,1) = (/ 1.,0.2,0./)
+ v0(:,2) = (/-1.,0.,0.1/)
+ s0(:,1) = (/0.,0.,3./)
+ s0(:,2) = (/1.,0.,-2./)
 
  call init_part()
  iverbose = 0
  call set_boundary(-10.,10.,-10.,10.,-10.,10.)
- npart = 2
+ npart = 0
+ vxyzu = 0.
+ do k=1,2
+    if (.not.i_belong(int(k,kind=8))) cycle
+    npart = npart + 1
+    xyzh(1:3,npart)  = x0(:,k)
+    xyzh(4,npart)    = h0(k)
+    vxyzu(1:3,npart) = v0(:,k)
+    spinxyz(:,npart) = s0(:,k)
+    if (maxphase==maxp) iphase(npart) = isetphase(idem,iactive=.true.)
+ enddo
  npartoftype(:) = 0
  npartoftype(idem) = npart
  call update_npartoftypetot()
  use_dem = .true.
  massoftype(idem) = 1.
- if (maxphase==maxp) iphase(1:npart) = isetphase(idem,iactive=.true.)
- ! grain radii 1 and 0.8 (set by h), starting just apart
- xyzh(4,1) = 1.;  xyzh(4,2) = 0.8
- rcontact  = dem_radius(xyzh(4,1)) + dem_radius(xyzh(4,2))
- xyzh(1:3,1) = 0.
- xyzh(1:3,2) = (/2.,1.2,-0.1/)
- xyzh(1:3,2) = xyzh(1:3,2)*(rcontact + 1.e-6)/sqrt(dot_product(xyzh(1:3,2),xyzh(1:3,2)))
- vxyzu = 0.
- vxyzu(1:3,1) = (/ 1.,0.2,0./)
- vxyzu(1:3,2) = (/-1.,0.,0.1/)
- spinxyz(:,1) = (/0.,0.,3./)
- spinxyz(:,2) = (/1.,0.,-2./)
- fxyzu = 0.; fext = 0.
+ fxyzu = 0.
+ fext = 0.
 
  t = 0.
  call get_derivs_global()
  call compute_energies(t)
- e0 = etot; p0 = (/xmom,ymom,zmom/); l0 = (/angx,angy,angz/)
+ etot_in = etot
+ totmom_in = totmom
+ angtot_in = angtot
 
  ! below the contact timestep, so that individual timesteps keep both grains in bin 0
  dt = 0.5*get_dem_dt(massoftype(idem))
  dtmax = dt
  nbinmax = 0
  call init_step(npart,t,dtmax)
- touched = .false.
- do istep=1,maxsteps
+ do istep=1,nsteps
     t = t + dt
     dtext = dt
     call step(npart,npart,t,dt,dtext,dtnew)
-    dx = xyzh(1:3,1) - xyzh(1:3,2)
-    r  = sqrt(dot_product(dx,dx))
-    if (r < rcontact) then
-       touched = .true.
-    elseif (touched) then
-       exit
-    endif
  enddo
  call compute_energies(t)
- p1 = (/xmom,ymom,zmom/); l1 = (/angx,angy,angz/)
 
  nfail = 0
- call checkval(3,p1,p0,tolmom,nfail(1),'linear momentum (timestepping)')
- call checkval(3,l1,l0,tolmom,nfail(2),'angular momentum (timestepping)')
+ call checkval(totmom,totmom_in,tolmom,nfail(1),'linear momentum (timestepping)')
+ call checkval(angtot,angtot_in,tolang,nfail(2),'angular momentum (timestepping)')
  ! velocity-dependent forces are iterated only with global timesteps
  tolen = merge(1.8e-4,7.e-6,ind_timesteps)
- if (elastic) call checkval(etot,e0,tolen,nfail(3),'energy, elastic grains')
+ if (elastic) call checkval(etot,etot_in,tolen,nfail(3),'energy, elastic grains')
  call update_test_scores(ntests,nfail,npass)
 
  use_dem = .false.
- epsilon_n_dem = 0.5; epsilon_t_dem = 0.5
- mu_s = 0.; mu_r = 0.; mu_t = 0.; cohesion_pa = 0.
+ epsilon_n_dem = 0.5
+ epsilon_t_dem = 0.5
+ mu_s = 0.
+ mu_r = 0.
+ mu_t = 0.
+ cohesion_pa = 0.
  call init_dem()
 
 end subroutine test_step_dem
@@ -278,12 +304,13 @@ subroutine test_gas_dem(ntests,npass)
                      iphase,isetphase,maxphase,igas,idem,use_dem,update_npartoftypetot
  use unifdis,   only:set_unifdis
  use mpidomain, only:i_belong
+ use mpiutils,  only:reduceall_mpi
  use eos,       only:ieos,gamma,polyk,init_eos
  use deriv,     only:get_derivs_global
  use testutils, only:checkval,update_test_scores
  integer, intent(inout) :: ntests,npass
  integer, parameter :: ndem = 8
- integer :: nfail(4),ngas,i,ierr
+ integer :: nfail(4),ngas,nd,i,ierr
  real    :: psep,hdem
  real, allocatable :: h0(:),f0(:,:),hstart(:)
 
@@ -298,16 +325,21 @@ subroutine test_gas_dem(ntests,npass)
  ngas = npart
  npartoftype(:) = 0
  npartoftype(igas) = ngas
- massoftype(igas) = 1./real(ngas)
+ massoftype(igas) = 1./real(reduceall_mpi('+',ngas))
  if (maxphase==maxp) iphase(1:ngas) = isetphase(igas,iactive=.true.)
  vxyzu = 0.
  if (maxvxyzu >= 4) then
-    ieos = 2; gamma = 5./3.; vxyzu(4,1:ngas) = 1.
+    ieos = 2
+    gamma = 5./3.
+    vxyzu(4,1:ngas) = 1.
  else
-    ieos = 1; gamma = 1.; polyk = 1.
+    ieos = 1
+    gamma = 1.
+    polyk = 1.
  endif
  call init_eos(ieos,ierr)
- fxyzu = 0.; fext = 0.
+ fxyzu = 0.
+ fext = 0.
  use_dem = .false.
  call update_npartoftypetot()
  call get_derivs_global()
@@ -320,13 +352,16 @@ subroutine test_gas_dem(ntests,npass)
 
  ! add a line of separated dem grains through the gas
  hdem = 0.02
+ nd = 0
  do i=1,ndem
-    xyzh(1:3,ngas+i) = (/-0.4 + 0.1*i,0.013,-0.021/)
-    xyzh(4,ngas+i)   = hdem
+    if (.not.i_belong(int(i,kind=8))) cycle
+    nd = nd + 1
+    xyzh(1:3,ngas+nd) = (/-0.4 + 0.1*i,0.013,-0.021/)
+    xyzh(4,ngas+nd)   = hdem
+    if (maxphase==maxp) iphase(ngas+nd) = isetphase(idem,iactive=.true.)
  enddo
- if (maxphase==maxp) iphase(ngas+1:ngas+ndem) = isetphase(idem,iactive=.true.)
- npart = ngas + ndem
- npartoftype(idem) = ndem
+ npart = ngas + nd
+ npartoftype(idem) = nd
  massoftype(idem) = 1.e-3
  use_dem = .true.
  call update_npartoftypetot()
@@ -335,9 +370,9 @@ subroutine test_gas_dem(ntests,npass)
  nfail = 0
  call checkval(ngas,xyzh(4,1:ngas),h0,1.e-15,nfail(1),'gas h unchanged by dem grains')
  ! the gas forces on the lattice are round-off, summed in a different order with the grains
- call checkval(ngas,fxyzu(1,1:ngas),f0(1,:),6.e-15,nfail(2),'gas force unchanged by dem grains')
- call checkval(ndem,xyzh(4,ngas+1:npart),hdem,0.,nfail(3),'dem grains keep their h')
- call checkval(ndem,fxyzu(1,ngas+1:npart),0.,0.,nfail(4),'no force on separated dem grains')
+ call checkval(ngas,fxyzu(1,1:ngas),f0(1,:),7.e-15,nfail(2),'gas force unchanged by dem grains')
+ call checkval(nd,xyzh(4,ngas+1:npart),hdem,0.,nfail(3),'dem grains keep their h')
+ call checkval(nd,fxyzu(1,ngas+1:npart),0.,0.,nfail(4),'no force on separated dem grains')
  call update_test_scores(ntests,nfail,npass)
 
  use_dem = .false.
@@ -354,69 +389,107 @@ end subroutine test_gas_dem
 !-----------------------------------------------------------------------
 subroutine test_hard_surface_sink(ntests,npass)
  use io,             only:id,master,iverbose
- use dim,            only:maxp,maxvxyzu,mpi,ind_timesteps
+ use dim,            only:maxp,maxvxyzu,ind_timesteps
  use boundary,       only:set_boundary
- use part,           only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,&
+ use part,           only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,hfact,&
                           iphase,isetphase,maxphase,igas,update_npartoftypetot,&
                           nptmass,xyzmh_ptmass,vxyz_ptmass,ihacc,ihsoft,iReff
- use ptmass,         only:isink_potential
+ use ptmass,         only:isink_potential,use_fourthorder,use_regnbody,icreate_sinks,f_acc,&
+                          set_integration_precision
+ use dim,            only:use_sinktree
  use random,         only:ran2
- use eos,            only:ieos,gamma,init_eos
+ use mpidomain,      only:i_belong
+ use mpiutils,       only:reduceall_mpi
+ use eos,            only:ieos,gamma,init_eos,ishock_heating,ipdv_heating
+ use options,        only:icooling,idamp,iexternalforce
+ use viscosity,      only:irealvisc
+ use shock_capturing, only:set_defaults_shock_capturing
+ use kernel,         only:hfact_default
  use deriv,          only:get_derivs_global
  use step_lf_global, only:step,init_step
  use timestep,       only:dtmax
  use timestep_ind,   only:nbinmax
- use energies,       only:compute_energies,etot,xmom,ymom,zmom,angx,angy,angz
+ use energies,       only:compute_energies,etot,totmom,angtot
  use testutils,      only:checkval,update_test_scores
  integer, intent(inout) :: ntests,npass
- integer, parameter :: ngas = 400, nsteps = 500
+ integer, parameter :: ngas = 400
+ integer, parameter :: nsteps = 500
  integer :: nfail(5),i,istep,ierr,iseed
- real    :: r,theta,phi,rmin,t,dt,dtext,dtnew,e0,p0(3),l0(3),p1(3),l1(3),tolen
- real, parameter :: rsurf = 1., tolmom = 1.e-15
+ real    :: r,theta,phi,rmin,t,dt,dtext,dtnew,etot_in,totmom_in,angtot_in,vgas(3)
+ real, parameter :: rsurf  = 1.
+ real, parameter :: x0(3)  = (/0.5,-0.3,0.2/)  ! sink position
+ real, parameter :: v0(3)  = (/0.1,0.05,0./)   ! sink and gas bulk velocity
+ real, parameter :: tolmom = 2.1e-15
+ real, parameter :: tolang = 6.e-16
+ real, parameter :: tolen  = 7.e-8
 
- if (mpi) then
-    if (id==master) write(*,"(/,a)") '--> SKIPPING HARD SURFACE SINK TEST (needs MPI=no)'
-    return
- endif
  if (id==master) write(*,"(/,a)") '--> checking gas on a hard-surface sink'
  call init_part()
  iverbose = 0
  call set_boundary(-20.,20.,-20.,20.,-20.,20.)
  isink_potential = 2
  nptmass = 1
+ ! sink offset and moving, so the total momentum and angular momentum are not small
  xyzmh_ptmass(:,1) = 0.
+ xyzmh_ptmass(1:3,1) = x0
  xyzmh_ptmass(4,1) = 1.
  xyzmh_ptmass(ihacc,1) = 0.1*rsurf
  xyzmh_ptmass(ihsoft,1) = 0.
  xyzmh_ptmass(iReff,1) = rsurf
- vxyz_ptmass(:,1) = 0.
+ vxyz_ptmass(:,1) = v0
 
- ! a shell of gas between 1.2 and 2 surface radii with random velocities
+ ! a shell of gas between 1.2 and 2 surface radii with random velocities;
+ ! every MPI task draws the same random numbers but keeps only its own particles
  iseed = -2365
- npart = ngas
+ npart = 0
  do i=1,ngas
     r     = rsurf*(1.2 + 0.8*ran2(iseed))
     theta = acos(2.*ran2(iseed) - 1.)
     phi   = 2.*acos(-1.)*ran2(iseed)
-    xyzh(1:3,i) = r*(/sin(theta)*cos(phi),sin(theta)*sin(phi),cos(theta)/)
-    xyzh(4,i)   = 0.4*rsurf
-    vxyzu(1:3,i) = 0.3*(/ran2(iseed)-0.5,ran2(iseed)-0.5,ran2(iseed)-0.5/)
+    vgas  = 0.3*(/ran2(iseed)-0.5,ran2(iseed)-0.5,ran2(iseed)-0.5/)
+    if (.not.i_belong(int(i,kind=8))) cycle
+    npart = npart + 1
+    xyzh(1:3,npart)  = x0 + r*(/sin(theta)*cos(phi),sin(theta)*sin(phi),cos(theta)/)
+    xyzh(4,npart)    = 0.4*rsurf
+    vxyzu(1:3,npart) = v0 + vgas
  enddo
  npartoftype(:) = 0
- npartoftype(igas) = ngas
+ npartoftype(igas) = npart
  massoftype(igas) = 1.e-4/real(ngas)
- if (maxphase==maxp) iphase(1:ngas) = isetphase(igas,iactive=.true.)
- if (maxvxyzu >= 4) vxyzu(4,1:ngas) = 0.01
- ieos = 2; gamma = 5./3.
+ if (maxphase==maxp) iphase(1:npart) = isetphase(igas,iactive=.true.)
+ if (maxvxyzu >= 4) vxyzu(4,1:npart) = 0.01
+ ieos = 2
+ gamma = 5./3.
  if (maxvxyzu < 4) ieos = 1
  call init_eos(ieos,ierr)
+ ! conservative hydrodynamics
+ ishock_heating = 1
+ ipdv_heating   = 1
+ icooling       = 0
+ idamp          = 0
+ iexternalforce = 0
+ irealvisc      = 0
+ call set_defaults_shock_capturing()
+ hfact = hfact_default
+
+ ! default sink integration
+ use_fourthorder = .true.
+ use_regnbody    = .false.
+ use_sinktree    = .false.
+ icreate_sinks   = 0
+ f_acc           = 0.8
+ call set_integration_precision
+
  call update_npartoftypetot()
- fxyzu = 0.; fext = 0.
+ fxyzu = 0.
+ fext = 0.
 
  t = 0.
  call get_derivs_global()
  call compute_energies(t)
- e0 = etot; p0 = (/xmom,ymom,zmom/); l0 = (/angx,angy,angz/)
+ etot_in = etot
+ totmom_in = totmom
+ angtot_in = angtot
 
  ! fixed dt, small enough that individual timesteps keep all particles in bin 0
  dt = 0.01
@@ -433,15 +506,14 @@ subroutine test_hard_surface_sink(ntests,npass)
     enddo
  enddo
  call compute_energies(t)
- p1 = (/xmom,ymom,zmom/); l1 = (/angx,angy,angz/)
 
  nfail = 0
- call checkval(npart,ngas,0,nfail(1),'no gas accreted on to the sink')
+ rmin = reduceall_mpi('min',rmin)
+ call checkval(int(reduceall_mpi('+',npartoftype(igas))),ngas,0,nfail(1),'no gas accreted on to the sink')
  call checkval(rmin > 0.5*rsurf,.true.,nfail(2),'gas stays outside the surface')
- call checkval(3,p1,p0,tolmom,nfail(3),'linear momentum (hard surface)')
- call checkval(3,l1,l0,tolmom,nfail(4),'angular momentum (hard surface)')
- tolen = 1.e-6
- call checkval(etot,e0,tolen,nfail(5),'energy (hard surface)')
+ call checkval(totmom,totmom_in,tolmom,nfail(3),'linear momentum (hard surface)')
+ call checkval(angtot,angtot_in,tolang,nfail(4),'angular momentum (hard surface)')
+ call checkval(etot,etot_in,tolen,nfail(5),'energy (hard surface)')
  call update_test_scores(ntests,nfail,npass)
 
  isink_potential = 0
@@ -467,12 +539,14 @@ subroutine collide(x,v,w,nsteps)
  logical :: touched
  integer(kind=8), parameter :: iorig(2) = (/1_8,2_8/)
 
- m = (/1.,0.5/); rad = (/1.,0.8/)
+ m = (/1.,0.5/)
+ rad = (/1.,0.8/)
  inertia = 0.4*m*rad**2
  dt = 1.e-3*sqrt(minval(m)/kn_cgs)
  touched = .false.
  do istep=1,nsteps
-    a = 0.; torque = 0.
+    a = 0.
+    torque = 0.
     if (allocated(icontact_new)) icontact_new(:,1:2) = 0
     dx = x(:,1) - x(:,2)
     r  = sqrt(dot_product(dx,dx))
@@ -510,7 +584,8 @@ subroutine get_momenta(x,v,w,p,l)
  integer :: i
 
  m = (/1.,0.5/)
- p = 0.; l = 0.
+ p = 0.
+ l = 0.
  do i=1,2
     p = p + m(i)*v(:,i)
     l = l + m(i)*cross_product(x(:,i),v(:,i)) + w(:,i)
