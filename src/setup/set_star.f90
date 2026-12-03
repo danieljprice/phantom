@@ -30,10 +30,12 @@ module setstar
 !
 ! :Dependencies: centreofmass, dim, eos, eos_piecewise, extern_densprofile,
 !   infile_utils, io, kernel, mpiutils, options, part, physcon, prompting,
-!   readwrite_mesa, relaxstar, setstar_utils, unifdis, units, vectorutils
+!   readwrite_mesa, relaxstar, setshape, setstar_utils, unifdis, units,
+!   vectorutils
 !
  use setstar_utils, only:ikepler,imesa,iaton,ibpwpoly,ipoly,iuniform,ifromfile,ievrard,&
                          need_polyk,need_mu
+ use setshape,      only:shape_t
  implicit none
 
  !
@@ -48,6 +50,7 @@ module setstar
     integer :: np
     character(len=20) :: m,r,rcore,mcore,lcore,hsoft,hacc
     character(len=20) :: spin_period = '0 hr'
+    type(shape_t) :: shape  ! shape of a uniform-density body
     real :: r_code,m_code,rcore_code,mcore_code,hsoft_code,lcore_code,hacc_code
     real :: ui_coef
     real :: polyk
@@ -98,6 +101,9 @@ subroutine set_defaults_star(star)
  star%polyk       = 0.
  star%initialtemp = 1.0e7
  star%spin_period = '0 hr'
+ star%shape%ishape = 0
+ star%shape%dims   = '1.0'
+ star%shape%file   = 'shape.obj'
  star%isoftcore   = 0
  star%isinkcore   = .false.
  star%hsoft          = '1.0'
@@ -143,19 +149,22 @@ end subroutine set_defaults_stars
 !--------------------------------------------------------------------------
 subroutine get_star_properties_in_code_units(star,rstar,mstar,rcore,mcore,hsoft,lcore,hacc,nerr,omega)
  use, intrinsic :: ieee_arithmetic, only:ieee_is_finite
- use units,   only:is_density_unit,check_and_convert
- use physcon, only:pi
- use io,      only:error
+ use units,    only:is_density_unit,check_and_convert
+ use physcon,  only:pi
+ use io,       only:error
+ use setshape, only:shape_volume,get_shape_dims
  type(star_t), intent(in)    :: star
  real,         intent(out)   :: rstar,mstar,rcore,mcore,hsoft,lcore,hacc
  integer,      intent(inout) :: nerr
  real, optional, intent(out) :: omega
- real :: rho0,period,angular_speed
+ real :: rho0,period,angular_speed,dims(3)
 
  call check_and_convert(star%r,'radius','length',rstar,nerr)
+ dims = (/rstar,0.,0./)
+ if (star%iprofile==iuniform) call get_shape_dims(star%shape,rstar,dims,nerr)
  if (is_density_unit(star%m)) then
     call check_and_convert(star%m,'density','density',rho0,nerr)
-    mstar = rho0*4./3.*pi*rstar**3
+    mstar = rho0*shape_volume(star%shape%ishape,dims)
  else
     call check_and_convert(star%m,'mass','mass',mstar,nerr)
  endif
@@ -198,6 +207,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
                     relax,use_var_comp,write_rho_to_file,&
                     rhozero,npart_total,mask,ierr,x0,v0,itype,&
                     write_files,density_error,energy_error)
+ use setshape,           only:get_shape_dims
  use centreofmass,       only:reset_centreofmass
  use dim,                only:gr,gravity,maxvxyzu,do_radiation
  use io,                 only:fatal,error,warning
@@ -238,7 +248,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  real, allocatable              :: r(:),den(:),pres(:),temp(:),en(:),mtab(:),Xfrac(:),Yfrac(:),mu(:)
  real, allocatable              :: composition(:,:)
  real                           :: rmin,rhocentre,rmserr,en_err
- real                           :: mstar,omega,rinner
+ real                           :: mstar,omega,rinner,dims(3)
  character(len=20), allocatable :: comp_label(:)
  character(len=30)              :: lattice  ! The lattice type if stretchmap is used
  logical                        :: use_exactN,composition_exists,write_dumps
@@ -258,6 +268,8 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  nerr = 0
  call get_star_properties_in_code_units(star,star%r_code,mstar,star%rcore_code,star%mcore_code,&
                                         star%hsoft_code,star%lcore_code,star%hacc_code,nerr,omega)
+ dims = (/star%r_code,0.,0./)
+ if (star%iprofile==iuniform) call get_shape_dims(star%shape,star%r_code,dims,nerr)
  if (omega /= 0. .and. .not.relax) then
     call error('set_star','non-zero spin_period requires automatic relaxation (relax=T)')
     nerr = nerr + 1
@@ -266,6 +278,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
     call error('set_star','rotating relaxation requires Newtonian gravity without external forces')
     nerr = nerr + 1
  endif
+ call check_shape(star,relax,nerr)
  if (nerr /= 0) then
     ierr = ierr_part
     return
@@ -317,7 +330,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  endif
  call set_star_density(lattice,id,master,rmin,star%r_code,mstar,hfact,&
                        npts,den,r,npart,npartoftype,massoftype,xyzh,use_exactN,&
-                       star%np,rhozero,npart_total,mask)
+                       star%np,rhozero,npart_total,mask,star%shape%ishape,dims,star%shape%file)
  !
  ! die if stupid things done with GR
  !
@@ -483,6 +496,43 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  endif
 
 end subroutine set_star
+
+!--------------------------------------------------------------------------
+!+
+!  check the shape options: shapes other than a sphere are only for
+!  uniform-density bodies, and are not relaxed
+!+
+!--------------------------------------------------------------------------
+subroutine check_shape(star,relax,nerr)
+ use io,       only:error
+ use setshape, only:ishape_sphere,ishape_mesh,nshape_opts
+ type(star_t), intent(in)    :: star
+ logical,      intent(in)    :: relax
+ integer,      intent(inout) :: nerr
+ logical :: iexist
+
+ if (star%shape%ishape==ishape_sphere) return
+ if (star%shape%ishape < 0 .or. star%shape%ishape > nshape_opts) then
+    call error('set_star','unknown shape')
+    nerr = nerr + 1
+ endif
+ if (star%iprofile /= iuniform) then
+    call error('set_star','a non-spherical shape requires a uniform density profile')
+    nerr = nerr + 1
+ endif
+ if (relax) then
+    call error('set_star','relaxation of non-spherical bodies is not supported, use relax=F')
+    nerr = nerr + 1
+ endif
+ if (star%shape%ishape==ishape_mesh) then
+    inquire(file=trim(star%shape%file),exist=iexist)
+    if (.not.iexist) then
+       call error('set_star','shape file '//trim(star%shape%file)//' not found')
+       nerr = nerr + 1
+    endif
+ endif
+
+end subroutine check_shape
 
 !--------------------------------------------------------------------------
 !+
@@ -727,6 +777,7 @@ end subroutine set_defaults_given_profile
 !+
 !-----------------------------------------------------------------------
 subroutine set_star_interactive(star)
+ use setshape,      only:set_shape_interactive
  use prompting,     only:prompt
  use setstar_utils, only:nprofile_opts,profile_opt,need_inputprofile,need_rstar,&
                          get_softened_profile_filename
@@ -757,7 +808,9 @@ subroutine set_star_interactive(star)
  if (need_inputprofile(star%iprofile)) then
     call prompt('Enter file name containing input profile',star%input_profile)
  else
-    if (need_rstar(star%iprofile)) then
+    if (star%iprofile == iuniform) then
+       call set_shape_interactive(star%shape,star%r)
+    elseif (need_rstar(star%iprofile)) then
        call prompt('Enter the radius of the body (e.g. 1*rsun)',star%r,noblank=.true.)
     endif
     call prompt('Enter the mass of the body (e.g. 1*msun)',star%m,noblank=.true.)
@@ -905,6 +958,7 @@ end subroutine set_stars_interactive
 !+
 !-----------------------------------------------------------------------
 subroutine write_options_star(star,iunit,label)
+ use setshape,      only:write_options_shape
  use infile_utils,  only:write_inopt,get_optstring
  use units,         only:check_and_convert
  use setstar_utils, only:nprofile_opts,profile_opt,need_inputprofile,need_rstar,need_polyk
@@ -929,8 +983,11 @@ subroutine write_options_star(star,iunit,label)
        call write_inopt(star%input_profile,'input_profile'//trim(c),&
             'Path to input profile',iunit)
     else
-       if (need_rstar(star%iprofile)) &
+       if (star%iprofile == iuniform) then
+          call write_options_shape(star%shape,star%r,c,iunit)
+       elseif (need_rstar(star%iprofile)) then
           call write_inopt(star%r,'Rstar'//trim(c),'radius of body '//trim(c)//' (code units or e.g. 1 rsun)',iunit)
+       endif
 
        ! add comment about being able to specify mean density instead of mass for uniform density sphere
        string = ' (code units or e.g. 1 msun'
@@ -1008,6 +1065,7 @@ end subroutine write_options_star
 !+
 !-----------------------------------------------------------------------
 subroutine read_options_star(star,db,nerr,label)
+ use setshape,      only:read_options_shape
  use infile_utils,  only:inopts,read_inopt
  use units,         only:check_and_convert
  use setstar_utils, only:need_inputprofile,need_rstar,nprofile_opts,get_softened_profile_filename
@@ -1096,7 +1154,9 @@ subroutine read_options_star(star,db,nerr,label)
     if (need_inputprofile(star%iprofile)) then
        call read_inopt(star%input_profile,'input_profile'//trim(c),db,errcount=nerr)
     else
-       if (need_rstar(star%iprofile)) then
+       if (star%iprofile == iuniform) then
+          call read_options_shape(star%shape,star%r,db,c,nerr)
+       elseif (need_rstar(star%iprofile)) then
           call read_inopt(star%r,'Rstar'//trim(c),db,errcount=nerr,err=ierr)
        endif
        call read_inopt(star%m,'Mstar'//trim(c),db,errcount=nerr,err=ierr)

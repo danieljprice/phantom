@@ -4,556 +4,536 @@
 ! See LICENCE file for usage and distribution conditions                   !
 ! http://phantomsph.github.io/                                             !
 !--------------------------------------------------------------------------!
-module shape
+module setshape
 !
-! Populate a lattice then crop it to a user-specified shape.
-! The shape is read from a simple text file:
-!   sphere radius
-!   ellipsoid ax by cz
-!   box hx hy hz
-!   cylinder radius height [x|y|z]
-!   mesh path/to/shape.obj [scale]
-! :References: None
+! Fill a body of given shape with particles on a lattice. The shapes,
+! with their dimensions dims(3), are
+!   0: sphere      radius
+!   1: cylinder    radius, height (along z)
+!   2: ellipsoid   semi-axes a, b, c
+!   3: box         side lengths in x, y, z
+!   4: mesh file   volume-equivalent radius, for a closed triangle mesh
+!                  in Wavefront .obj format, centred on its centroid
+!                  and scaled to this volume
+!
+! :References: Moller & Trumbore (1997), J. Graphics Tools 2, 21
 !
 ! :Owner: Daniel Price
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: physcon, random, stretchmap, unifdis
-   use unifdis, only:set_unifdis
+! :Dependencies: infile_utils, io, mpiutils, physcon, prompting, spherical,
+!   unifdis, units, vectorutils
+!
  implicit none
 
- public :: set_shape
+ integer, parameter, public :: ishape_sphere    = 0, &
+                               ishape_cylinder  = 1, &
+                               ishape_ellipsoid = 2, &
+                               ishape_box       = 3, &
+                               ishape_mesh      = 4
+ integer, parameter, public :: nshape_opts = 4
+
+ character(len=*), parameter, public :: shape_opt(0:nshape_opts) = &
+    (/'sphere   ','cylinder ','ellipsoid','box      ','mesh file'/)
+
+ integer, parameter, public :: ierr_shape_file = 1, &
+                               ierr_shape_type = 2
+
+ !
+ ! shape options as read from the .setup file; the first dimension
+ ! (radius, semi-axis a or volume-equivalent radius) is given separately,
+ ! except for a box, and dims holds the others (see get_shape_tags)
+ !
+ type shape_t
+    integer :: ishape = ishape_sphere
+    character(len=20)  :: dims(3) = '1.0'
+    character(len=120) :: file = 'shape.obj'
+ end type shape_t
+
+ public :: shape_t
+ public :: set_shape,shape_volume,inside_shape,get_shape_dims
+ public :: set_shape_interactive,write_options_shape,read_options_shape
+ public :: read_obj_mesh,scale_mesh,mesh_volume,point_inside_mesh
 
  private
 
 contains
-
-subroutine set_shape(lattice,id,master,np_requested,x0,rmax,hfact,np,xyzh,nptot,objfile,vol)
+!-----------------------------------------------------------------------
+!+
+!  fill a body of the given shape, centred on the origin, with
+!  approximately np particles, appended after npart
+!+
+!-----------------------------------------------------------------------
+subroutine set_shape(lattice,id,master,ishape,dims,hfact,np,npart,xyzh,nptot,ierr,meshfile,mask)
+ use unifdis,   only:set_unifdis,mask_prototype
+ use spherical, only:set_sphere
+ use mpiutils,  only:reduceall_mpi
  character(len=*), intent(in)    :: lattice
- integer,          intent(in)    :: id,master
- integer,          intent(in)    :: np_requested
- real,             intent(in)    :: x0(3),rmax,hfact
- integer,          intent(out)   :: np
- real,             intent(out)   :: xyzh(:,:)
+ integer,          intent(in)    :: id,master,ishape,np
+ real,             intent(in)    :: dims(3),hfact
+ integer,          intent(inout) :: npart
+ real,             intent(inout) :: xyzh(:,:)
  integer(kind=8),  intent(inout) :: nptot
- character(len=*), intent(in)    :: objfile
- real,             intent(out), optional :: vol
- integer :: i,iter,np_try,np_keep,ncube
- real    :: xmin,xmax,ymin,ymax,zmin,zmax,delta,ratio,vol_keep
- character(len=32) :: shape_kind
- character(len=1)  :: axis
- real :: p1,p2,p3
- character(len=256) :: meshfile
- real, allocatable :: vertices(:,:)
+ integer,          intent(out)   :: ierr
+ character(len=*), intent(in), optional :: meshfile
+ procedure(mask_prototype), optional :: mask
+ real,    allocatable :: vertices(:,:)
  integer, allocatable :: faces(:,:)
- real :: bmin(3),bmax(3)
- logical :: mesh_ok
- real :: rbox  !to hold the enlarged half-width, so max(p1,p2,p3) is evaluated one time instead of six
+ real    :: psep,xmax(3),xmin(3)
+ integer :: i,j,npart_old
+ integer(kind=8) :: nptot_old
+ logical :: keep
 
- xmin = -rmax; xmax = rmax
- ymin = -rmax; ymax = rmax
- zmin = -rmax; zmax = rmax
+ ierr = 0
+ npart_old = npart
+ nptot_old = nptot
+ psep = shape_volume(ishape,dims)**(1./3.)/real(max(int(np**(1./3.)),1))
 
- call read_shape_file(objfile,rmax,shape_kind,p1,p2,p3,axis,meshfile,id,master)
- mesh_ok = .false.
- if (trim(shape_kind) == 'mesh') then
-    call load_obj_mesh(trim(meshfile),p1,vertices,faces,bmin,bmax,mesh_ok,id,master)
-    if (.not.mesh_ok) then
-      shape_kind = 'sphere'
-      p1 = rmax
-      p2 = rmax
-      p3 = rmax
-      axis = 'z'
-    endif
+ ! box enclosing the shape
+ select case(ishape)
+ case(ishape_sphere,ishape_cylinder)
+    xmax = (/dims(1),dims(1),dims(1)/)
+    if (ishape==ishape_cylinder) xmax(3) = 0.5*dims(2)
+ case(ishape_ellipsoid)
+    xmax = dims
+ case(ishape_box)
+    xmax = 0.5*dims
+ case(ishape_mesh)
+    if (.not.present(meshfile)) ierr = ierr_shape_file
+    if (ierr==0) call read_obj_mesh(meshfile,vertices,faces,ierr)
+    if (ierr /= 0) return
+    call scale_mesh(vertices,faces,shape_volume(ishape,dims))
+    xmax = maxval(vertices,dim=2)
+    xmin = minval(vertices,dim=2)
+ case default
+    ierr = ierr_shape_type
+    return
+ end select
+ if (ishape /= ishape_mesh) xmin = -xmax
+
+ select case(ishape)
+ case(ishape_sphere)
+    call set_sphere(lattice,id,master,0.,dims(1),psep,hfact,npart,xyzh,nptot,mask=mask)
+ case(ishape_ellipsoid)
+    call set_unifdis(lattice,id,master,xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3),psep,hfact,&
+                     npart,xyzh,.false.,rellipsoid=dims,in_ellipsoid=.true.,nptot=nptot,centre=.true.,mask=mask)
+ case(ishape_cylinder)
+    call set_unifdis(lattice,id,master,xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3),psep,hfact,&
+                     npart,xyzh,.false.,rcylmax=dims(1),nptot=nptot,centre=.true.,mask=mask)
+ case default
+    call set_unifdis(lattice,id,master,xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3),psep,hfact,&
+                     npart,xyzh,.false.,nptot=nptot,centre=.true.,mask=mask)
+ end select
+
+ if (ishape /= ishape_sphere) then
+    ! keep only the particles inside the shape, since the lattice can extend past its edges
+    j = npart_old
+    do i=npart_old+1,npart
+       if (ishape==ishape_mesh) then
+          keep = point_inside_mesh(xyzh(1:3,i),vertices,faces)
+       else
+          keep = inside_shape(ishape,dims,xyzh(1:3,i))
+       endif
+       if (keep) then
+          j = j + 1
+          xyzh(:,j) = xyzh(:,i)
+       endif
+    enddo
+    npart = j
+    nptot = nptot_old + reduceall_mpi('+',int(npart - npart_old,kind=8))
  endif
- !
- ! the lattice must enclose the shape or it is silently clipped (rmax is the
- ! ephemeris radius and knows nothing about the shape file)
- !
- if (mesh_ok) then !mesh files
-    xmin = bmin(1); xmax = bmax(1) !bmax and bmin are meshes own bounding box, filled by load_obj_mesh at line 391 after scaling
-    ymin = bmin(2); ymax = bmax(2)
-    zmin = bmin(3); zmax = bmax(3)
- elseif (max(p1,p2,p3) > rmax) then  !analytic shapes and altered shapes (only activated if actually exceeds rmax)
-    rbox = max(p1,p2,p3)   !these have no bmin or bmax, only max(p1,p2,p3)
-    xmin = -rbox; xmax = rbox
-    ymin = -rbox; ymax = rbox
-    zmin = -rbox; zmax = rbox
- endif
-
- np = 0
- nptot = 0_8
- ncube = max(6,nint(np_requested**(1.0/3.0)))
- delta = maxval((/xmax-xmin,ymax-ymin,zmax-zmin/))/real(ncube)
-
- do iter=1,8
-    np = 0
-    nptot = 0_8
-    call set_unifdis(lattice,id,master,xmin,xmax,ymin,ymax,zmin,zmax,delta,hfact,np,xyzh,.false., &
-                     nptot=nptot,verbose=(id==master),centre=.true.)
-
-    np_try = np
-    if (trim(shape_kind) == 'mesh' .and. mesh_ok) then
-       np_keep = crop_particles_mesh(np,xyzh,vertices,faces,bmin,bmax)
-    else
-       np_keep = crop_particles(np,xyzh,shape_kind,p1,p2,p3,axis)
-    endif
-    np = np_keep
-    nptot = int(np_keep,kind=8)
-    !
-    ! volume of the kept body = particles kept x space each lattice point occupies
-    !
-    select case(trim(lattice))
-    case('closepacked','hcp','hexagonal')
-       vol_keep = np_keep*delta**3/sqrt(2.)
-    case default
-       vol_keep = np_keep*(xmax-xmin)*(ymax-ymin)*(zmax-zmin)/max(np_try,1)
-    end select
-
-    if (np_try <= 0) exit
-    if (np_requested <= 0) exit
-    if (abs(np_keep-np_requested) <= max(8,np_requested/50)) exit
-
-    ratio = real(np_keep)/real(np_requested)
-    if (ratio <= 0.) then
-       delta = 0.9*delta
-    else
-       delta = delta*ratio**(1.0/3.0)
-    endif
- enddo
- if (present(vol)) vol = vol_keep
-
- if (id==master) then
-    write(*,"(1x,a,1x,a)") 'shape type:',trim(shape_kind)
-    write(*,"(1x,a,1x,i9,a,i9)") 'particles kept:',np,' (target ',np_requested,')'
-    write(*,"(1x,a,3(es10.3,1x))") 'shifting origin to ',x0(:)
- endif
-
- do i=1,np
-    xyzh(1,i) = xyzh(1,i) + x0(1)
-    xyzh(2,i) = xyzh(2,i) + x0(2)
-    xyzh(3,i) = xyzh(3,i) + x0(3)
- enddo
-
- if (allocated(vertices)) deallocate(vertices)
- if (allocated(faces)) deallocate(faces)
 
 end subroutine set_shape
 
-integer function crop_particles(np,xyzh,shape_kind,p1,p2,p3,axis) result(np_keep)
- integer,          intent(in)    :: np
- real,             intent(inout) :: xyzh(:,:)
- character(len=*), intent(in)    :: shape_kind
- character(len=1), intent(in)    :: axis
- real,             intent(in)    :: p1,p2,p3
- integer :: i,j
+!-----------------------------------------------------------------------
+!+
+!  volume of a shape
+!+
+!-----------------------------------------------------------------------
+real function shape_volume(ishape,dims) result(vol)
+ use physcon, only:pi
+ integer, intent(in) :: ishape
+ real,    intent(in) :: dims(3)
 
- j = 0
- do i=1,np
-    if (inside_shape(xyzh(1,i),xyzh(2,i),xyzh(3,i),shape_kind,p1,p2,p3,axis)) then
-       j = j + 1
-       if (j /= i) xyzh(:,j) = xyzh(:,i)
-    endif
- enddo
- np_keep = j
-end function crop_particles
-
-integer function crop_particles_mesh(np,xyzh,vertices,faces,bmin,bmax) result(np_keep)
- integer, intent(in) :: np
- real,    intent(inout) :: xyzh(:,:)
- real,    intent(in) :: vertices(:,:)
- integer, intent(in) :: faces(:,:)
- real,    intent(in) :: bmin(3),bmax(3)
- integer :: i,j
- real :: x,y,z
-
- j = 0
- do i=1,np
-    x = xyzh(1,i)
-    y = xyzh(2,i)
-    z = xyzh(3,i)
-    if (x < bmin(1) .or. x > bmax(1)) cycle
-    if (y < bmin(2) .or. y > bmax(2)) cycle
-    if (z < bmin(3) .or. z > bmax(3)) cycle
-    if (point_inside_mesh((/x,y,z/),vertices,faces)) then
-       j = j + 1
-       if (j /= i) xyzh(:,j) = xyzh(:,i)
-    endif
- enddo
- np_keep = j
-end function crop_particles_mesh
-
-logical function inside_shape(x,y,z,shape_kind,p1,p2,p3,axis) result(ok)
- real,             intent(in) :: x,y,z,p1,p2,p3
- character(len=*), intent(in) :: shape_kind
- character(len=1), intent(in) :: axis
- real :: r2,rr
-
- ok = .false.
- select case(trim(shape_kind))
- case('sphere')
-    ok = (x*x + y*y + z*z <= p1*p1)
- case('ellipsoid')
-    if (p1 > 0. .and. p2 > 0. .and. p3 > 0.) then
-       rr = (x/p1)**2 + (y/p2)**2 + (z/p3)**2
-       ok = (rr <= 1.0)
-    endif
- case('box')
-    ok = (abs(x) <= p1 .and. abs(y) <= p2 .and. abs(z) <= p3)
- case('cylinder')
-    select case(axis)
-    case('x')
-       r2 = y*y + z*z
-       ok = (r2 <= p1*p1 .and. abs(x) <= 0.5*p2)
-    case('y')
-       r2 = x*x + z*z
-       ok = (r2 <= p1*p1 .and. abs(y) <= 0.5*p2)
-    case default
-       r2 = x*x + y*y
-       ok = (r2 <= p1*p1 .and. abs(z) <= 0.5*p2)
-    end select
+ select case(ishape)
+ case(ishape_cylinder)
+    vol = pi*dims(1)**2*dims(2)
+ case(ishape_ellipsoid)
+    vol = 4./3.*pi*product(dims)
+ case(ishape_box)
+    vol = product(dims)
+ case default
+    vol = 4./3.*pi*dims(1)**3
  end select
+
+end function shape_volume
+
+!-----------------------------------------------------------------------
+!+
+!  whether a point is inside an analytic shape centred on the origin
+!+
+!-----------------------------------------------------------------------
+logical function inside_shape(ishape,dims,x) result(inside)
+ integer, intent(in) :: ishape
+ real,    intent(in) :: dims(3),x(3)
+
+ select case(ishape)
+ case(ishape_cylinder)
+    inside = (x(1)**2 + x(2)**2 <= dims(1)**2 .and. abs(x(3)) <= 0.5*dims(2))
+ case(ishape_ellipsoid)
+    inside = (sum((x/dims)**2) <= 1.)
+ case(ishape_box)
+    inside = all(abs(x) <= 0.5*dims)
+ case default
+    inside = (dot_product(x,x) <= dims(1)**2)
+ end select
+
 end function inside_shape
 
-subroutine read_shape_file(objfile,rmax,shape_kind,p1,p2,p3,axis,meshfile,id,master)
- character(len=*), intent(in)  :: objfile
- real,             intent(in)  :: rmax
- character(len=32),intent(out) :: shape_kind
- real,             intent(out) :: p1,p2,p3
- character(len=1), intent(out) :: axis
- character(len=256),intent(out) :: meshfile
- integer,          intent(in)  :: id,master
- integer :: iu,ios
- character(len=256) :: line
- character(len=32)  :: key
- logical :: loaded
+!-----------------------------------------------------------------------
+!+
+!  dimensions of the shape in code units, given the radius r (unused
+!  for a box, for which r is returned as the radius of a sphere of the
+!  same volume)
+!+
+!-----------------------------------------------------------------------
+subroutine get_shape_dims(shape,r,dims,nerr)
+ use units,   only:check_and_convert
+ use io,      only:error
+ use physcon, only:pi
+ type(shape_t), intent(in)    :: shape
+ real,          intent(inout) :: r
+ real,          intent(out)   :: dims(3)
+ integer,       intent(inout) :: nerr
+ character(len=10) :: tags(3)
+ character(len=40) :: labels(3)
+ integer :: i,ndims,ioff
 
- shape_kind = 'sphere'
- p1 = rmax
- p2 = rmax
- p3 = rmax
- axis = 'z'
- meshfile = ''
- loaded = .false.
-
- if (is_obj_path(trim(objfile))) then
-    shape_kind = 'mesh'
-    meshfile = trim(objfile)
-    p1 = 1.0
-    p2 = 0.0
-    p3 = 0.0
-    return
+ dims = 0.
+ dims(1) = r
+ call get_shape_tags(shape%ishape,tags,labels,ndims)
+ ioff = 1  ! r is the first dimension, except for a box
+ if (shape%ishape==ishape_box) ioff = 0
+ do i=1,ndims
+    call check_and_convert(shape%dims(i),trim(tags(i)),'length',dims(i+ioff),nerr)
+ enddo
+ if (shape%ishape==ishape_box) r = (3.*shape_volume(shape%ishape,dims)/(4.*pi))**(1./3.)
+ if (any(dims(1:ndims+ioff) <= 0.)) then
+    call error('set_shape','dimensions of the shape must be positive')
+    nerr = nerr + 1
  endif
 
- open(newunit=iu,file=trim(objfile),status='old',action='read',iostat=ios)
- if (ios /= 0) then
-    if (id==master) write(*,"(1x,a,1x,a)") 'shape file not found, defaulting to sphere:',trim(objfile)
-    return
- endif
+end subroutine get_shape_dims
 
- do
-    read(iu,'(A)',iostat=ios) line
-    if (ios /= 0) exit
-    if (len_trim(line) == 0) cycle
-    if (line(1:1) == '#') cycle
+!-----------------------------------------------------------------------
+!+
+!  names of the shape dimensions besides the radius: the cylinder
+!  height, the ellipsoid semi-axes b and c, or the box lengths
+!+
+!-----------------------------------------------------------------------
+subroutine get_shape_tags(ishape,tags,labels,ndims)
+ integer,           intent(in)  :: ishape
+ character(len=10), intent(out) :: tags(3)
+ character(len=40), intent(out) :: labels(3)
+ integer,           intent(out) :: ndims
 
-    key = ''
-    read(line,*,iostat=ios) key
-    if (ios /= 0) cycle
+ tags = ''
+ labels = ''
+ select case(ishape)
+ case(ishape_cylinder)
+    ndims = 1
+    tags(1) = 'height'
+    labels(1) = 'cylinder z height'
+ case(ishape_ellipsoid)
+    ndims = 2
+    tags(1:2) = (/'b_axis','c_axis'/)
+    labels(1:2) = (/'ellipsoid semi-axis b','ellipsoid semi-axis c'/)
+ case(ishape_box)
+    ndims = 3
+    tags = (/'lx','ly','lz'/)
+    labels = (/'box length x','box length y','box length z'/)
+ case default
+    ndims = 0
+ end select
 
-    select case(trim(key))
-    case('sphere')
-       read(line,*,iostat=ios) key,p1
-       if (ios == 0) then
-          shape_kind = 'sphere'
-          loaded = .true.
-       endif
-    case('ellipsoid')
-       read(line,*,iostat=ios) key,p1,p2,p3
-       if (ios == 0) then
-          shape_kind = 'ellipsoid'
-          loaded = .true.
-       endif
-    case('box')
-       read(line,*,iostat=ios) key,p1,p2,p3
-       if (ios == 0) then
-          shape_kind = 'box'
-          loaded = .true.
-       endif
-    case('cylinder')
-       axis = 'z'
-       read(line,*,iostat=ios) key,p1,p2,axis
-       if (ios /= 0) then
-          read(line,*,iostat=ios) key,p1,p2
-       endif
-       if (ios == 0) then
-          shape_kind = 'cylinder'
-          loaded = .true.
-       endif
-    case('mesh')
-       p1 = 1.0
-       p2 = 0.0
-       p3 = 0.0
-       read(line,*,iostat=ios) key,meshfile,p1
-       if (ios /= 0) then
-          read(line,*,iostat=ios) key,meshfile
-       endif
-       if (ios == 0) then
-          shape_kind = 'mesh'
-          loaded = .true.
-       endif
-    end select
+end subroutine get_shape_tags
 
-    if (loaded) exit
+!-----------------------------------------------------------------------
+!+
+!  description of the radius for each shape
+!+
+!-----------------------------------------------------------------------
+function radius_label(ishape,c) result(label)
+ integer,          intent(in) :: ishape
+ character(len=*), intent(in) :: c
+ character(len=40) :: label
+
+ select case(ishape)
+ case(ishape_ellipsoid)
+    label = 'ellipsoid semi-axis a'
+ case(ishape_mesh)
+    label = 'mesh volume-equivalent radius'
+ case default
+    label = 'radius of body '//trim(c)
+ end select
+
+end function radius_label
+
+!-----------------------------------------------------------------------
+!+
+!  prompt for the shape and its dimensions, including the radius r
+!+
+!-----------------------------------------------------------------------
+subroutine set_shape_interactive(shape,r)
+ use prompting, only:prompt
+ type(shape_t),    intent(inout) :: shape
+ character(len=*), intent(inout) :: r
+ character(len=10) :: tags(3)
+ character(len=40) :: labels(3)
+ integer :: i,ndims
+
+ do i=0,nshape_opts
+    write(*,"(i2,')',1x,a)") i,trim(shape_opt(i))
+ enddo
+ call prompt('Enter the shape of the body',shape%ishape,0,nshape_opts)
+ if (shape%ishape==ishape_mesh) call prompt('Enter the .obj file',shape%file,noblank=.true.)
+ if (shape%ishape /= ishape_box) &
+    call prompt('Enter the '//trim(radius_label(shape%ishape,''))//' (e.g. 1*rsun)',r,noblank=.true.)
+ call get_shape_tags(shape%ishape,tags,labels,ndims)
+ do i=1,ndims
+    call prompt('Enter the '//trim(labels(i)),shape%dims(i),noblank=.true.)
  enddo
 
- close(iu)
+end subroutine set_shape_interactive
 
- if (.not.loaded) then
-    shape_kind = 'sphere'
-    p1 = rmax
-    p2 = rmax
-    p3 = rmax
-    axis = 'z'
-    meshfile = ''
-    if (id==master) write(*,"(1x,a,1x,a)") 'could not parse shape file, using sphere:',trim(objfile)
- endif
+!-----------------------------------------------------------------------
+!+
+!  write the shape and its dimensions, with the radius r written as
+!  Rstar, for body label c
+!+
+!-----------------------------------------------------------------------
+subroutine write_options_shape(shape,r,c,iunit)
+ use infile_utils, only:write_inopt,get_optstring
+ type(shape_t),    intent(in) :: shape
+ character(len=*), intent(in) :: r,c
+ integer,          intent(in) :: iunit
+ character(len=120) :: string
+ character(len=10)  :: tags(3)
+ character(len=40)  :: labels(3)
+ integer :: i,ndims
 
-end subroutine read_shape_file
+ call get_optstring(nshape_opts+1,shape_opt,string,9,from_zero=.true.)
+ call write_inopt(shape%ishape,'ishape'//trim(c),trim(string),iunit)
+ if (shape%ishape==ishape_mesh) call write_inopt(shape%file,'shapefile'//trim(c),'mesh file (.obj)',iunit)
+ if (shape%ishape /= ishape_box) call write_inopt(r,'Rstar'//trim(c),&
+    trim(radius_label(shape%ishape,c))//' (code units or e.g. 1 rsun)',iunit)
+ call get_shape_tags(shape%ishape,tags,labels,ndims)
+ do i=1,ndims
+    call write_inopt(shape%dims(i),trim(tags(i))//trim(c),trim(labels(i))//' (code units or e.g. 1 km)',iunit)
+ enddo
 
-subroutine load_obj_mesh(filename,scale,vertices,faces,bmin,bmax,ok,id,master)
- character(len=*), intent(in) :: filename
- real,             intent(in) :: scale
- real, allocatable, intent(out) :: vertices(:,:)
+end subroutine write_options_shape
+
+!-----------------------------------------------------------------------
+!+
+!  read the shape (a sphere if not given) and its dimensions, with the
+!  radius r read from Rstar, for body label c
+!+
+!-----------------------------------------------------------------------
+subroutine read_options_shape(shape,r,db,c,nerr)
+ use infile_utils, only:inopts,read_inopt
+ type(shape_t),    intent(inout) :: shape
+ character(len=*), intent(inout) :: r
+ type(inopts),     intent(inout) :: db(:)
+ character(len=*), intent(in)    :: c
+ integer,          intent(inout) :: nerr
+ character(len=10) :: tags(3)
+ character(len=40) :: labels(3)
+ integer :: i,ndims,ierr
+
+ call read_inopt(shape%ishape,'ishape'//trim(c),db,err=ierr,min=0,max=nshape_opts,default=ishape_sphere)
+ if (shape%ishape==ishape_mesh) call read_inopt(shape%file,'shapefile'//trim(c),db,errcount=nerr)
+ if (shape%ishape /= ishape_box) call read_inopt(r,'Rstar'//trim(c),db,errcount=nerr)
+ call get_shape_tags(shape%ishape,tags,labels,ndims)
+ do i=1,ndims
+    call read_inopt(shape%dims(i),trim(tags(i))//trim(c),db,errcount=nerr)
+ enddo
+
+end subroutine read_options_shape
+
+!-----------------------------------------------------------------------
+!+
+!  read vertices and triangular faces from a .obj file
+!  (quadrilateral faces are split into two triangles)
+!+
+!-----------------------------------------------------------------------
+subroutine read_obj_mesh(filename,vertices,faces,ierr)
+ character(len=*),     intent(in)  :: filename
+ real,    allocatable, intent(out) :: vertices(:,:)
  integer, allocatable, intent(out) :: faces(:,:)
- real, intent(out) :: bmin(3),bmax(3)
- logical, intent(out) :: ok
- integer, intent(in) :: id,master
- integer :: iu,ios,nv,nftri,iv,ifc
+ integer,              intent(out) :: ierr
+ integer :: iu,ios,iosv,nv,nf,iread,iface(4)
  character(len=512) :: line
- character(len=1) :: tag
- integer :: i1,i2,i3,i4
- real :: x,y,z
 
- ok = .false.
- nv = 0
- nftri = 0
-
- open(newunit=iu,file=trim(filename),status='old',action='read',iostat=ios)
- if (ios /= 0) then
-    if (id==master) write(*,"(1x,a,1x,a)") 'mesh file not found:',trim(filename)
+ open(newunit=iu,file=trim(filename),status='old',action='read',iostat=ierr)
+ if (ierr /= 0) then
+    ierr = ierr_shape_file
     return
  endif
-
- do
-    read(iu,'(A)',iostat=ios) line
-    if (ios /= 0) exit
-    if (len_trim(line) == 0) cycle
-    if (line(1:1) == '#') cycle
-    read(line,*,iostat=ios) tag
-    if (ios /= 0) cycle
-    if (trim(tag) == 'v') then
-       nv = nv + 1
-    elseif (trim(tag) == 'f') then
-       i4 = 0
-       call parse_face4(line,i1,i2,i3,i4,ios)
-       if (ios == 0) then
-          nftri = nftri + 1
-          if (i4 /= 0) nftri = nftri + 1
+ ! first pass counts the vertices and triangles, second pass reads them
+ do iread=1,2
+    nv = 0
+    nf = 0
+    read(iu,"(a)",iostat=ios) line
+    do while (ios == 0)
+       line = adjustl(line)
+       if (line(1:2)=='v ') then
+          nv = nv + 1
+          if (iread==2) then
+             read(line(2:),*,iostat=iosv) vertices(:,nv)
+             if (iosv /= 0) ierr = ierr_shape_file
+          endif
+       elseif (line(1:2)=='f ') then
+          call parse_face(line(2:),iface)
+          if (any(iface(1:3) < 0)) iface = iface + merge(nv+1,0,iface < 0)  ! relative indices
+          nf = nf + 1
+          if (iread==2) faces(:,nf) = iface(1:3)
+          if (iface(4) /= 0) then
+             nf = nf + 1
+             if (iread==2) faces(:,nf) = (/iface(1),iface(3),iface(4)/)
+          endif
        endif
-    endif
- enddo
-
- if (nv < 4 .or. nftri < 4) then
-    close(iu)
-    if (id==master) write(*,"(1x,a)") 'mesh file has too few vertices/faces'
-    return
- endif
-
- allocate(vertices(3,nv))
- allocate(faces(3,nftri))
- rewind(iu)
-
- iv = 0
- ifc = 0
- do
-    read(iu,'(A)',iostat=ios) line
-    if (ios /= 0) exit
-    if (len_trim(line) == 0) cycle
-    if (line(1:1) == '#') cycle
-    read(line,*,iostat=ios) tag
-    if (ios /= 0) cycle
-    if (trim(tag) == 'v') then
-       read(line,*,iostat=ios) tag,x,y,z
-       if (ios /= 0) cycle
-       iv = iv + 1
-       vertices(1,iv) = x
-       vertices(2,iv) = y
-       vertices(3,iv) = z
-    elseif (trim(tag) == 'f') then
-       call parse_face4(line,i1,i2,i3,i4,ios)
-       if (ios /= 0) cycle
-       call normalize_face_indices(i1,i2,i3,i4,nv)
-       if (.not.valid_face(i1,i2,i3,nv)) cycle
-       ifc = ifc + 1
-       faces(:,ifc) = (/i1,i2,i3/)
-       if (i4 /= 0) then
-          if (.not.valid_face(i1,i3,i4,nv)) cycle
-          ifc = ifc + 1
-          faces(:,ifc) = (/i1,i3,i4/)
-       endif
+       read(iu,"(a)",iostat=ios) line
+    enddo
+    if (iread==1) then
+       allocate(vertices(3,nv),faces(3,nf))
+       rewind(iu)
     endif
  enddo
  close(iu)
+ if (nv < 4 .or. nf < 4 .or. any(faces < 1) .or. any(faces > nv)) ierr = ierr_shape_file
 
- if (ifc < 4 .or. iv < 4) then
-    if (allocated(vertices)) deallocate(vertices)
-    if (allocated(faces)) deallocate(faces)
-    if (id==master) write(*,"(1x,a)") 'mesh parse failed after reading file'
-    return
- endif
+end subroutine read_obj_mesh
 
- bmin = minval(vertices,dim=2)
- bmax = maxval(vertices,dim=2)
- call center_and_scale_vertices(vertices,bmin,bmax,scale)
- bmin = minval(vertices,dim=2)
- bmax = maxval(vertices,dim=2)
- ok = .true.
+!-----------------------------------------------------------------------
+!+
+!  vertex indices of a face from a line such as '1/1/1 2/2/2 3/3/3',
+!  with iface(4)=0 for a triangle
+!+
+!-----------------------------------------------------------------------
+subroutine parse_face(line,iface)
+ character(len=*), intent(in)  :: line
+ integer,          intent(out) :: iface(4)
+ integer :: k,i1,i2,ios
 
- if (id==master) then
-    write(*,"(1x,a,1x,a)") 'loaded mesh:',trim(filename)
-    write(*,"(1x,a,i8,a,i8)") 'mesh vertices=',iv,' triangles=',ifc
- endif
-end subroutine load_obj_mesh
+ iface = 0
+ i2 = 0
+ do k=1,4
+    ! next blank-separated token is line(i1:i2), of which only the part before any '/' is used
+    i1 = verify(line(i2+1:),' ')
+    if (i1==0) exit
+    i1 = i2 + i1
+    i2 = i1 + scan(line(i1:),' /') - 2
+    read(line(i1:i2),*,iostat=ios) iface(k)
+    i2 = i1 + index(line(i1:),' ') - 2
+ enddo
 
-subroutine parse_face4(line,i1,i2,i3,i4,ios)
- character(len=*), intent(in) :: line
- integer, intent(out) :: i1,i2,i3,i4,ios
- character(len=64) :: tag,t1,t2,t3,t4
+end subroutine parse_face
 
- i1 = 0; i2 = 0; i3 = 0; i4 = 0
- t1 = ''; t2 = ''; t3 = ''; t4 = ''
- read(line,*,iostat=ios) tag,t1,t2,t3,t4
- if (ios /= 0) then
-    ios = 0
-    read(line,*,iostat=ios) tag,t1,t2,t3
-    if (ios /= 0) return
- endif
- i1 = parse_face_token(t1)
- i2 = parse_face_token(t2)
- i3 = parse_face_token(t3)
- if (len_trim(t4) > 0) i4 = parse_face_token(t4)
- if (i1 == 0 .or. i2 == 0 .or. i3 == 0) ios = 1
-end subroutine parse_face4
-
-integer function parse_face_token(tok) result(idx)
- character(len=*), intent(in) :: tok
- integer :: p,ios
- character(len=64) :: first
- idx = 0
- p = index(tok,'/')
- if (p > 1) then
-    first = tok(:p-1)
- else
-    first = tok
- endif
- read(first,*,iostat=ios) idx
- if (ios /= 0) idx = 0
-end function parse_face_token
-
-subroutine normalize_face_indices(i1,i2,i3,i4,nv)
- integer, intent(inout) :: i1,i2,i3,i4
- integer, intent(in) :: nv
- if (i1 < 0) i1 = nv + i1 + 1
- if (i2 < 0) i2 = nv + i2 + 1
- if (i3 < 0) i3 = nv + i3 + 1
- if (i4 < 0) i4 = nv + i4 + 1
-end subroutine normalize_face_indices
-
-logical function valid_face(i1,i2,i3,nv) result(ok)
- integer, intent(in) :: i1,i2,i3,nv
- ok = (i1 >= 1 .and. i1 <= nv .and. i2 >= 1 .and. i2 <= nv .and. i3 >= 1 .and. i3 <= nv)
-end function valid_face
-
-subroutine center_and_scale_vertices(vertices,bmin,bmax,scale)
- real, intent(inout) :: vertices(:,:)
- real, intent(in) :: bmin(3),bmax(3),scale
- real :: c(3),extent,s
+!---------------------------------------------------------------------------
+!+
+!  shift a mesh so its centroid is at the origin and scale it to volume vol
+!+
+!---------------------------------------------------------------------------
+subroutine scale_mesh(vertices,faces,vol)
+ real,    intent(inout) :: vertices(:,:)
+ integer, intent(in)    :: faces(:,:)
+ real,    intent(in)    :: vol
+ real    :: vmesh,xcen(3)
  integer :: i
 
- c = 0.5*(bmin + bmax)
- extent = maxval(bmax - bmin)
- if (extent <= 0.) then
-    s = scale
- else
-    s = scale * 2.0 / extent
- endif
+ vmesh = mesh_volume(vertices,faces,xcen)
  do i=1,size(vertices,2)
-    vertices(:,i) = (vertices(:,i) - c)*s
+    vertices(:,i) = (vertices(:,i) - xcen)*(vol/abs(vmesh))**(1./3.)
  enddo
-end subroutine center_and_scale_vertices
 
-logical function point_inside_mesh(p,vertices,faces) result(is_inside)
- real, intent(in) :: p(3)
- real, intent(in) :: vertices(:,:)
+end subroutine scale_mesh
+
+!-----------------------------------------------------------------------
+!+
+!  volume and centroid of a closed mesh, summing the signed volumes of
+!  the tetrahedra formed by each face and the origin
+!+
+!-----------------------------------------------------------------------
+real function mesh_volume(vertices,faces,xcen) result(vol)
+ use vectorutils, only:cross_product
+ real,    intent(in)  :: vertices(:,:)
+ integer, intent(in)  :: faces(:,:)
+ real,    intent(out) :: xcen(3)
+ real    :: v1(3),v2(3),v3(3),dvol
+ integer :: i
+
+ vol  = 0.
+ xcen = 0.
+ do i=1,size(faces,2)
+    v1 = vertices(:,faces(1,i))
+    v2 = vertices(:,faces(2,i))
+    v3 = vertices(:,faces(3,i))
+    dvol = dot_product(v1,cross_product(v2,v3))/6.
+    vol  = vol + dvol
+    xcen = xcen + 0.25*dvol*(v1 + v2 + v3)
+ enddo
+ if (abs(vol) > 0.) xcen = xcen/vol
+
+end function mesh_volume
+
+!-----------------------------------------------------------------------
+!+
+!  whether a point is inside a closed mesh, by counting the crossings
+!  of a ray from the point
+!+
+!-----------------------------------------------------------------------
+logical function point_inside_mesh(p,vertices,faces) result(inside)
+ real,    intent(in) :: p(3),vertices(:,:)
  integer, intent(in) :: faces(:,:)
+ real, parameter :: dir(3) = (/1.0,0.39271,0.18391/)  ! avoids rays along edges of regular meshes
  integer :: i,nhit
- real, parameter :: dir(3) = (/1.0,0.39271,0.18391/)
- real, parameter :: eps = 1.0e-7
 
  nhit = 0
  do i=1,size(faces,2)
-    if (ray_hits_triangle(p,dir,vertices(:,faces(1,i)),vertices(:,faces(2,i)),vertices(:,faces(3,i)),eps)) nhit = nhit + 1
+    if (ray_hits_triangle(p,dir,vertices(:,faces(1,i)),vertices(:,faces(2,i)),vertices(:,faces(3,i)))) &
+       nhit = nhit + 1
  enddo
- is_inside = mod(nhit,2) == 1
+ inside = (mod(nhit,2)==1)
+
 end function point_inside_mesh
 
-logical function ray_hits_triangle(orig,dir,v0,v1,v2,eps) result(hit)
- real, intent(in) :: orig(3),dir(3),v0(3),v1(3),v2(3),eps
- real :: edge1(3),edge2(3),h(3),s(3),q(3)
- real :: a,f,u,v,t
+!-----------------------------------------------------------------------
+!+
+!  ray-triangle intersection test (Moller & Trumbore 1997)
+!+
+!-----------------------------------------------------------------------
+logical function ray_hits_triangle(orig,dir,v0,v1,v2) result(hit)
+ use vectorutils, only:cross_product
+ real, intent(in) :: orig(3),dir(3),v0(3),v1(3),v2(3)
+ real, parameter :: eps = 1.e-12
+ real :: edge1(3),edge2(3),h(3),s(3),q(3),a,u,v
 
+ hit = .false.
  edge1 = v1 - v0
  edge2 = v2 - v0
- h = cross(dir,edge2)
+ h = cross_product(dir,edge2)
  a = dot_product(edge1,h)
- if (abs(a) < eps) then
-    hit = .false.
-    return
- endif
- f = 1.0/a
+ if (abs(a) < eps*dot_product(edge1,edge1)) return  ! ray parallel to the triangle
  s = orig - v0
- u = f*dot_product(s,h)
- if (u < 0.0 .or. u > 1.0) then
-    hit = .false.
-    return
- endif
- q = cross(s,edge1)
- v = f*dot_product(dir,q)
- if (v < 0.0 .or. u + v > 1.0) then
-    hit = .false.
-    return
- endif
- t = f*dot_product(edge2,q)
- hit = (t > eps)
+ u = dot_product(s,h)/a
+ if (u < 0. .or. u > 1.) return
+ q = cross_product(s,edge1)
+ v = dot_product(dir,q)/a
+ if (v < 0. .or. u + v > 1.) return
+ hit = (dot_product(edge2,q)/a > 0.)
+
 end function ray_hits_triangle
 
-pure function cross(a,b) result(c)
- real, intent(in) :: a(3),b(3)
- real :: c(3)
- c(1) = a(2)*b(3) - a(3)*b(2)
- c(2) = a(3)*b(1) - a(1)*b(3)
- c(3) = a(1)*b(2) - a(2)*b(1)
-end function cross
-
-logical function is_obj_path(path) result(ok)
- character(len=*), intent(in) :: path
- integer :: n
- ok = .false.
- n = len_trim(path)
- if (n < 4) return
- if (path(n-3:n) == '.obj' .or. path(n-3:n) == '.OBJ') ok = .true.
-end function is_obj_path
-
-end module shape
+end module setshape

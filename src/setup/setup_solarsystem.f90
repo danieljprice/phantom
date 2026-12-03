@@ -10,22 +10,31 @@ module setup
 !
 ! :References: https://minorplanetcenter.net/data
 !
-! :Owner: Daniel Price
+! :Owner: Mia Eng
 !
 ! :Runtime parameters:
-!   - asteroids  : *add distant minor bodies as km-sized dust particles*
-!   - dtmax_in   : *time between dumps (e.g. 1 hr)*
-!   - epoch      : *epoch to query ephemeris, YYYY-MMM-DD HH:MM:SS.fff, blank = today*
-!   - np_apophis : *number of particles used to represent apophis (0=none; 1=sink; n=gas)*
-!   - tmax_in    : *end time of simulation (e.g. 3 days)*
-!   - scale_pos  : *scaling factor for apophis initial position (heliocentric)*
-!   - scale_earth_sep : *scale geocentric Earth–Apophis separation (1=ephemeris; requires apophis_only=F)*
-!   - apophis_spin_axis_x/y/z : *Apophis spin axis direction (normalized)*
-!   - apophis_spin_torque_align_deg : *spin axis in Earth-Apophis orbit plane (deg; -1=use axis vector)*
+!   - add_mars_moons      : *add Phobos and Deimos as point masses*
+!   - apophis_only        : *only add apophis*
+!   - apophis_shape_file  : *sphere or .obj file*
+!   - apophis_spin_axis_x : *Apophis spin axis, x component*
+!   - apophis_spin_axis_y : *Apophis spin axis, y component*
+!   - apophis_spin_axis_z : *Apophis spin axis, z component*
+!   - apophis_spin_period : *Apophis spin period in seconds (0=no spin)*
+!   - asteroids           : *add distant minor bodies as km-sized dust particles*
+!   - dtmax_in            : *time between dumps (e.g. 1 hr)*
+!   - epoch               : *epoch to query ephemeris, YYYY-MMM-DD HH:MM:SS.fff, blank = today*
+!   - mass_apophis        : *apophis mass in g (0 = from scale_rho and actual body volume)*
+!   - np_apophis          : *number of particles used to represent apophis (0=none; 1=sink; n=gas)*
+!   - scale_pos           : *scaling factor for apophis initial position (heliocentric)*
+!   - scale_r_apophis     : *scaling factor for apophis radius*
+!   - scale_rho           : *scaling factor for apophis bulk density*
+!   - scale_vel           : *scaling factor for apophis velocity*
+!   - tmax_in             : *end time of simulation (e.g. 3 days)*
+!   - use_dem             : *use the discrete element method for sink-sink interactions*
 !
 ! :Dependencies: centreofmass, eos_tillotson, infile_utils, io, kernel,
-!   options, part, physcon, setbinary, setsolarsystem, setup_params,
-!   spherical, timestep, units
+!   options, orbits, part, physcon, ptmass, setbinary, setshape,
+!   setsolarsystem, setup_params, timestep, units, vectorutils
 !
  implicit none
  public :: setpart
@@ -36,7 +45,7 @@ module setup
  logical :: asteroids
  character(len=20) :: epoch,tmax_in,dtmax_in
  logical :: use_dem,apophis_only
-character(len=256) :: apophis_shape_file
+ character(len=256) :: apophis_shape_file
 
  real :: scale_vel
  real :: scale_pos
@@ -68,7 +77,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use setsolarsystem,only:set_minor_planets,add_sun_and_planets,add_body
  use kernel,        only:hfact_default
  use eos_tillotson, only:rho_0,A
- use shape,         only:set_shape
+ use setshape,      only:set_shape,ishape_sphere,ishape_mesh
  use options,       only:ieos
  use setup_params,  only:npart_total
  use orbits,        only:get_pericentre_distance,get_eccentricity
@@ -83,13 +92,13 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real,              intent(inout) :: time
  character(len=*),  intent(in)    :: fileprefix
  real,              intent(out)   :: vxyzu(:,:)
- integer :: ierr,i,nerr,n_apophis_part,i_apophis_first,i_apophis_last,ierr_spin
+ integer :: ierr,i,nerr,n_apophis_part,i_apophis_first,i_apophis_last,ierr_spin,ishape
  integer, parameter :: iearth = 4  ! Earth sink index when apophis_only=F
  !integer :: values(8),year,month,day
  real    :: period,semia,mtot
  real    :: r_apophis,m_apophis,vol_apophis,rtidal,spsoundmin
  real    :: dr(3),sep_km,sep_re,rperi,rperi_km,rperi_re,ecc,vrel_kms
- real    :: dv(3),spin_axis_resolved(3),torque_align_deg
+ real    :: dv(3),spin_axis_resolved(3),torque_align_deg,dims(3)
 !
 ! default runtime parameters
 !
@@ -110,7 +119,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  scale_r_apophis=1.
  scale_rho=1.
  mass_apophis=0.
- apophis_shape_file='apophis.shape'
+ apophis_shape_file='sphere'
  apophis_spin_period = 0.
  apophis_spin_axis   = (/ 0., 0., 1. /)
  apophis_spin_torque_align_deg = -1.
@@ -166,7 +175,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     grainsize(ndustlarge) = km/udist         ! assume km-sized bodies
     graindens(ndustlarge) = 2./unit_density  ! 2 g/cm^3
  endif
- ! 
+ !
  ! add the planets
  !
  ierr = 0
@@ -197,10 +206,10 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     xyzmh_ptmass(5,nptmass) = 11.1 ! radius in code units (km)
     !override mass & radius
     call add_body('deimos',nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch)
-    xyzmh_ptmass(4,nptmass) = 1.8e15/umass 
+    xyzmh_ptmass(4,nptmass) = 1.8e15/umass
     xyzmh_ptmass(5,nptmass) = 6.0
     !override mass & radius
- end if
+ endif
  !
  ! add the bringer of death
  !
@@ -242,12 +251,19 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     endif
 
     !
-    ! volume of apophis: a sphere of r_apophis for a sink, or the body actually built by set_shape
+    ! volume of apophis, with r_apophis the volume-equivalent radius of the shape
     !
     vol_apophis = 4./3.*pi*r_apophis**3
     if (np_apophis > 1) then
-       call set_shape('closepacked',id,master,np_apophis,xyzmh_ptmass(1:3,nptmass),r_apophis,&
-                      hfact,npart,xyzh,npart_total,objfile=apophis_shape_file,vol=vol_apophis)
+       dims = (/r_apophis,0.,0./)
+       ishape = ishape_sphere
+       if (index(apophis_shape_file,'.obj') > 0) ishape = ishape_mesh
+       call set_shape('closepacked',id,master,ishape,dims,hfact,np_apophis,npart,xyzh,npart_total,&
+                      ierr,meshfile=apophis_shape_file)
+       if (ierr /= 0) call fatal('setup_solarsystem','could not set up shape '//trim(apophis_shape_file))
+       do i=1,npart
+          xyzh(1:3,i) = xyzh(1:3,i) + xyzmh_ptmass(1:3,nptmass)
+       enddo
     endif
     !
     ! fix either the mass (mass_apophis > 0) or the density (scale_rho); the other follows from the volume
@@ -679,7 +695,7 @@ subroutine write_setupfile(filename)
  call write_inopt(scale_r_apophis,'scale_r_apophis','scaling factor for apophis radius',iunit)
  call write_inopt(scale_rho,'scale_rho','scaling factor for apophis bulk density',iunit)
  call write_inopt(mass_apophis,'mass_apophis','apophis mass in g (0 = from scale_rho and actual body volume)',iunit)
- call write_inopt(apophis_shape_file,'apophis_shape_file','shape config file for lattice cropping',iunit)
+ call write_inopt(apophis_shape_file,'apophis_shape_file','sphere or .obj file',iunit)
  call write_inopt(apophis_spin_period,'apophis_spin_period','Apophis spin period in seconds (0=no spin)',iunit)
  call write_inopt(apophis_spin_axis(1),'apophis_spin_axis_x','Apophis spin axis, x component',iunit)
  call write_inopt(apophis_spin_axis(2),'apophis_spin_axis_y','Apophis spin axis, y component',iunit)
@@ -724,7 +740,7 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(scale_r_apophis,'scale_r_apophis',db,default=1.0,errcount=nerr)
  call read_inopt(scale_rho,'scale_rho',db,default=1.0,errcount=nerr)
  call read_inopt(mass_apophis,'mass_apophis',db,min=0.,default=0.,errcount=nerr)
- call read_inopt(apophis_shape_file,'apophis_shape_file',db,default='apophis.shape',errcount=nerr)
+ call read_inopt(apophis_shape_file,'apophis_shape_file',db,default='sphere',errcount=nerr)
  call read_inopt(apophis_spin_period,'apophis_spin_period',db,min=0.,errcount=nerr)
  call read_inopt(apophis_spin_axis(1),'apophis_spin_axis_x',db,errcount=nerr)
  call read_inopt(apophis_spin_axis(2),'apophis_spin_axis_y',db,errcount=nerr)

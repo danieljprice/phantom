@@ -15,9 +15,10 @@ module testsetstar
 ! :Runtime parameters: None
 !
 ! :Dependencies: checksetup, datafiles, dim, eos, infile_utils, io,
-!   mpidomain, options, part, physcon, radiation_utils, readwrite_aton,
-!   readwrite_mesa, relaxstar, rho_profile, setstar, setstar_utils,
-!   sortutils, table_utils, testutils, units, vectorutils
+!   mpidomain, mpiutils, options, part, physcon, radiation_utils,
+!   readwrite_aton, readwrite_mesa, relaxstar, rho_profile,
+!   setsoftenedcore, setstar, setstar_utils, sortutils, table_utils,
+!   testutils, units, vectorutils
 !
  use testutils, only:checkval,update_test_scores
  implicit none
@@ -57,6 +58,9 @@ subroutine test_setstar(ntests,npass)
 
  ! test polytrope
  if (.not. do_radiation) call test_polytrope(ntests,npass)
+
+ ! test uniform-density body of non-spherical shape
+ if (.not. do_radiation) call test_uniform_shape(ntests,npass)
 
  ! test red supergiant
  call test_redsupergiant(ntests,npass)
@@ -427,6 +431,70 @@ subroutine test_polytrope(ntests,npass)
  call update_test_scores(ntests,nfail,npass)
 
 end subroutine test_polytrope
+
+!-----------------------------------------------------------------------
+!+
+!   uniform-density ellipsoid: mass and mean density follow from its
+!   semi-axes, and relaxation is refused
+!+
+!-----------------------------------------------------------------------
+subroutine test_uniform_shape(ntests,npass)
+ use io,        only:id,master,iverbose
+ use part,      only:npart,npartoftype,xyzh,vxyzu,eos_vars,rad,massoftype,hfact,&
+                     xyzmh_ptmass,vxyz_ptmass,nptmass,igas
+ use mpidomain, only:i_belong
+ use mpiutils,  only:reduceall_mpi
+ use options,   only:ieos
+ use physcon,   only:pi
+ use eos,       only:gamma,X_in,Z_in
+ use setstar,   only:star_t,set_star,set_defaults_star,iuniform,ierr_part
+ use setshape,  only:ishape_ellipsoid
+ use units,     only:set_units
+ integer, intent(inout) :: ntests,npass
+ type(star_t) :: star
+ real :: rhozero
+ integer(kind=8) :: ntot
+ integer :: ierr,irelax,nfail(3)
+ logical :: relax
+
+ call set_units(dist=1.d0,mass=1.d0,G=1.d0)
+ ieos = 2
+ gamma = 5./3.
+ iverbose = 0
+ call set_defaults_star(star)
+ star%iprofile = iuniform
+ star%m = '1.'
+ star%r = '1.'
+ star%shape%ishape = ishape_ellipsoid
+ star%shape%dims(1:2) = (/'0.8','0.5'/)
+ star%np = 1000
+ nfail = 0
+ do irelax=1,2
+    relax = (irelax==2)
+    npart = 0
+    npartoftype = 0
+    massoftype = 0.
+    nptmass = 0
+    call set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
+                  npart,npartoftype,massoftype,hfact,&
+                  xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
+                  relax=relax,use_var_comp=.false.,write_rho_to_file=.false.,&
+                  rhozero=rhozero,npart_total=ntot,mask=i_belong,ierr=ierr,write_files=.false.)
+    if (relax) then
+       call checkval(ierr,ierr_part,0,nfail(3),'relaxation of an ellipsoid is refused')
+    else
+       call checkval(ierr,0,0,nfail(1),'set_star with shape = ellipsoid')
+       call checkval(rhozero,1./(4./3.*pi*0.4),1.e-15,nfail(2),'mean density of ellipsoid')
+       call checkval(real(reduceall_mpi('+',npartoftype(igas)))*massoftype(igas),1.,1.e-15,nfail(2),&
+                     'mass of ellipsoid')
+    endif
+ enddo
+ call update_test_scores(ntests,nfail,npass)
+ npart = 0
+ npartoftype = 0
+ massoftype = 0.
+
+end subroutine test_uniform_shape
 
 !-----------------------------------------------------------------------
 !+

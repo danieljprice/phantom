@@ -110,7 +110,7 @@ subroutine set_sphere(lattice,id,master,rmin,rmax,delta,hfact,np,xyzh,nptot, &
  else
     call set_unifdis(lattice,id,master,xmin,xmax,ymin,ymax, &
                      zmin,zmax,delta,hfact,np,xyzh,.false.,&
-                     rmin=rmin,rmax=rmax,nptot=nptot,verbose=isverbose,centre=.true.)
+                     rmin=rmin,rmax=rmax,nptot=nptot,verbose=isverbose,centre=.true.,mask=my_mask)
  endif
 
  !

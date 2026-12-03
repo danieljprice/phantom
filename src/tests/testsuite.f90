@@ -16,13 +16,13 @@ module test
 ! :Runtime parameters: None
 !
 ! :Dependencies: dim, io, io_summary, memory, mpiutils, options, testapr,
-!   testcoala, testcooling, testcorotate, testdamping, testderivs,
+!   testcoala, testcooling, testcorotate, testdamping, testdem, testderivs,
 !   testdivbproj, testdust, testeos, testexternf, testgeometry,
 !   testgnewton, testgr, testgravity, testgrowth, testindtstep, testinfile,
 !   testiorig, testkdtree, testkernel, testlinalg, testlum, testmpi,
 !   testneigh, testnimhd, testorbits, testpart, testpoly, testptmass,
 !   testradiation, testrwdump, testsedov, testsetdisc, testsethier,
-!   testsetstar, teststep, testunits, testwind, timing
+!   testsetshape, testsetstar, teststep, testunits, testwind, timing
 !
  implicit none
  public :: testsuite
@@ -66,6 +66,7 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  use testpoly,     only:test_poly
  use testdamping,  only:test_damping
  use testdem,      only:test_dem
+ use testsetshape, only:test_setshape
  use testradiation,only:test_radiation
  use testunits,    only:test_units
  use testinfile,   only:test_infile
@@ -83,7 +84,7 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  logical :: testall,doneigh,dokdtree,doderivs,dokernel,dostep,dorwdump,docoala
  logical :: doptmass,dognewton,dosedov,doexternf,doindtstep,dogravity,dogeom
  logical :: dosetdisc,dosetstar,doeos,docooling,dodust,donimhd,docorotate,doany,dogrowth
- logical :: dogr,doradiation,dopart,dopoly,dompi,dohier,dodamp,dowind,dodem
+ logical :: dogr,doradiation,dopart,dopoly,dompi,dohier,dodamp,dowind,dodem,doshape
  logical :: doiorig,doapr,dounits,dolum,dosinktree,doorbits,dolinalg,dodivb,doinfile
  real(kind=4) :: twall1,tcpu1,twall2,tcpu2
 
@@ -137,6 +138,7 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  dohier      = .false.
  dodamp      = .false.
  dodem       = .false.
+ doshape     = .false.
  dowind      = .false.
  doapr       = .false.
  doiorig     = .false.
@@ -168,6 +170,7 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  if (index(string,'hier')      /= 0) dohier      = .true.
  if (index(string,'damp')      /= 0) dodamp      = .true.
  if (index(string,'dem')       /= 0) dodem       = .true.
+ if (index(string,'shape')     /= 0) doshape     = .true.
  if (index(string,'wind')      /= 0) dowind      = .true.
  if (index(string,'iorig')     /= 0) doiorig     = .true.
  if (index(string,'ptmass')    /= 0) doptmass    = .true.
@@ -180,7 +183,8 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
 
  doany = any((/doderivs,dogravity,dodust,dogrowth,donimhd,dorwdump,&
                doptmass,docooling,dogeom,dogr,docoala,doradiation,&
-               dopart,dopoly,dohier,dodamp,dodem,dowind,doiorig,doapr,dounits,dolum,doorbits,dodivb,doinfile/))
+               dopart,dopoly,dohier,dodamp,dodem,doshape,dowind,doiorig,doapr,dounits,&
+               dolum,doorbits,dodivb,doinfile/))
 
  select case(trim(string))
  case('kernel','kern')
@@ -481,6 +485,13 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
 !
  if (dodem.or.testall) then
     call test_dem(ntests,npass)
+    call set_default_options_testsuite(iverbose) ! restore defaults
+ endif
+!
+!--test of setting up bodies of non-spherical shape
+!
+ if (doshape.or.testall) then
+    call test_setshape(ntests,npass)
     call set_default_options_testsuite(iverbose) ! restore defaults
  endif
 !

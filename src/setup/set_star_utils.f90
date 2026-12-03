@@ -16,8 +16,8 @@ module setstar_utils
 !
 ! :Dependencies: dim, eos, eos_piecewise, extern_densprofile, fileutils,
 !   io, kernel, mpiutils, part, physcon, radiation_utils, readwrite_aton,
-!   readwrite_kepler, readwrite_mesa, rho_profile, setsoftenedcore,
-!   sortutils, spherical, table_utils, unifdis, units
+!   readwrite_kepler, readwrite_mesa, rho_profile, setshape,
+!   setsoftenedcore, sortutils, spherical, table_utils, unifdis, units
 !
  use extern_densprofile, only:nrhotab
  use readwrite_kepler,   only:write_kepler_comp
@@ -351,17 +351,20 @@ end function need_rstar
 
 !-------------------------------------------------------------------------------
 !+
-!  set up particles according to the desired density profile
+!  set up particles according to the desired density profile, or
+!  for a uniform-density body, in a shape of dimensions dims
 !+
 !-------------------------------------------------------------------------------
 subroutine set_star_density(lattice,id,master,rmin,Rstar,Mstar,hfact,&
                             npts,den,r,npart,npartoftype,massoftype,xyzh,&
-                            use_exactN,np,rhozero,npart_total,mask)
+                            use_exactN,np,rhozero,npart_total,mask,ishape,dims,meshfile)
  use part,         only:set_particle_type,igas
  use spherical,    only:set_sphere
+ use setshape,     only:set_shape,shape_volume,ishape_sphere
  use unifdis,      only:mask_prototype
  use physcon,      only:pi
  use mpiutils,     only:reduceall_mpi
+ use io,           only:fatal
  character(len=*), intent(in)    :: lattice
  integer,          intent(in)    :: id,master,npts,np
  integer(kind=8),  intent(out)   :: npart_total
@@ -372,10 +375,13 @@ subroutine set_star_density(lattice,id,master,rmin,Rstar,Mstar,hfact,&
  real,             intent(inout) :: xyzh(:,:),massoftype(:)
  logical,          intent(in)    :: use_exactN
  procedure(mask_prototype) :: mask
- integer :: nx,i,ntot,npart_old,n
+ integer,          intent(in), optional :: ishape
+ real,             intent(in), optional :: dims(3)
+ character(len=*), intent(in), optional :: meshfile
+ integer :: nx,i,ntot,npart_old,n,ierr
  integer(kind=8) :: npart_old_total
- real :: vol_sphere,psep
- logical :: mass_is_set
+ real :: vol,psep
+ logical :: mass_is_set,use_shape
 
  !
  ! if this is the first call to set_star_density (npart_old=0),
@@ -392,17 +398,25 @@ subroutine set_star_density(lattice,id,master,rmin,Rstar,Mstar,hfact,&
     print "(a,i0)",' WARNING: particle mass is already set, using np = ',n
  endif
  !
- ! place particles in sphere
+ ! place particles in a sphere, or in another shape
  !
- vol_sphere  = 4./3.*pi*Rstar**3
+ vol         = 4./3.*pi*Rstar**3
  nx          = int(n**(1./3.))
- psep        = vol_sphere**(1./3.)/real(nx)
+ psep        = vol**(1./3.)/real(nx)
  ! set_sphere adds the new particles to the total number across all MPI threads
  npart_old_total = reduceall_mpi('+',int(npart_old,kind=8))
  npart_total     = npart_old_total
- call set_sphere(lattice,id,master,rmin,Rstar,psep,hfact,npart,xyzh, &
-                 rhotab=den(1:npts),rtab=r(1:npts),nptot=npart_total, &
-                 exactN=use_exactN,np_requested=n,mask=mask)
+ use_shape = .false.
+ if (present(ishape) .and. present(dims)) use_shape = (ishape /= ishape_sphere)
+ if (use_shape) then
+    vol = shape_volume(ishape,dims)
+    call set_shape(lattice,id,master,ishape,dims,hfact,n,npart,xyzh,npart_total,ierr,meshfile=meshfile,mask=mask)
+    if (ierr /= 0) call fatal('set_star_density','could not set up shape')
+ else
+    call set_sphere(lattice,id,master,rmin,Rstar,psep,hfact,npart,xyzh, &
+                    rhotab=den(1:npts),rtab=r(1:npts),nptot=npart_total, &
+                    exactN=use_exactN,np_requested=n,mask=mask)
+ endif
  !
  ! get total particle number across all MPI threads
  ! and use this to set the particle mass
@@ -421,7 +435,7 @@ subroutine set_star_density(lattice,id,master,rmin,Rstar,Mstar,hfact,&
  !
  ! mean density
  !
- rhozero = Mstar/vol_sphere
+ rhozero = Mstar/vol
 
 end subroutine set_star_density
 
