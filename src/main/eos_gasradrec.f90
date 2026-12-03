@@ -29,18 +29,18 @@ contains
 !-----------------------------------------------------------------------
 !+
 !  EoS from HORMONE (Hirai et al., 2020).
-!  Note: eint is internal energy per unit volume, xi must be included
-!  to include Trad term in sound speed
+!  Note: eint is internal energy per unit volume. With radiation
+!  hydrodynamics the sound speed is for the gas only; the radiation
+!  contribution to the signal speed is added in the force calculation
 !+
 !-----------------------------------------------------------------------
-subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,do_radiation,xi)
+subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,do_radiation)
  use ionization_mod, only:get_erec_cveff,get_imurec
  use physcon,        only:radconst,Rg
  use io,             only:fatal
  real,    intent(in)    :: d,eint,X,Y
  real,    intent(inout) :: T,imu ! imu is 1/mu, an output
  real,    intent(out)   :: p,cf,gamma_eff
- real,    intent(in),  optional :: xi
  logical, intent(in),  optional :: do_radiation
  real,    intent(out), optional :: cveff_out
  real                :: corr,erec,derecdT,Tdot,logd,dt,Tguess,cveff,dcveffdlnT,cs2
@@ -93,11 +93,7 @@ subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,d
  else
     p = ( Rg*imu*d + radconst*T**3/3. )*T
  endif
- if (present(xi)) then
-    cs2 = get_cs2(d,T,X,Y,do_radiation_local,xi)  ! not used at the moment
- else
-    cs2 = get_cs2(d,T,X,Y,do_radiation_local)
- endif
+ cs2 = get_cs2(d,T,X,Y,p,eint/d,do_radiation_local)
  gamma_eff=cs2*d/p
  cf = sqrt(cs2)
  if (present(cveff_out)) cveff_out = cveff
@@ -106,19 +102,16 @@ end subroutine equationofstate_gasradrec
 
 !-----------------------------------------------------------------------
 !+
-!  To compute sound speed squared from d and T
+!  To compute sound speed squared from d and T, given the pressure p and
+!  specific internal energy u already computed at (d,T)
 !+
 !-----------------------------------------------------------------------
-function get_cs2(d,T,X,Y,do_radiation,xi) result(cs2)
- use ionization_mod, only:get_erec_cveff,get_imurec
- use physcon,        only:radconst,Rg
- real,    intent(in) :: d,T,X,Y
- real,    intent(in), optional :: xi
+function get_cs2(d,T,X,Y,p,u,do_radiation) result(cs2)
+ real,    intent(in) :: d,T,X,Y,p,u
  logical, intent(in), optional :: do_radiation
+ real, parameter :: eps = 1.e-7
  logical :: do_radiation_local
- real    :: cs2
- real    :: erec,cveff,derecdT,dcveffdlnT,imurec,dimurecdlnT,dimurecdlnd
- real    :: logd,deraddT
+ real    :: cs2,imu,u1,p1,dPdrho,dPdT,dudrho,dudT
 
  if (.not. present(do_radiation)) then
     do_radiation_local = .false.
@@ -126,20 +119,18 @@ function get_cs2(d,T,X,Y,do_radiation,xi) result(cs2)
     do_radiation_local = do_radiation
  endif
 
- logd=log10(d)
- call get_erec_cveff(logd,T,X,Y,erec,cveff,derecdT,dcveffdlnT)
- call get_imurec(logd,T,X,Y,imurec,dimurecdlnT,dimurecdlnd)
- if (do_radiation_local) then
-    cs2 = Rg*(imurec+dimurecdlnd)*T &
-          + ( Rg*(imurec+dimurecdlnT))**2*T &
-          / (Rg*(cveff+dcveffdlnT)+derecdT)
-    if (present(xi)) cs2 = cs2 + 4.*xi/9.  ! need xi for Tgas\=Trad
- else
-    deraddT = 4.*radconst*T**3/d
-    cs2 = Rg*(imurec+dimurecdlnd)*T &
-          + ( Rg*(imurec+dimurecdlnT)+deraddT/3.)**2*T &
-          / (Rg*(cveff+dcveffdlnT)+deraddT+derecdT)
- endif
+ ! derivatives of P(rho,T) and u(rho,T) by one-sided differences
+ call calc_uP_from_rhoT_gasradrec(d*(1.+eps),T,X,Y,u1,p1,imu,do_radiation_local)
+ dPdrho = (p1-p)/(eps*d)
+ dudrho = (u1-u)/(eps*d)
+ call calc_uP_from_rhoT_gasradrec(d,T*(1.+eps),X,Y,u1,p1,imu,do_radiation_local)
+ dPdT = (p1-p)/(eps*T)
+ dudT = (u1-u)/(eps*T)
+
+ ! adiabatic sound speed along du = P/rho^2 drho; unlike the usual expression
+ ! for Gamma_1, this does not assume u(rho,T) and P(rho,T) are thermodynamically
+ ! consistent, which the fits for the ionisation state are not
+ cs2 = dPdrho + dPdT*(p/d**2 - dudrho)/dudT
 
 end function get_cs2
 

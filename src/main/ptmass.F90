@@ -41,7 +41,8 @@ module ptmass
 !   eos_barotropic, eos_piecewise, extern_geopot, extern_gr,
 !   externalforces, infile_utils, io, io_summary, kernel, metric_tools,
 !   mpidomain, mpiutils, neighkdtree, options, orbits, part, physcon,
-!   ptmass_heating, random, subgroup, timestep, units, vectorutils
+!   ptmass_heating, random, subgroup, timestep, timestep_ind, units,
+!   vectorutils
 !
  use part,    only:nsinkproperties,gravity,is_accretable,&
                    ihsoft,ihacc,ispinx,ispiny,ispinz,imacc,iJ2,iReff

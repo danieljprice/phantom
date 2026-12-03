@@ -32,20 +32,19 @@ contains
 !  Main subroutine that calculates the constant entropy softened profile
 !+
 !-----------------------------------------------------------------------
-subroutine set_fixedS_softened_core(eos_type,mcore,rcore,rho,r,pres,m,Xcore,Ycore,ierr)
+subroutine set_fixedS_softened_core(eos_type,mcore,rcore,rho,r,pres,m,mucore,ierr)
  use dim,         only:do_radiation
  use physcon,     only:pi,gg,solarm,solarr
  use table_utils, only:interpolator
  use io,          only:fatal
  integer, intent(in)    :: eos_type
  real,    intent(inout) :: r(:),rho(:),m(:),pres(:),mcore
- real,    intent(in)    :: rcore,Xcore,Ycore
+ real,    intent(in)    :: rcore,mucore
  integer, intent(out)   :: ierr
  real, allocatable    :: r_alloc(:),rho_alloc(:),pres_alloc(:)
  real                 :: mc,msoft,rc
  integer              :: icore,iverbose
 
- ierr = 0
  rc = rcore*solarr  ! convert to cm
  mc = mcore*solarm  ! convert to g
  call interpolator(r,rc,icore)  ! find index in r closest to rc
@@ -75,10 +74,14 @@ subroutine set_fixedS_softened_core(eos_type,mcore,rcore,rho,r,pres,m,Xcore,Ycor
  allocate(pres_alloc(0:icore+1))
  pres_alloc(icore:icore+1) = pres(icore:icore+1)
  iverbose = 0
- call calc_rho_and_pres(r_alloc,mc,m(icore),rho_alloc,pres_alloc,Xcore,Ycore,iverbose)
+ call calc_rho_and_pres(r_alloc,mc,m(icore),rho_alloc,pres_alloc,mucore,iverbose,ierr)
  mcore = mc / solarm
  write(*,'(1x,a,f12.5,a)') 'Obtained core mass of ',mcore,' Msun'
  write(*,'(1x,a,f12.5,a)') 'Softened mass is ',m(icore)/solarm-mcore,' Msun'
+ ! a shot that stops early (negative mass or pressure inversion) did not reach the centre
+ if (ierr == ierr_mass .or. ierr == ierr_pres .or. any(rho_alloc(1:icore) <= 0.)) &
+    call fatal('setup','fixed entropy softened core did not reach the centre: try a different rcore or initial mcore')
+ ierr = 0  ! a density inversion in the final shot is not an error
  rho(1:icore)  = rho_alloc(1:icore)
  pres(1:icore) = pres_alloc(1:icore)
  call calc_mass_from_rho(r(1:icore),rho(1:icore),m(1:icore))
@@ -91,14 +94,15 @@ end subroutine set_fixedS_softened_core
 !  Returns softened core profile with fixed entropy
 !+
 !-----------------------------------------------------------------------
-subroutine calc_rho_and_pres(r,mcore,mh,rho,pres,Xcore,Ycore,iverbose)
- use eos, only:entropy,get_mean_molecular_weight
+subroutine calc_rho_and_pres(r,mcore,mh,rho,pres,mucore,iverbose,ierr)
+ use eos, only:entropy
  real, allocatable, intent(in)    :: r(:)
  integer,           intent(in)    :: iverbose
- real,              intent(in)    :: mh,Xcore,Ycore
+ integer,           intent(out)   :: ierr  ! status of the final shot
+ real,              intent(in)    :: mh,mucore
  real,              intent(inout) :: mcore
  real, allocatable, intent(inout) :: rho(:),pres(:)
- integer                                        :: Nmax,it,ierr
+ integer                                        :: Nmax,it
  real                                           :: Sc,mass,mold,msoft,fac,mu
  integer, parameter :: it_max = 5001
 
@@ -114,7 +118,7 @@ subroutine calc_rho_and_pres(r,mcore,mh,rho,pres,Xcore,Ycore,iverbose)
 
  msoft = mh - mcore
  Nmax  = size(rho)-1 ! Index corresponding to r = h
- mu = get_mean_molecular_weight(Xcore,1.-Xcore-Ycore)
+ mu = mucore  ! mean molecular weight at the core boundary
  Sc = entropy(rho(Nmax),pres(Nmax),mu,ientropy)
 
  ! Start shooting method
@@ -130,7 +134,7 @@ subroutine calc_rho_and_pres(r,mcore,mh,rho,pres,Xcore,Ycore,iverbose)
 
     if (mass < 0.) then
        mcore = mcore * (1. - fac)
-    elseif (mass/msoft < 1d-10) then  ! m(r=0) sufficiently close to zero
+    elseif (mass/msoft < 1d-10 .and. ierr /= ierr_pres) then  ! m(r=0) sufficiently close to zero
        exit
     else
        mcore = mcore * (1. + fac)
@@ -183,6 +187,9 @@ subroutine one_shot(Sc,r,mcore,msoft,mu,rho,pres,mass,iverbose,ierr)
 
  rcore = r(Nmax)
  mass  = msoft
+ ierr  = 0
+ ! clear the interior so that zones not reached by a shot that stops early are flagged as unset
+ rho(0:Nmax-1) = 0.
 
  do i = Nmax, 1, -1
     pres(i-1) = ( dr(i) * dr(i+1) * sum(dr(i:i+1)) &
@@ -206,7 +213,8 @@ subroutine one_shot(Sc,r,mcore,msoft,mu,rho,pres,mass,iverbose,ierr)
        endif
        ierr = ierr_rho
     endif
-    if (pres(i-1)<pres(i)) then
+    ! dP/dr = 0 at the centre, so ignore round-off inversions in the last step to r = 0
+    if (pres(i-1)<pres(i) .and. i > 1) then
        if (iverbose > 1) then
           print*,'WARNING: Pressure inversion at i = ',i, 'm = ',mass/solarm
           write(*,'(i5,2x,e12.4,2x,e12.4,2x,e12.4)') i,pres(i-1),rho(i),mass

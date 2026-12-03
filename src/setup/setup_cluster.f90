@@ -27,7 +27,7 @@ module setup
 !   - np          : *number of particles in sphere*
 !   - relax       : *relax the cloud?*
 !
-! :Dependencies: HIIRegion, centreofmass, cooling, datafiles, dim, eos,
+! :Dependencies: HIIRegion, centreofmass, datafiles, dim, eos,
 !   infile_utils, io, kernel, mpidomain, part, physcon, prompting, ptmass,
 !   setup_params, setvfield, spherical, subgroup, timestep, units,
 !   utils_shuffleparticles, velfield

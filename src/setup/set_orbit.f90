@@ -20,8 +20,8 @@ module setorbit
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: infile_utils, orbits, physcon, setbinary, sethierarchical,
-!   units
+! :Dependencies: infile_utils, orbits, physcon, setbinary, sethier_utils,
+!   sethierarchical, units
 !
  implicit none
  public :: set_orbit
@@ -707,6 +707,7 @@ end subroutine read_options_orbits
 !+
 !----------------------------------------------------------------
 subroutine set_orbits(nstar,m,hacc,orbit,prefix,xyzmh_ptmass,vxyz_ptmass,nptmass,verbose,ierr,omega_corotate)
+ use units, only:get_nearest_unit
  integer,          intent(in)    :: nstar
  real,             intent(in)    :: m(:),hacc(:)
  type(orbit_t),    intent(inout) :: orbit
@@ -729,6 +730,7 @@ subroutine set_orbits(nstar,m,hacc,orbit,prefix,xyzmh_ptmass,vxyz_ptmass,nptmass
        call set_orbit(orbit,m(1),m(2),hacc(1),hacc(2),xyzmh_ptmass,vxyz_ptmass,&
                       nptmass,verbose,ierr)
     endif
+    if (verbose) print "(/,2x,a,/)",'orbital period (physical units) : '//trim(get_nearest_unit(orbit%period,'time'))
  elseif (nstar == 1) then
     nptmass = nptmass + 1
     xyzmh_ptmass(:,nptmass) = 0.

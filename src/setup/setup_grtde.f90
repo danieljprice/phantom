@@ -43,7 +43,7 @@ module setup
 !   timestep, units, vectorutils
 !
 
- use setstar,        only:star_t
+ use setstar,        only:star_t,relax,write_rho_to_file
  use setorbit,       only:orbit_t
  use externalforces, only:mass1,a,charge
  use metric_tools,   only:imetric,imet_rn
@@ -54,7 +54,6 @@ module setup
  real    :: x1,y1,z1,x2,y2,z2
  real    :: vx1,vy1,vz1,vx2,vy2,vz2
  integer :: dumpsperorbit,nstar
- logical :: relax,write_profile
  logical :: provide_params
  logical :: use_gr_ic
  integer, parameter :: max_stars = 2
@@ -155,7 +154,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  dumpsperorbit   = 100
  theta_bh        = 0.
  sep_initial     = 10.  ! initial separation in units of tidal radius
- write_profile   = .true.
+ write_rho_to_file = .true.
  use_var_comp    = .false.
  relax           = .true.
  use_gr_ic       = .true. ! Whether initial velocity condition computed in GR is used for parabolic orbits.
@@ -172,7 +171,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  !
  call set_stars(id,master,nstar,star,xyzh,vxyzu,eos_vars,rad,npart,npartoftype,&
                 massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
-                X_in,Z_in,relax,use_var_comp,write_profile,&
+                X_in,Z_in,use_var_comp,&
                 rhozero,npart_total,i_belong,ierr)
 
  do i=1,nstar
@@ -385,7 +384,7 @@ subroutine write_setupfile(filename)
  call write_inopt(mhole,  'mhole', 'mass of black hole (solar mass)',  iunit)
  if (imetric == imet_rn) call write_inopt(charge, 'charge', 'charge of black hole', iunit)
  call write_inopt(racc, 'racc', 'accretion radius for the central object (code units or e.g. 1*km)', iunit)
- call write_options_stars(star,relax,write_profile,ieos,iunit,nstar)
+ call write_options_stars(star,ieos,iunit,nstar)
 
  write(iunit,"(/,a)") '# options for orbit around black hole'
  call write_inopt(provide_params,'provide_params','manually specify the position and velocity of the star(s)',iunit)
@@ -450,7 +449,7 @@ subroutine read_setupfile(filename,ierr)
  !
  !--read star options and convert to code units
  !
- call read_options_stars(star,ieos,relax,write_profile,db,nerr,nstar)
+ call read_options_stars(star,ieos,db,nerr,nstar)
  !
  !--read options for orbit around black hole
  !

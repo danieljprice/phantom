@@ -10,7 +10,7 @@ module mpiforce
 !
 ! :References: None
 !
-! :Owner: Daniel Price
+! :Owner: Conrad Chan
 !
 ! :Runtime parameters: None
 !

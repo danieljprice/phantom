@@ -18,9 +18,9 @@ module evolve
 !
 ! :Dependencies: HIIRegion, apr, boundary_dyn, centreofmass,
 !   checkconserved, dim, divb_projection, dynamic_dtmax, easter_egg,
-!   energies, evolve_utils, forcing, growth_coala, inject, io, io_control,
-!   io_summary, mpiutils, part, partinject, ptmass, radiation_utils,
-!   step_lf_global, timestep, timestep_ind, timing
+!   energies, evolve_utils, forcing, growth_coala, io, io_control,
+!   io_summary, mpiutils, part, ptmass, radiation_utils, step_lf_global,
+!   timestep, timestep_ind, timing
 !
  use dim, only:ind_timesteps
  implicit none
@@ -168,14 +168,12 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  use apr,          only:update_apr
  use boundary_dyn, only:dynamic_bdy,update_boundaries
  use dynamic_dtmax,only:check_dtmax_for_decrease
- use evolve_utils, only:ptmass_create_and_update_forces
- use inject,       only:inject_particles
- use HIIRegion,    only:iH2R,HIIuprate,HIIdt,HIIupdateflag
+ use evolve_utils, only:ptmass_create_and_update_forces,inject_particles_and_winds
+ use HIIRegion,    only:iH2R,HIIdt,HIIupdateflag,dt_HII,tlast_HII
  use io_control,   only:nfulldump
  use mpiutils,     only:reduceall_mpi
- use part,         only:npart,npartoftype,xyzh,vxyzu,fxyzu,apr_level,&
-                        xyzmh_ptmass,vxyz_ptmass,gravity,iboundary,ntot,ibin,iphase,rho
- use partinject,   only:update_injected_particles
+ use part,         only:npart,xyzh,vxyzu,fxyzu,apr_level,&
+                        gravity,iboundary,ntot,ibin,iphase,use_winds
  use ptmass,       only:icreate_sinks,ipart_createstars
  use timestep,     only:dtextforce,dtinject,rhomaxnow
  use timestep_ind, only:istepfrac,nbinmax,set_active_particles,write_binsummary,nactivetot,maxbins
@@ -186,20 +184,23 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  integer,      intent(out)   :: nactive
  logical,      intent(in)    :: inject_flag_present
  real(kind=4) :: twallperdump
- integer :: npart_old,nalive,istepHII
+ integer :: nalive,istepHII,ibinHII
+ logical :: doHII,newstars
 
  !
  ! Sink creation
  !
- if (gravity .and. icreate_sinks > 0) call ptmass_create_and_update_forces(time,dtextforce)
+ newstars = .false.
+ if (gravity .and. icreate_sinks > 0) then
+    newstars = (icreate_sinks == 2 .and. ipart_createstars /= 0)
+    call ptmass_create_and_update_forces(time,dtextforce)
+ endif
 
  !
  ! injection of new particles into simulation
  !
- if (inject_parts .and. .not. inject_flag_present) then
-    npart_old = npart
-    call inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
-    call update_injected_particles(npart_old,npart,istepfrac,nbinmax,time,dtmax,dt,dtinject)
+ if ((inject_parts .or. use_winds) .and. .not. inject_flag_present) then
+    call inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
     dtlast = dt
  endif
 
@@ -245,14 +246,18 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  endif
 
  if (iH2R > 0) then
-    istepHII = 1
     if (ind_timesteps) then
-       istepHII = 2**nbinmax/HIIuprate
-       if (istepHII==0) istepHII = 1
+       !--update on the boundaries of the bin of timestep dtmax/2**ibinHII <= dt_HII, at least once per dtmax
+       ibinHII  = min(max(ceiling(log(dtmax/dt_HII)/log(2.)),0),int(nbinmax))
+       istepHII = 2**(nbinmax-ibinHII)
+       doHII    = (mod(istepfrac,istepHII) == 0)
+    else
+       doHII    = (time - tlast_HII >= min(dt_HII,dtmax))
     endif
-    if (mod(istepfrac,istepHII) == 0 .or. istepfrac == 1 .or. (icreate_sinks == 2 .and. ipart_createstars /= 0)) then
+    if (doHII .or. newstars) then
        HIIupdateflag = .true.
-       HIIdt = dtmax/real(HIIuprate)
+       HIIdt     = time - tlast_HII
+       tlast_HII = time
     endif
  endif
 

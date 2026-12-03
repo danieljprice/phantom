@@ -72,12 +72,26 @@ subroutine get_idealplusrad_pres(rhoi,tempi,mu,presi)
 
 end subroutine get_idealplusrad_pres
 
-subroutine get_idealplusrad_spsoundi(rhoi,presi,eni,spsoundi,gammai)
- real, intent(in)  :: rhoi,presi,eni
+!----------------------------------------------------------------
+!+
+!  Calculates the adiabatic sound speed, cs^2 = Gamma_1 P/rho, where
+!  for a monatomic ideal gas plus radiation
+!
+!    Gamma_1 = (32 - 24 beta - 3 beta^2)/(24 - 21 beta)
+!
+!  with beta = P_gas/P. Also returns the effective adiabatic index
+!  gammai = 1 + P/(rho u), relating the pressure to the internal energy
+!+
+!----------------------------------------------------------------
+subroutine get_idealplusrad_spsoundi(rhoi,presi,eni,tempi,mu,spsoundi,gammai)
+ real, intent(in)  :: rhoi,presi,eni,tempi,mu
  real, intent(out) :: spsoundi,gammai
+ real :: beta,gamma1
 
  gammai = 1. + presi/(eni*rhoi)
- spsoundi = sqrt(gammai*presi/rhoi)
+ beta   = Rg*rhoi*tempi/(mu*presi)  ! ratio of gas to total pressure
+ gamma1 = (32. - 24.*beta - 3.*beta**2)/(24. - 21.*beta)
+ spsoundi = sqrt(gamma1*presi/rhoi)
 
 end subroutine get_idealplusrad_spsoundi
 

@@ -219,10 +219,10 @@ subroutine get_wind_solution(xyzmh_ptmassi,wind_type,xyzmh,params,rsonic)
  rsonic = 0.
  call get_params_from_sink(xyzmh,wind_type,params)
  xyzmh(iReff) = real(params%Rinject/udist)
- if (wind_type == 1 .or. xyzmh(ivwind) <= 0.) then
-    call solve_wind(xyzmh,wind_type,params,rsonic,tsonic)
-    if (xyzmh(ivwind) <= 0.) xyzmh(ivwind) = real(params%vwind/unit_velocity)
- endif
+ if (wind_type == 1 .or. xyzmh(ivwind) <= 0.) call solve_wind(xyzmh,wind_type,params,rsonic,tsonic)
+ ! the injection speed, which differs from the speed given on the sink for
+ ! trans-sonic winds and with isink_radiation = 4
+ xyzmh(ivwind) = real(params%vwind/unit_velocity)
 
 end subroutine get_wind_solution
 
@@ -243,7 +243,7 @@ real function get_wind_particle_mass(xyzmh_ptmassi,wind_type,particles_per_shell
  type(wind_params) :: params
  real :: xyzmh(size(xyzmh_ptmassi)),rsonic,dr,rho_ini
 
- if (nzones_sonic > 0 .and. wind_type /= 1) call fatal(label,'resolving the sonic point requires wind_type = 1')
+ if (nzones_sonic > 0 .and. wind_type /= 1) call fatal(label,'resolving the sonic point requires a trans-sonic wind (vwind = 0)')
  call get_wind_solution(xyzmh_ptmassi,wind_type,xyzmh,params,rsonic)
 
  if (nzones_sonic > 0) then

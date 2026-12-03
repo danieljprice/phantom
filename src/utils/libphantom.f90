@@ -399,17 +399,13 @@ end subroutine step_wrapper
 ! Call inject particles routine
 !
 subroutine inject_particles_wrapper()
- use timestep,    only:time
- use evolve,      only:dtlast
- use inject,      only:inject_particles
- use part,        only:xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,npart,npartoftype,rho
+ use timestep,     only:time,dt,dtmax
+ use evolve,       only:dtlast
+ use evolve_utils, only:inject_particles_and_winds
  implicit none
- integer :: npart_old
  real    :: dtinject
 
- npart_old = npart
- call inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,&
-                       npart,npart_old,npartoftype,dtinject)
+ call inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
 
 end subroutine inject_particles_wrapper
 

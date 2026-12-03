@@ -112,9 +112,8 @@ SRCDUST+= growth_coala.f90
 ifdef SRCINJECT
     INJECT_PARTICLES=yes
 else
-    # compile with default wind injection modules but INJECT_PARTICLES=yes or no
-    # is still optional in the setup block
-    SRCINJECT=set_binary.f90 inject_wind.f90
+    # no particle injection by default (winds from sink particles are part of the main code)
+    SRCINJECT=set_binary.f90 inject_none.f90
 endif
 
 #---  live feedback from mcfost
@@ -515,7 +514,7 @@ SOURCES= physcon.f90 ${CONFIG} ${SRCKERNEL} io.F90 units.f90 geometry.f90 \
          partinject.f90 utils_inject.f90 dust_formation.f90 ptmass_radiation.f90 ptmass_heating.f90 ptmass_tree.f90 \
          utils_deriv.f90 utils_neighcompact.f90 utils_implicit.f90 mpi_radiation.F90 radiation_implicit.f90 ${SRCTURB} \
          grids_for_setup.f90\
-         ${SRCINJECT_DEPS} wind_equations.f90 wind.F90  \
+         ${SRCINJECT_DEPS} wind_equations.f90 wind.F90 ptmass_wind.f90 \
          krome.F90 memory.f90 ${SRCRW_DUMPS} ${SRCINJECT} injection.f90 \
          H2regions.f90 subgroup.f90 \
          quitdump.f90 dens.F90\
