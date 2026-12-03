@@ -57,13 +57,14 @@ subroutine write_infile(infile,logfile,evfile,dumpfile,iwritein,iprint)
  use nicil_sup,        only:write_options_nicil
  use metric,           only:write_options_metric
  use eos,              only:write_options_eos,ishock_heating
- use ptmass,           only:write_options_ptmass
+ use ptmass,           only:write_options_ptmass,isink_potential
+ use dem,              only:write_options_dem
  use ptmass_radiation, only:write_options_ptmass_radiation
  use cooling,          only:write_options_cooling
  use gravwaveutils,    only:write_options_gravitationalwaves
  use radiation_utils,  only:write_options_radiation
  use dim,              only:maxvxyzu,gravity,sink_radiation,gr,use_apr
- use part,             only:nptmass
+ use part,             only:nptmass,use_dem
  use boundary_dyn,     only:write_options_boundary
  use HIIRegion,        only:write_options_H2R
  use viscosity,        only:write_options_viscosity
@@ -120,6 +121,9 @@ subroutine write_infile(infile,logfile,evfile,dumpfile,iwritein,iprint)
 
  ! only write sink options if they are used, or if self-gravity is on
  if (nptmass > 0 .or. gravity) call write_options_ptmass(iwritein)
+
+ ! dem contact options, for dem particles or hard-surface sinks
+ if (use_dem .or. isink_potential == 2) call write_options_dem(iwritein)
 
  call write_options_externalforces(iwritein,iexternalforce)
 
@@ -300,6 +304,7 @@ subroutine read_options_from_db(db,nerr,logfile,dumpfile,evfile)
  use nicil_sup,        only:read_options_nicil
  use cooling,          only:read_options_cooling
  use ptmass,           only:read_options_ptmass
+ use dem,              only:read_options_dem
  use ptmass_radiation, only:read_options_ptmass_radiation
  use radiation_utils,  only:read_options_radiation
  use damping,          only:read_options_damping
@@ -342,6 +347,7 @@ subroutine read_options_from_db(db,nerr,logfile,dumpfile,evfile)
  if (compiled_with_mcfost) call read_options_mcfost(db,nerr)
 
  if (maxptmass > 0) call read_options_ptmass(db,nerr)
+ call read_options_dem(db,nerr)
  call read_options_externalforces(db,nerr,iexternalforce)
  call read_options_tree(db,nerr)
 

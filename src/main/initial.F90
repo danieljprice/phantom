@@ -327,6 +327,7 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  use growth_coala,   only:init_growth_coala
  use porosity,       only:init_porosity,init_filfac
  use eos,            only:init_eos,ieos,gmw,gamma
+ use dem,            only:init_dem
  use nicil,          only:nicil_initialise
  use nicil_sup,      only:use_consistent_gmw
  use dust_formation, only:init_nucleation,set_abundances
@@ -360,6 +361,9 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  !
  call init_eos(ieos,ierr)
  if (ierr /= 0) call fatal('initial','error initialising equation of state')
+
+ ! convert dem contact parameters to code units
+ call init_dem()
 
  ! initialise turbulence driving
  if (driving) then

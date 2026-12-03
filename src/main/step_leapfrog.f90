@@ -101,6 +101,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                           rad,drad,radprop,isdead_or_accreted,rho,&
                           iphase,iamtype,maxphase,igas,idust,mhd,&
                           iamboundary,get_ntypes,npartoftypetot,apr_level,&
+                          idem,massoftype,&
                           dustfrac,dustevol,ddustevol,eos_vars,alphaind,nptmass,&
                           dustprop,ddustprop,dustproppred,pxyzu,dens,metrics,ics,imu,&
                           filfac,filfacpred,mprev,filfacprev,&
@@ -110,6 +111,8 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                           pxyzu_ptmass,metrics_ptmass
  use part,           only:n_group,n_ingroup,n_sing,gtgrad,group_info,bin_info,nmatrix
  use part,           only:ibin,ibin_old,twas,iactive,ibin_wake
+ use part,           only:spinxyz,spinpred,dspindt,use_dem
+ use dem,            only:dem_predict_contacts,dem_commit_contacts,dem_radius,dem_inertia
  use part,           only:metricderivs,metricderivs_ptmass
  use deriv,          only:derivs
  use timestep,       only:dterr,bignumber,tolv
@@ -142,6 +145,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
  real,    intent(out)   :: dtnew
  integer            :: i,its,np,ntypes,itype,nwake,nvfloorp,nvfloorps,nvfloorc,ialphaloc
  real               :: timei,erri,errmax,v2i,errmaxmean,omega,errmax_prev
+ real               :: wi(3)
  real               :: vxi,vyi,vzi,eni,hdtsph
  real               :: alphaloci,source,tdecay1,hi,rhoi,ddenom,spsoundi,u0i
  integer            :: ierru0
@@ -178,6 +182,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
  call get_timings(t1,tcpu1)
  !$omp parallel do default(none) &
  !$omp shared(npart,xyzh,vxyzu,fxyzu,iphase,hdtsph,store_itype) &
+ !$omp shared(spinxyz,dspindt,use_dem) &
  !$omp shared(rad,drad,iH2R,pxyzu,dtsph) &
  !$omp shared(Bevol,dBevol,dustevol,ddustevol,use_dustfrac) &
  !$omp shared(dustprop,ddustprop,dustproppred,ufloor,icooling,Tfloor,rho) &
@@ -218,6 +223,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
              vxyzu(4,i) = relax_u_HIIR(vxyzu(4,i),xyzh(4,i),eos_vars(imu,i),dtsph)
           endif
        endif
+       if (use_dem) spinxyz(:,i) = spinxyz(:,i) + hdti*dspindt(:,i)
 
        !--floor the thermal energy if requested and required
        if (ufloor > 0. .and. icooling /= 9) then
@@ -297,6 +303,10 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
 
  timei = timei + dtsph
  nvfloorps  = 0
+!
+! predict the dem contact springs to the end of the step
+!
+ if (use_dem) call dem_predict_contacts(npart,dtsph)
 
 !----------------------------------------------------
 ! interpolation of SPH quantities needed in the SPH
@@ -313,6 +323,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
 !$omp shared(alphaind,alphamax,ialphaloc,metrics) &
 !$omp shared(eos_vars,ufloor,icooling,Tfloor) &
 !$omp shared(twas,timei) &
+!$omp shared(spinxyz,spinpred,dspindt,use_dem) &
 !$omp shared(rad,drad,radpred)&
 !$omp private(hi,rhoi,tdecay1,source,ddenom,hdti) &
 !$omp private(i,spsoundi,alphaloci,u0i,ierru0) &
@@ -338,7 +349,8 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
        !
        ! make prediction for h
        !
-       xyzh(4,i) = xyzh(4,i) - dtsph*(-xyzh(4,i)/3.)*divcurlv(1,i)
+       ! dem grains have fixed h
+       if (itype /= idem) xyzh(4,i) = xyzh(4,i) - dtsph*(-xyzh(4,i)/3.)*divcurlv(1,i)
        !
        ! make a prediction for v and u to the full step for use in the
        ! force evaluation. These have already been updated to the
@@ -364,6 +376,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
              vpred(4,i) = relax_u_HIIR(vpred(4,i),xyzh(4,i),eos_vars(imu,i),hdti)
           endif
        endif
+       if (use_dem) spinpred(:,i) = spinxyz(:,i) + hdti*dspindt(:,i)
 
        !--floor the thermal energy if requested and required
        if (ufloor > 0.) then
@@ -484,6 +497,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
     call get_timings(t1,tcpu1)
 !$omp parallel default(none) &
 !$omp shared(xyzh,vxyzu,vpred,fxyzu,npart,hdtsph,store_itype) &
+!$omp shared(spinxyz,spinpred,dspindt,use_dem,massoftype) &
 !$omp shared(pxyzu,ppred,iH2R) &
 !$omp shared(Bevol,dBevol,iphase,its,eos_vars) &
 !$omp shared(dustevol,ddustevol,use_dustfrac) &
@@ -496,7 +510,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
 !$omp shared(rad,radpred,drad)&
 !$omp private(i,vxi,vyi,vzi) &
 !$omp private(pxi,pyi,pzi,p2i) &
-!$omp private(erri,v2i,eni) &
+!$omp private(erri,v2i,eni,wi) &
 !$omp reduction(max:errmax) &
 !$omp reduction(+:np,v2mean,p2mean,nwake,nvfloorc) &
 !$omp firstprivate(itype)
@@ -528,6 +542,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                       vxyzu(4,i) = relax_u_HIIR(vxyzu(4,i),xyzh(4,i),eos_vars(imu,i),dti)
                    endif
                 endif
+                if (use_dem) spinxyz(:,i) = spinxyz(:,i) + dti*dspindt(:,i)
 
                 if (use_dustgrowth .and. itype==idust) dustprop(:,i) = dustprop(:,i) + dti*ddustprop(:,i)
                 if (itype==igas) then
@@ -555,6 +570,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                    vxyzu(:,i) = vxyzu(:,i) + hdti*fxyzu(:,i)
                 endif
              endif
+             if (use_dem) spinxyz(:,i) = spinxyz(:,i) + hdti*dspindt(:,i)
 
              !--floor the thermal energy if requested and required
              if (ufloor > 0.) then
@@ -607,6 +623,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                 pxyzu(2,i) = pyi
                 pxyzu(3,i) = pzi
                 pxyzu(4,i) = eni
+                if (use_dem) spinxyz(:,i) = spinxyz(:,i) + hdtsph*dspindt(:,i)
              else
                 vxi = vxyzu(1,i) + hdtsph*fxyzu(1,i)
                 vyi = vxyzu(2,i) + hdtsph*fxyzu(2,i)
@@ -619,6 +636,13 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                    endif
                 endif
                 erri = (vxi - vpred(1,i))**2 + (vyi - vpred(2,i))**2 + (vzi - vpred(3,i))**2
+                if (itype == idem) then
+                   ! error in the dem grain surface speed R*J/I
+                   wi = spinxyz(:,i) + hdtsph*dspindt(:,i)
+                   erri = erri + dot_product(wi - spinpred(:,i),wi - spinpred(:,i)) &
+                          *(dem_radius(xyzh(4,i))/dem_inertia(massoftype(idem),dem_radius(xyzh(4,i))))**2
+                   spinxyz(:,i) = wi
+                endif
                 errmax = max(errmax,erri)
 
                 v2i    = vxi*vxi + vyi*vyi + vzi*vzi
@@ -674,6 +698,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
 !$omp private(i) &
 !$omp shared(npart,hdtsph,omega)&
 !$omp shared(store_itype,vxyzu,fxyzu,vpred,iphase) &
+!$omp shared(spinxyz,spinpred,dspindt,use_dem) &
 !$omp shared(Bevol,dBevol,Bpred,pxyzu,ppred) &
 !$omp shared(dustprop,ddustprop,dustproppred,use_dustfrac,dustevol,dustpred,ddustevol) &
 !$omp shared(filfac,filfacpred,use_porosity) &
@@ -691,6 +716,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                 else
                    call update_prediction(vpred(:,i),vxyzu(:,i),omega)
                 endif
+                if (use_dem) spinpred(:,i) = spinxyz(:,i)
                 if (use_dustgrowth) dustproppred(:,i) = dustprop(:,i)
                 if (use_porosity) filfacpred(i) = filfac(i)
                 if (mhd)          Bpred(:,i)  = Bevol(:,i)
@@ -703,14 +729,16 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
              else
                 call update_prediction(vpred(:,i),vxyzu(:,i),omega)
              endif
+             if (use_dem) spinpred(:,i) = spinxyz(:,i)
              if (use_dustgrowth) dustproppred(:,i) = dustprop(:,i)
              if (use_porosity) filfacpred(i) = filfac(i)
              if (mhd)          Bpred(:,i)  = Bevol(:,i)
              if (use_dustfrac) dustpred(:,i) = dustevol(:,i)
              if (do_radiation) radpred(:,i) = rad(:,i)
              !
-             ! shift v back to the half step
+             ! shift v (and dem spin) back to the half step
              !
+             if (use_dem) spinxyz(:,i) = spinxyz(:,i) - hdtsph*dspindt(:,i)
              if (gr) then
                 pxyzu(:,i) = pxyzu(:,i) - hdtsph*fxyzu(:,i)
              else
@@ -760,6 +788,17 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
        print *, "end of iteration", maxval(vxyzu(4,:)), minval(vxyzu(4,:))
     endif
  enddo iterations
+
+ !
+ ! correct the dem contact springs with the rates from the last force evaluation
+ !
+ if (use_dem) then
+    if (ind_timesteps) then
+       call dem_commit_contacts(npart,dtsph,ibin_dts)
+    else
+       call dem_commit_contacts(npart,dtsph)
+    endif
+ endif
 
  !
  ! 2nd ptmass kick (no need to predict vel ptmass as they are not coupled to any vel dep force)

@@ -75,6 +75,8 @@ subroutine compute_energies(t)
                           nden_nimhd,eta_nimhd,iion,ndustsmall,graindens,grainsize,&
                           iamdust,ndusttypes,rad,iradxi,gtgrad,group_info,bin_info,n_group
  use part,           only:pxyzu,fxyzu,fext,apr_level,aprmassoftype,pxyzu_ptmass
+ use part,           only:idem,spinxyz
+ use dem,            only:dem_radius,dem_inertia
  use gravwaveutils,  only:calculate_strain,calc_gravitwaves
  use centreofmass,   only:get_centreofmass_accel
  use eos,            only:polyk,gamma,eos_is_non_ideal,eos_outputs_gasP
@@ -178,7 +180,7 @@ subroutine compute_energies(t)
 !$omp shared(Bevol,divcurlB,iphase,poten,dustfrac,use_dustfrac) &
 !$omp shared(use_ohm,use_hall,use_ambi,nden_nimhd,eta_nimhd,eta_constant) &
 !$omp shared(ev_data,np_rho,erot_com,calc_erot,gas_only,track_mass) &
-!$omp shared(calc_gravitwaves,use_sinktree) &
+!$omp shared(calc_gravitwaves,use_sinktree,spinxyz) &
 !$omp shared(iev_erad,iev_rho,iev_dt,iev_entrop,iev_rhop,iev_alpha) &
 !$omp shared(iev_B,iev_divB,iev_hdivB,iev_beta,iev_temp,iev_etao,iev_etah) &
 !$omp shared(iev_etaa,iev_vel,iev_vhall,iev_vion,iev_n) &
@@ -288,6 +290,8 @@ subroutine compute_energies(t)
           v2i   = vxi*vxi + vyi*vyi + vzi*vzi
           ekini = pmassi*v2i
        endif
+       ! spin kinetic energy of dem grains, J^2/I (halved with ekini below)
+       if (itype==idem) ekini = ekini + dot_product(spinxyz(:,i),spinxyz(:,i))/dem_inertia(pmassi,dem_radius(hi))
 
        if (was_not_accreted) then
           ! total mass
@@ -302,6 +306,12 @@ subroutine compute_energies(t)
           angx = angx + pmassi*(yi*pzi - zi*pyi)
           angy = angy + pmassi*(zi*pxi - xi*pzi)
           angz = angz + pmassi*(xi*pyi - yi*pxi)
+          if (itype==idem) then
+             ! spin angular momentum of dem grains
+             angx = angx + spinxyz(1,i)
+             angy = angy + spinxyz(2,i)
+             angz = angz + spinxyz(3,i)
+          endif
 
           ! kinetic energy & rms velocity
           ekin = ekin + ekini

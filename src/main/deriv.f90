@@ -87,7 +87,9 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
  use ptmass_radiation, only:get_dust_temperature
  use timing,         only:get_timings
  use forces,         only:force
- use part,           only:mhd,gradh,alphaind,iradxi,ifluxx,ifluxy,ifluxz,ithick,metricderivs
+ use part,           only:mhd,gradh,alphaind,iradxi,ifluxx,ifluxy,ifluxz,ithick,metricderivs,&
+                          use_dem,icontact,allocate_dem_contacts
+ use dem,            only:dem_friction_on
  use derivutils,     only:do_timing
  use cons2prim,      only:cons2primall,cons2prim_everything
  use metric_tools,   only:init_metric,metric_is_time_dependent
@@ -169,7 +171,8 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
 ! calculate density by direct summation
 !
 
- if (icall==1) then
+ ! dem grains need no density
+ if (icall==1 .and. .not.use_dem) then
     ! coordinate acceleration for the Cullen & Dehnen shock detector in GR
     if (gr .and. nalpha >= 2) call get_coord_accel_all(npart,xyzh,vxyzu,fxyzu,fext,dens,eos_vars,metrics)
     call densityiterate(1,npart,nactive,xyzh,vxyzu,divcurlv,divcurlB,Bevol,&
@@ -196,10 +199,12 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
     call do_timing('HII_region',tlast,tcpulast)
  endif
 
- if (gr) then
-    call cons2primall(npart,xyzh,metrics,pxyzu,vxyzu,dens,eos_vars,dvdx,alphaind)
- else
-    call cons2prim_everything(npart,xyzh,vxyzu,dvdx,rad,eos_vars,radprop,Bevol,Bxyz,dustevol,dustfrac,alphaind)
+ if (.not.use_dem) then
+    if (gr) then
+       call cons2primall(npart,xyzh,metrics,pxyzu,vxyzu,dens,eos_vars,dvdx,alphaind)
+    else
+       call cons2prim_everything(npart,xyzh,vxyzu,dvdx,rad,eos_vars,radprop,Bevol,Bxyz,dustevol,dustfrac,alphaind)
+    endif
  endif
  call do_timing('cons2prim',tlast,tcpulast)
 
@@ -226,6 +231,13 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
  !
  stressmax = 0.
  if (sinks_have_heating(nptmass,xyzmh_ptmass)) call ptmass_calc_enclosed_mass(nptmass,npart,xyzh)
+ !
+ ! allocate the dem contact history when friction is first used
+ !
+ if (use_dem .and. dem_friction_on() .and. .not.allocated(icontact)) then
+    if (mpi) call fatal('derivs','DEM friction (mu_s > 0) is not supported with MPI')
+    call allocate_dem_contacts
+ endif
  call force(icall,npart,xyzh,vxyzu,fxyzu,divcurlv,divcurlB,Bevol,dBevol,&
             rad,drad,radprop,dustprop,dustgasprop,Vrel_disp,dustfrac,ddustevol,fext,fxyz_drag,&
             ipart_rhomax,dt,stressmax,eos_vars,dens,metrics,apr_level)
@@ -286,12 +298,13 @@ subroutine get_derivs_global(tused,dt_new,dt,icall)
  use part,         only:npart,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
                         Bevol,dBevol,rad,drad,radprop,dustprop,ddustprop,filfac,&
                         dustfrac,ddustevol,eos_vars,pxyzu,dens,metrics,dustevol,gr,&
-                        apr_level,sync_aprmassoftype,itlastrad
+                        apr_level,sync_aprmassoftype,itlastrad,spinxyz,spinpred,use_dem
  use timing,       only:printused,getused
  use io,           only:id,master
  use dim,          only:do_radiation
  use cons2prim,    only:prim2consall
  use metric_tools, only:init_metric
+ use dem,          only:dem_commit_contacts
  real(kind=4), intent(out), optional :: tused
  real,         intent(out), optional :: dt_new
  real,         intent(in),  optional :: dt  ! optional argument needed to test implicit radiation routine
@@ -320,10 +333,16 @@ subroutine get_derivs_global(tused,dt_new,dt,icall)
  ! implicit radiation integrates each particle from its last update: make that one dt ago
  if (do_radiation .and. dti > 0.) radprop(itlastrad,1:npart) = time - dti
 
+ ! the force uses the predicted dem spin
+ if (use_dem) spinpred(:,1:npart) = spinxyz(:,1:npart)
+
  ! evaluate derivatives
  call derivs(icalli,npart,npart,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,Bevol,dBevol,&
              rad,drad,radprop,dustprop,ddustprop,dustevol,ddustevol,filfac,dustfrac,&
              eos_vars,time,dti,dtnew,pxyzu,dens,metrics,apr_level)
+
+ ! store the dem contacts and their spring rates found by this evaluation
+ if (use_dem) call dem_commit_contacts(npart,0.)
 
  call getused(t2)
  if (id==master .and. present(tused)) call printused(t1)

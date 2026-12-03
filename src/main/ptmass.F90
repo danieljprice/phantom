@@ -343,7 +343,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
                           fgr_ptmass
  use extern_gr,      only:get_grforce
  use timestep,       only:C_force,bignumber,dtf_gr_ptmass_min
- use dem,            only:get_ssdem_force
+ use dem,            only:get_ssdem_force,dem_inertia
  integer, intent(in)  :: nptmass
  integer, intent(in)  :: iexternalforce
  real,    intent(in)  :: xyzmh_ptmass(nsinkproperties,nptmass)
@@ -366,6 +366,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  real    :: xyzhi(4),vxyz(3),densi,pri,uui,fstar(3)
  real    :: J2i,rsinki,shati(3)
  real    :: J2j,rsinkj,shatj(3)
+ real    :: wi(3),wj(3),dv(3),dr(3),fdem(3)
  integer :: k,l,i,j,gidi,gidj,compi
  logical :: extrap,calc_gr,do_recompute_gr
 
@@ -422,7 +423,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  !$omp private(fxi,fyi,fzi,phii,dsx,dsy,dsz) &
  !$omp private(fextx,fexty,fextz,phiext) &
  !$omp private(q2i,qi,psoft,fsoft) &
- !$omp private(fterm,pterm,J2i,J2j,shati,shatj,rsinki,rsinkj) &
+ !$omp private(fterm,pterm,J2i,J2j,shati,shatj,rsinki,rsinkj,wi,wj,dv,dr,fdem) &
  !$omp firstprivate(gidi,gidj)&
  !$omp reduction(min:dtsinksink) &
  !$omp reduction(+:phitot,merge_n)
@@ -518,9 +519,19 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
           pterm = -ddr
           phii  = phii + pmassj*pterm    ! potential (GM/r)
 
-          if (isink_potential==2) call get_ssdem_force(xyzmh_ptmass(iReff,i),xyzmh_ptmass(iReff,j),&
-                                       pmassi,pmassj,ddr,dx,dy,dz,fxi,fyi,fzi,vxyz_ptmass(1:3,i),vxyz_ptmass(1:3,j),&
-                                       xyzmh_ptmass(ispinx:ispinz,i),xyzmh_ptmass(ispinx:ispinz,j),dtsinksink)
+          if (isink_potential==2) then
+             ! hard-surface contact; sink spin is angular momentum, so convert to angular velocity
+             wi = xyzmh_ptmass(ispinx:ispinz,i)/dem_inertia(pmassi,xyzmh_ptmass(iReff,i))
+             wj = xyzmh_ptmass(ispinx:ispinz,j)/dem_inertia(pmassj,xyzmh_ptmass(iReff,j))
+             dv = vxyz_ptmass(1:3,i) - vxyz_ptmass(1:3,j)
+             dr = (/dx,dy,dz/)
+             fdem = 0.
+             call get_ssdem_force(xyzmh_ptmass(iReff,i),xyzmh_ptmass(iReff,j),pmassi,pmassj,ddr,dr,&
+                                  fdem,dv,wi,wj,dtsinksink)
+             fxi = fxi + fdem(1)
+             fyi = fyi + fdem(2)
+             fzi = fzi + fdem(3)
+          endif
 
           ! additional acceleration due to oblateness of sink particles j and i
           if (abs(J2j) > 0.) then
@@ -2600,18 +2611,10 @@ subroutine write_options_ptmass(iunit)
  use infile_utils, only:write_inopt
  use subgroup,     only:r_neigh
  use dim,          only:use_sinktree
- use dem,          only:kn_cgs,epsilon_n_dem,ct_dem,kt_cgs,coh_gap_max_cgs
  integer, intent(in) :: iunit
 
  write(iunit,"(/,a)") '# options controlling sink particles'
  call write_inopt(isink_potential,'isink_potential','sink potential (0=1/r,1=surf,2=dem)',iunit)
- if (isink_potential == 2) then
-    call write_inopt(kn_cgs,'kn_cgs','DEM normal spring constant (g/s^2 per cm overlap)',iunit)
-    call write_inopt(epsilon_n_dem,'epsilon_n_dem','DEM normal coefficient of restitution [0=inelastic,1=elastic]',iunit)
-    call write_inopt(ct_dem,'ct_dem','DEM tangential damping coefficient',iunit)
-    call write_inopt(kt_cgs,'kt_cgs','DEM tensile spring constant (g/s^2 per cm gap; 0=off)',iunit)
-    call write_inopt(coh_gap_max_cgs,'coh_gap_max_cgs','max surface gap for DEM bond (cm; 0=1% of R_i+R_j)',iunit)
- endif
  if (gravity) then
     call write_inopt(icreate_sinks,'icreate_sinks','allow automatic sink particle creation',iunit)
     if (icreate_sinks > 0) then
@@ -2659,18 +2662,12 @@ subroutine read_options_ptmass(db,nerr)
  use subgroup,     only:r_neigh
  use dim,          only:use_sinktree
  use infile_utils, only:inopts,read_inopt
- use dem,          only:kn_cgs,epsilon_n_dem,ct_dem,kt_cgs,coh_gap_max_cgs,dem_cohesion_summary
  type(inopts), intent(inout) :: db(:)
  integer,      intent(inout) :: nerr
  character(len=*), parameter :: label = 'read_infile'
 
  call read_inopt(icreate_sinks,'icreate_sinks',db,errcount=nerr,min=0,max=2,default=icreate_sinks)
  call read_inopt(isink_potential,'isink_potential',db,errcount=nerr,min=0,max=2,default=isink_potential)
- call read_inopt(kn_cgs,'kn_cgs',db,errcount=nerr,min=0.,default=kn_cgs)
- call read_inopt(epsilon_n_dem,'epsilon_n_dem',db,errcount=nerr,min=0.,max=1.,default=epsilon_n_dem)
- call read_inopt(ct_dem,'ct_dem',db,errcount=nerr,min=0.,default=ct_dem)
- call read_inopt(kt_cgs,'kt_cgs',db,errcount=nerr,min=0.,default=kt_cgs)
- call read_inopt(coh_gap_max_cgs,'coh_gap_max_cgs',db,errcount=nerr,min=0.,default=coh_gap_max_cgs)
  call read_inopt(rho_crit_cgs,'rho_crit_cgs',db,errcount=nerr,min=0.,default=rho_crit_cgs)
  call read_inopt(r_crit,'r_crit',db,errcount=nerr,min=0.,default=r_crit)
  call read_inopt(h_acc,'h_acc',db,errcount=nerr,min=0.,default=h_acc)
@@ -2698,8 +2695,6 @@ subroutine read_options_ptmass(db,nerr)
  if (f_crit_override > 0.) l_crit_override = .true.
 
  if (icreate_sinks==1 .and. r_merge_uncond < 2.0*h_acc) call warning(label,'Strongly suggest r_merge_uncond >= 2.0*h_acc')
-
- if (isink_potential == 2) call dem_cohesion_summary
 
 end subroutine read_options_ptmass
 

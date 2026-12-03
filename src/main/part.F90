@@ -65,6 +65,26 @@ module part
  integer(kind=8), allocatable :: iorig(:)
  integer(kind=8), allocatable :: iseed_sink(:)
 !
+!--dem grain spin angular momentum, its prediction to the end of the step and
+!  its rate of change (the torque), as for the spin of sink particles
+!
+ logical :: use_dem = .false.   ! true if there are dem particles (set in check_setup)
+ real, allocatable :: spinxyz(:,:)
+ real, allocatable :: spinpred(:,:)
+ real, allocatable :: dspindt(:,:)
+ character(len=*), parameter :: spin_label(3) = (/'spinx','spiny','spinz'/)
+!
+!--dem contact history for friction: partner IDs (iorig), spring
+!  displacements (tangential 1:3, rolling 4:6, twisting 7:9) and their
+!  rates of each contact, and the trial (_new) values built by the force
+!  evaluation, with the rate each contact had at the start of the step
+!  (dxcontact_old). Allocated only when friction is on.
+!
+ integer, parameter :: maxcontact = 16, ncontactvars = 9
+ integer(kind=8), allocatable :: icontact(:,:),icontact_new(:,:)
+ real,            allocatable :: xcontact(:,:,:),dxcontact(:,:,:)
+ real,            allocatable :: xcontact_new(:,:,:),dxcontact_new(:,:,:),dxcontact_old(:,:,:)
+!
 !--storage of dust properties
 !
  real :: grainsize(maxdusttypes)
@@ -421,7 +441,8 @@ module part
  integer, parameter :: ipartbufsize = 142 + 6*maxdustsmall + 2*maxdusttypes &
                                     + max(nabundances,krome_nmols) &
                                     + 3 + n_nden_phantom & ! Bxyz, nden_nimhd
-                                    + 6  ! Stamatellos cooling stores
+                                    + 6 & ! Stamatellos cooling stores
+                                    + 9    ! dem spin, predicted spin and spin derivative
 
  real            :: hfact,Bextx,Bexty,Bextz,tolh
  integer         :: npart
@@ -443,6 +464,7 @@ module part
 !         are not saved)
 !
  integer, parameter :: igas        = 1
+ integer, parameter :: idem        = 2
  integer, parameter :: iboundary   = 3
  integer, parameter :: istar       = 4
  integer, parameter :: idarkmatter = 5
@@ -456,7 +478,7 @@ module part
  logical            :: set_boundaries_to_active = .true.
  integer :: i
  character(len=7), dimension(maxtypes), parameter :: &
-   labeltype = (/'gas    ','empty  ','bound  ','star   ','darkm  ','bulge  ', &
+   labeltype = (/'gas    ','dem    ','bound  ','star   ','darkm  ','bulge  ', &
                  ('dust   ', i=idust,idustlast),&
                  ('dustbnd',i=idustbound,idustboundl)/)
 !
@@ -488,6 +510,9 @@ subroutine allocate_part
  call allocate_array('apr_level',apr_level,maxp_apr)
  call allocate_array('Bxyz', Bxyz, 3, maxmhd)
  call allocate_array('iorig', iorig, maxp)
+ call allocate_array('spinxyz',spinxyz,3,maxp)
+ call allocate_array('spinpred',spinpred,3,maxp)
+ call allocate_array('dspindt',dspindt,3,maxp)
  call allocate_array('iseed_sink', iseed_sink, maxp*merge(1,0,inject_parts))
  call allocate_array('dustprop', dustprop, 2, maxp_growth)
  call allocate_array('dustgasprop', dustgasprop, 4, maxp_growth)
@@ -590,6 +615,16 @@ subroutine deallocate_part
  if (allocated(Bevol))    deallocate(Bevol)
  if (allocated(Bxyz))     deallocate(Bxyz)
  if (allocated(iorig))    deallocate(iorig)
+ if (allocated(spinxyz))        deallocate(spinxyz)
+ if (allocated(spinpred))       deallocate(spinpred)
+ if (allocated(dspindt))        deallocate(dspindt)
+ if (allocated(icontact))       deallocate(icontact)
+ if (allocated(icontact_new))   deallocate(icontact_new)
+ if (allocated(xcontact))       deallocate(xcontact)
+ if (allocated(dxcontact))      deallocate(dxcontact)
+ if (allocated(xcontact_new))   deallocate(xcontact_new)
+ if (allocated(dxcontact_new))  deallocate(dxcontact_new)
+ if (allocated(dxcontact_old))  deallocate(dxcontact_old)
  if (allocated(iseed_sink))   deallocate(iseed_sink)
  if (allocated(dustprop))     deallocate(dustprop)
  if (allocated(dustgasprop))  deallocate(dustgasprop)
@@ -769,6 +804,9 @@ subroutine init_part
  enddo
 !$omp end parallel do
  norig = int(nprocs,kind=8)*maxp
+ spinxyz(:,:)  = 0.
+ spinpred(:,:) = 0.
+ dspindt(:,:)  = 0.
 
 end subroutine init_part
 
@@ -786,6 +824,57 @@ integer(kind=8) function new_iorig()
  norig = norig + nprocs
 
 end function new_iorig
+
+!----------------------------------------------------------------
+!+
+!  allocate the dem contact history, once, when friction
+!  is first used
+!+
+!----------------------------------------------------------------
+subroutine allocate_dem_contacts
+ use allocutils, only:allocate_array
+
+ if (allocated(icontact)) return
+ call allocate_array('icontact',icontact,maxcontact,maxp)
+ call allocate_array('icontact_new',icontact_new,maxcontact,maxp)
+ call allocate_array('xcontact',xcontact,ncontactvars,maxcontact,maxp)
+ call allocate_array('dxcontact',dxcontact,ncontactvars,maxcontact,maxp)
+ call allocate_array('xcontact_new',xcontact_new,ncontactvars,maxcontact,maxp)
+ call allocate_array('dxcontact_new',dxcontact_new,ncontactvars,maxcontact,maxp)
+ call allocate_array('dxcontact_old',dxcontact_old,ncontactvars,maxcontact,maxp)
+ icontact      = 0
+ icontact_new  = 0
+ xcontact      = 0.
+ dxcontact     = 0.
+ xcontact_new  = 0.
+ dxcontact_new = 0.
+ dxcontact_old = 0.
+
+end subroutine allocate_dem_contacts
+
+!----------------------------------------------------------------
+!+
+!  copy the dem spin and contact history of a particle
+!+
+!----------------------------------------------------------------
+subroutine copy_dem_particle(src,dst)
+ integer, intent(in) :: src,dst
+
+ if (.not.use_dem) return
+ spinxyz(:,dst)  = spinxyz(:,src)
+ spinpred(:,dst) = spinpred(:,src)
+ dspindt(:,dst)  = dspindt(:,src)
+ if (allocated(icontact)) then
+    icontact(:,dst)        = icontact(:,src)
+    icontact_new(:,dst)    = icontact_new(:,src)
+    xcontact(:,:,dst)      = xcontact(:,:,src)
+    dxcontact(:,:,dst)     = dxcontact(:,:,src)
+    xcontact_new(:,:,dst)  = xcontact_new(:,:,src)
+    dxcontact_new(:,:,dst) = dxcontact_new(:,:,src)
+    dxcontact_old(:,:,dst) = dxcontact_old(:,:,src)
+ endif
+
+end subroutine copy_dem_particle
 
 !----------------------------------------------------------------
 !+
@@ -1441,6 +1530,7 @@ subroutine copy_particle(src,dst,new_part)
     iorig(dst) = iorig(src) ! we are moving the particle within the list; maintain ID
  endif
  if (size(iseed_sink) > 0) iseed_sink(dst) = iseed_sink(src)
+ call copy_dem_particle(src,dst)
 
 end subroutine copy_particle
 
@@ -1555,6 +1645,7 @@ subroutine copy_particle_all(src,dst,new_part)
     iorig(dst) = iorig(src) ! we are moving the particle within the list; maintain ID
  endif
  if (size(iseed_sink) > 0) iseed_sink(dst) = iseed_sink(src)
+ call copy_dem_particle(src,dst)
 
 end subroutine copy_particle_all
 
@@ -1925,6 +2016,11 @@ subroutine fill_sendbuf(i,xtemp,nbuf)
     call fill_buffer(xtemp,iorig(i),nbuf)
     if (size(iseed_sink) > 0) call fill_buffer(xtemp,iseed_sink(i),nbuf)
     if (use_apr) call fill_buffer(xtemp,apr_level(i),nbuf)
+    if (use_dem) then
+       call fill_buffer(xtemp,spinxyz(:,i),nbuf)
+       call fill_buffer(xtemp,spinpred(:,i),nbuf)
+       call fill_buffer(xtemp,dspindt(:,i),nbuf)
+    endif
  endif
  if (nbuf > ipartbufsize) call fatal('fill_sendbuf','error: send buffer size overflow',var='nbuf',ival=nbuf)
 
@@ -2038,6 +2134,11 @@ subroutine unfill_buffer(ipart,xbuf)
  iorig(ipart)           = nint(unfill_buf(xbuf,j),kind=8)
  if (size(iseed_sink) > 0) iseed_sink(ipart) = nint(unfill_buf(xbuf,j),kind=8)
  if (use_apr) apr_level(ipart) = nint(unfill_buf(xbuf,j),kind=kind(apr_level))
+ if (use_dem) then
+    spinxyz(:,ipart)  = unfill_buf(xbuf,j,3)
+    spinpred(:,ipart) = unfill_buf(xbuf,j,3)
+    dspindt(:,ipart)  = unfill_buf(xbuf,j,3)
+ endif
 
 !--just to be on the safe side, set other things to zero
  if (mhd) then

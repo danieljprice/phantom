@@ -62,6 +62,8 @@ subroutine check_setup(nerror,nwarn,restart)
  use physcon,         only:au,solarm
  use dust,            only:drag_implicit
  use inject,          only:inject_type
+ use part,            only:idem,use_dem
+ use mpiutils,        only:reduceall_mpi
  integer, intent(out) :: nerror,nwarn
  logical, intent(in), optional :: restart
  integer      :: i,nbad,itype,iu,ndead
@@ -93,6 +95,7 @@ subroutine check_setup(nerror,nwarn,restart)
     print*,'ERROR: npartoftype -ve: ',npartoftype(:)
     nerror = nerror + 1
  endif
+ use_dem = (reduceall_mpi('+',npartoftype(idem)) > 0)
  if (sum(npartoftype) > maxp) then
     print*,'ERROR: sum(npartoftype) > maxp ',sum(npartoftype(:))
     nerror = nerror + 1
