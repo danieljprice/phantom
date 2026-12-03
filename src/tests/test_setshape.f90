@@ -44,6 +44,7 @@ subroutine test_setshape(ntests,npass)
  do ishape=0,nshape_opts
     call test_fill_shape(ntests,npass,ishape,cubefile)
  enddo
+ call test_sphere_exactN(ntests,npass)
  call barrier_mpi()
  if (id==master) then
     open(newunit=iu,file=cubefile,status='old')
@@ -171,6 +172,34 @@ subroutine test_fill_shape(ntests,npass,ishape,cubefile)
  call update_test_scores(ntests,nfail,npass)
 
 end subroutine test_fill_shape
+
+!-----------------------------------------------------------------------
+!+
+!   set_sphere iterating to the requested number of particles counts
+!   the particles on all MPI tasks
+!+
+!-----------------------------------------------------------------------
+subroutine test_sphere_exactN(ntests,npass)
+ use spherical, only:set_sphere
+ use mpidomain, only:i_belong
+ use mpiutils,  only:reduceall_mpi
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: np = 4000
+ real    :: xyzh(4,2*np),psep
+ integer :: npart,nfail(2)
+ integer(kind=8) :: nptot
+
+ npart = 0
+ nptot = 0
+ psep  = 0.1
+ call set_sphere('closepacked',0,0,0.,1.,psep,1.2,npart,xyzh,nptot,&
+                 exactN=.true.,np_requested=np,mask=i_belong,verbose=.false.)
+ nfail = 0
+ call checkval(int(reduceall_mpi('+',npart)),int(nptot),0,nfail(1),'nptot from set_sphere with exactN')
+ call checkval(real(nptot),real(np),2.4e-2,nfail(2),'np from set_sphere with exactN')
+ call update_test_scores(ntests,nfail,npass)
+
+end subroutine test_sphere_exactN
 
 !-----------------------------------------------------------------------
 !+
