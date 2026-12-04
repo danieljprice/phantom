@@ -8,7 +8,8 @@ module linalg
 !
 ! module containing utility routines for linear algebra
 !
-! :References: van der Horst (1992), SIAM J. Sci. Stat. Comput. 13, 1384
+! :References: van der Horst (1992), SIAM J. Sci. Stat. Comput. 13, 1384;
+!   Golub & Van Loan (2013), Matrix Computations, 4th ed., section 8.5
 !
 ! :Owner: Daniel Price
 !
@@ -19,6 +20,7 @@ module linalg
  implicit none
 
  public :: get_Ax_interface,solve_bicgstab,inverse
+ public :: get_eigenvectors,get_inertia_tensor
 
  abstract interface
   function get_Ax_interface(n, x) result(Ax)
@@ -215,5 +217,85 @@ subroutine bicgstab_step(n,x,get_Ax_i,r,r0_tilde,p,v,rho_old,alpha,omega)
  rho_old = rho
 
 end subroutine bicgstab_step
+
+!-----------------------------------------------------------------------
+!+
+!  eigenvalues (ascending) and eigenvectors (columns of evec) of a
+!  symmetric 3x3 matrix by cyclic Jacobi rotations (Jacobi 1846),
+!  each a 2x2 symmetric Schur decomposition, B = J^T B J, that zeroes
+!  one off-diagonal element (Golub & Van Loan 2013, algorithm 8.5.3)
+!+
+!-----------------------------------------------------------------------
+subroutine get_eigenvectors(a,eval,evec)
+ real, intent(in)  :: a(3,3)
+ real, intent(out) :: eval(3),evec(3,3)
+ real    :: b(3,3),theta,t,c,sn,g(3),offdiag
+ integer :: isweep,p,q,k
+ integer, parameter :: maxsweep = 50
+
+ b = a
+ evec = 0.
+ do k=1,3
+    evec(k,k) = 1.
+ enddo
+ do isweep=1,maxsweep
+    offdiag = abs(b(1,2)) + abs(b(1,3)) + abs(b(2,3))
+    if (offdiag <= epsilon(offdiag)*(abs(b(1,1)) + abs(b(2,2)) + abs(b(3,3)))) exit
+    do p=1,2
+       do q=p+1,3
+          if (abs(b(p,q)) <= tiny(b)) cycle
+          ! rotation J in the p-q plane, J_pp = J_qq = c, J_pq = -J_qp = s,
+          ! taking the smaller root t = tan(angle) for stability
+          theta = 0.5*(b(q,q) - b(p,p))/b(p,q)
+          t  = sign(1.,theta)/(abs(theta) + sqrt(theta**2 + 1.))
+          c  = 1./sqrt(t**2 + 1.)
+          sn = t*c
+          g = b(:,p)
+          b(:,p) = c*g - sn*b(:,q)
+          b(:,q) = sn*g + c*b(:,q)
+          g = b(p,:)
+          b(p,:) = c*g - sn*b(q,:)
+          b(q,:) = sn*g + c*b(q,:)
+          g = evec(:,p)
+          evec(:,p) = c*g - sn*evec(:,q)
+          evec(:,q) = sn*g + c*evec(:,q)
+       enddo
+    enddo
+ enddo
+ eval = (/b(1,1),b(2,2),b(3,3)/)
+ ! sort in ascending order
+ do p=1,2
+    k = p - 1 + minloc(eval(p:3),dim=1)
+    if (k /= p) then
+       eval((/p,k/)) = eval((/k,p/))
+       evec(:,(/p,k/)) = evec(:,(/k,p/))
+    endif
+ enddo
+
+end subroutine get_eigenvectors
+
+!-----------------------------------------------------------------------
+!+
+!  inertia tensor I_jk = sum m (r^2 delta_jk - x_j x_k) of n particles
+!  of equal mass pmass about the point x0
+!+
+!-----------------------------------------------------------------------
+subroutine get_inertia_tensor(n,xyz,pmass,x0,inertia)
+ integer, intent(in)  :: n
+ real,    intent(in)  :: xyz(:,:),pmass,x0(3)
+ real,    intent(out) :: inertia(3,3)
+ real    :: dx(3)
+ integer :: i,k
+
+ inertia = 0.
+ do i=1,n
+    dx = xyz(1:3,i) - x0
+    do k=1,3
+       inertia(:,k) = inertia(:,k) - pmass*dx*dx(k)
+       inertia(k,k) = inertia(k,k) + pmass*dot_product(dx,dx)
+    enddo
+ enddo
+
+end subroutine get_inertia_tensor
 
 end module linalg

@@ -17,8 +17,8 @@ module analysis
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: centreofmass, extern_gwinspiral, io, part, physcon,
-!   prompting, readwrite_dumps, units
+! :Dependencies: centreofmass, extern_gwinspiral, io, linalg, part,
+!   physcon, prompting, readwrite_dumps, units
 !
  use io,              only:fatal
  use part,            only:rho
@@ -42,7 +42,7 @@ module analysis
  character(len=200), private :: fileout,analysis_opt(nana_opts)
  !
  private :: trace_com,calculate_TW,calculate_I,calculate_midplane_profile
- private :: get_momentofinertia,jacobi
+ private :: get_momentofinertia
  public  :: do_analysis
 
  private
@@ -505,6 +505,7 @@ end subroutine calculate_midplane_profile
 !+
 !-----------------------------------------------------------------------
 subroutine get_momentofinertia(xyzh,npart,npartused,principle,evectors,particlemass,rmax)
+ use linalg, only:get_eigenvectors
  integer, intent(in)  :: npart
  integer, intent(out) :: npartused
  real,    intent(in)  :: xyzh(:,:)
@@ -543,130 +544,8 @@ subroutine get_momentofinertia(xyzh,npart,npartused,principle,evectors,particlem
  inertia      = inertia*particlemass
  !
  !--Find the eigenvectors
- !  note: i is a dummy out-integer that we don't care about
- call jacobi(inertia,3,3,principle,evectors,i)
+ call get_eigenvectors(inertia,principle,evectors)
  !
 end subroutine get_momentofinertia
-!-----------------------------------------------------------------------
-!+
-! Calculates the Jacobian
-! Source: http://www.fing.edu.uy/if/cursos/fiscomp/extras/numrec/book/f11.pdf
-!+
-!-----------------------------------------------------------------------
-subroutine jacobi(a,n,np,d,v,nrot)
- integer, intent(in)    :: n,np
- integer, intent(out)   :: nrot
- real,    intent(inout) :: a(np,np)
- real,    intent(out)   :: d(np),v(np,np)
- integer, parameter :: nmax = 500
-!
-! Computes all eigenvalues and eigenvectors of a real symmetric matrix, a,
-! whichisofsize n by n, stored in a physical np by np array.
-! On output, elements of a above the diagonal are destroyed.
-! d returns the eigenvalues of a in its first n elements.
-! v is a matrix with the same logical  and  physical  dimensions  as a,
-! whose  columns  contain,  on  output,  the  normalized eigenvectors of a.
-! nrot returns the number  of Jacobi rotations that were required.
-!
- integer :: i,ip,iq,j
- real :: c,g,h,s,sm,t,tau,theta,tresh,b(NMAX),z(NMAX)
- do 12, ip=1,n  !Initialize  to  the  identity  matrix.
-    do 11, iq=1,n
-       v(ip,iq)=0.
-11  enddo
-    v(ip,ip)=1.
-12 enddo
- do 13, ip=1,n
-    b(ip)=a(ip,ip)
-!Initialize b and d to the diagonal of a.
-    d(ip)=b(ip)
-    z(ip)=0.
-!This  vector  will  accumulate  terms  of  the  form tapq as  in equation  (11.1.14).
-13 enddo
-
- nrot=0
- do 24,i=1,50
-    sm=0.
-    do 15,ip=1,n-1
-!Sum  off-diagonal elements.
-       do 14,iq=ip+1,n
-          sm=sm+abs(a(ip,iq))
-14     enddo
-15  enddo
-    if (sm==0.)return
-!The normal return, which relies on quadratic convergence to machine  underflow.
-    if (i < 4) then
-       tresh=0.2*sm/n**2
-!...on the first  three sweeps.
-    else
-       tresh=0.
-!...thereafter.
-    endif
-    do 22,ip=1,n-1
-       do 21,iq=ip+1,n
-          g=100.*abs(a(ip,iq))
-!After four sweeps, skip the rotation if the off-diagonal element is small.
-          if ((i > 4).and.(abs(d(ip))+g==abs(d(ip))).and.(abs(d(iq))+g==abs(d(iq)))) then
-             a(ip,iq)=0.
-          elseif (abs(a(ip,iq)) > tresh) then
-             h=d(iq)-d(ip)
-             if (abs(h)+g==abs(h)) then
-                t=a(ip,iq)/h
-!t=1/(2(theta))
-             else
-                theta=0.5*h/a(ip,iq)
-!Equation  (11.1.10).
-                t=1./(abs(theta)+sqrt(1.+theta**2))
-                if (theta < 0.)t=-t
-             endif
-             c=1./sqrt(1+t**2)
-             s=t*c
-             tau=s/(1.+c)
-             h=t*a(ip,iq)
-             z(ip)=z(ip)-h
-             z(iq)=z(iq)+h
-             d(ip)=d(ip)-h
-             d(iq)=d(iq)+h
-             a(ip,iq)=0.
-             do 16,j=1,ip-1
-!Case of rotations 1<=j<p.
-                g=a(j,ip)
-                h=a(j,iq)
-                a(j,ip)=g-s*(h+g*tau)
-                a(j,iq)=h+s*(g-h*tau)
-16           enddo
-             do 17,j=ip+1,iq-1
-!Case of rotations p<j<q.
-                g=a(ip,j)
-                h=a(j,iq)
-                a(ip,j)=g-s*(h+g*tau)
-                a(j,iq)=h+s*(g-h*tau)
-17           enddo
-             do 18,j=iq+1,n
-!Case of rotations q<j<=n.
-                g=a(ip,j)
-                h=a(iq,j)
-                a(ip,j)=g-s*(h+g*tau)
-                a(iq,j)=h+s*(g-h*tau)
-18           enddo
-             do 19,j=1,n
-                g=v(j,ip)
-                h=v(j,iq)
-                v(j,ip)=g-s*(h+g*tau)
-                v(j,iq)=h+s*(g-h*tau)
-19           enddo
-             nrot=nrot+1
-          endif
-21     enddo
-22  enddo
-    do 23,ip=1,n
-       b(ip)=b(ip)+z(ip)
-       d(ip)=b(ip)
-!Update d with the  sum of tapq,
-       z(ip)=0.
-!and  reinitialize z.
-23  enddo
-24 enddo
-end subroutine jacobi
 
 end module analysis
