@@ -20,7 +20,7 @@ module relaxstar
 ! :Dependencies: apr, checksetup, damping, deriv, dim, dump_utils,
 !   energies, eos, externalforces, fileutils, infile_utils, initial, io,
 !   io_summary, memory, neighkdtree, options, part, physcon, ptmass,
-!   readwrite_dumps, setstar_utils, step_lf_global, table_utils, units
+!   readwrite_dumps, setstar_utils, table_utils, units
 !
  implicit none
  public :: relax_star,write_options_relax,read_options_relax
@@ -63,7 +63,6 @@ subroutine relax_star(nt,rhotab,pr,temp,r,npart,xyzh,use_var_comp,Xfrac,Yfrac,mu
  use deriv,           only:get_derivs_global
  use dim,             only:maxp,maxvxyzu,gr,gravity,use_apr
  use part,            only:vxyzu,rad,eos_vars,massoftype,igas,apr_level,fxyzu,init_rho_from_h
- use step_lf_global,  only:init_step,step
  use initial,         only:initialise
  use memory,          only:allocate_memory
  use energies,        only:compute_energies,ekin,epot,etherm
@@ -91,9 +90,9 @@ subroutine relax_star(nt,rhotab,pr,temp,r,npart,xyzh,use_var_comp,Xfrac,Yfrac,mu
  real,              intent(in),  optional :: mtab(nt)
  real,              intent(in),  optional :: omega ! signed angular speed about z, in code units
  integer :: nits,nerr,nwarn,iunit,i1
- real    :: t,dt,dtmax,rmserr,rstar,mstar,tdyn,x0(3),mtot
- real    :: entrop(nt),utherm(nt),mr(nt),rmax,dtext,dtnew,omega_star
- logical :: converged,use_step,restart
+ real    :: t,dt,rmserr,rstar,mstar,tdyn,x0(3),mtot
+ real    :: entrop(nt),utherm(nt),mr(nt),rmax,omega_star
+ logical :: converged,restart
  logical, parameter :: fix_entrop = .true. ! fix entropy instead of thermal energy
  logical :: write_files
  character(len=20) :: filename,mylabel
@@ -172,12 +171,6 @@ subroutine relax_star(nt,rhotab,pr,temp,r,npart,xyzh,use_var_comp,Xfrac,Yfrac,mu
     ierr = ierr_setup_errors
     return
  endif
- use_step = .false.
-
- if (iexternalforce > 0 .and. (.not. gr)) then
-    call warning('relax_star','asynchronous shifting not implemented with external forces: evolving in time instead')
-    use_step = .true.
- endif
 
  ! if using apr, options set in setup file but needs to be initialised here
  if (use_apr) then
@@ -208,7 +201,7 @@ subroutine relax_star(nt,rhotab,pr,temp,r,npart,xyzh,use_var_comp,Xfrac,Yfrac,mu
  call reset_u_and_get_errors(i1,npart,xyzh,vxyzu,x0,rad,nt,mr,rhotab,&
                              utherm,entrop,fix_entrop,rmax,rmserr)
  !
- ! compute derivatives the first time around (needed if using actual step routine)
+ ! compute derivatives the first time around
  !
  t = 0.
  call allocate_memory(int(min(2*npart,maxp),kind=8))
@@ -242,12 +235,7 @@ subroutine relax_star(nt,rhotab,pr,temp,r,npart,xyzh,use_var_comp,Xfrac,Yfrac,mu
     write(iunit,"(a)") '# nits,rmax,etherm,epot,ekin/epot,L2_{err}'
  endif
  converged = .false.
- dt = epsilon(0.) ! To avoid error in sink-gas substepping
- dtext = huge(dtext)
- if (use_step) then
-    dtmax = tdyn
-    call init_step(npart,t,dtmax)
- endif
+ dt = 0.
  nits = 0
  rmserr = 0.
  ekin = 0.
@@ -258,12 +246,7 @@ subroutine relax_star(nt,rhotab,pr,temp,r,npart,xyzh,use_var_comp,Xfrac,Yfrac,mu
     ! shift particles by one "timestep"
     !
     t = t + dt
-    if (use_step) then
-       call step(npart,npart,t,dt,dtext,dtnew)
-       dt = dtnew
-    else
-       call shift_particles(i1,npart,xyzh,vxyzu,dt,x0,omega_star)
-    endif
+    call shift_particles(i1,npart,xyzh,vxyzu,t,dt,x0,omega_star)
     ! if using apr, update here
     if (use_apr) call update_apr(npart,xyzh,vxyzu,fxyzu,apr_level)
     !
@@ -279,18 +262,10 @@ subroutine relax_star(nt,rhotab,pr,temp,r,npart,xyzh,use_var_comp,Xfrac,Yfrac,mu
     !
     ! print information to screen
     !
-    if (use_step) then
-       if (id==master .and. mod(nits,10)==0 .or. nits==1) then
-          print "(a,es10.3,a,2pf6.2,2(a,1pg11.3))",&
-                ' Relaxing star: t/dyn:',t/tdyn,', dens error:',rmserr,'%, R*:',rmax, &
-                ' Ekin/Epot:',ekin/abs(epot)
-       endif
-    else
-       if (id==master .and. mod(nits,10)==0 .or. nits==1) then
-          print "(a,i0,a,i0,a,2pf6.2,2(a,1pg11.3))",&
-                ' Relaxing star: Iter ',nits,'/',maxits, &
-                ', dens error:',rmserr,'%, R*:',rmax,' Ekin/Epot:',ekin/abs(epot)
-       endif
+    if (id==master .and. mod(nits,10)==0 .or. nits==1) then
+       print "(a,i0,a,i0,a,2pf6.2,2(a,1pg11.3))",&
+             ' Relaxing star: Iter ',nits,'/',maxits, &
+             ', dens error:',rmserr,'%, R*:',rmax,' Ekin/Epot:',ekin/abs(epot)
     endif
     !
     ! additional diagnostic output, mainly for debugging/checking
@@ -375,20 +350,24 @@ end subroutine relax_star
 !+
 !  shift particles: this is like timestepping but done
 !  asynchronously. Each particle shifts by dx = 0.5*dt^2*a
-!  where dt is the local courant timestep, i.e. h/c_s
+!  where dt is the local courant timestep, i.e. h/c_s, and a
+!  includes the forces from sink particles and external potentials
 !+
 !----------------------------------------------------------------
-subroutine shift_particles(i1,npart,xyzh,vxyzu,dtmin,x0,omega)
- use deriv, only:get_derivs_global
- use part,  only:fxyzu,fext,rho,xyzmh_ptmass,nptmass
- use ptmass,only:get_accel_sink_gas
- use eos,   only:get_spsound
- use options, only:ieos
+subroutine shift_particles(i1,npart,xyzh,vxyzu,t,dtmin,x0,omega)
+ use deriv,          only:get_derivs_global
+ use part,           only:fxyzu,fext,rho,xyzmh_ptmass,nptmass
+ use ptmass,         only:get_accel_sink_gas
+ use eos,            only:get_spsound
+ use options,        only:ieos,iexternalforce
+ use externalforces, only:externalforce
+ use dim,            only:gr
  integer, intent(in)    :: i1,npart
  real,    intent(inout) :: xyzh(:,:), vxyzu(:,:)
+ real,    intent(in)    :: t
  real,    intent(out)   :: dtmin
  real,    intent(in)    :: x0(3),omega
- real :: dx(3),dti,phi,rhoi,cs,hi,centrifugal(3)
+ real :: dx(3),dti,phi,rhoi,cs,hi,centrifugal(3),fexti(3)
  integer :: i,nlargeshift
 !
 ! shift particles asynchronously
@@ -396,8 +375,8 @@ subroutine shift_particles(i1,npart,xyzh,vxyzu,dtmin,x0,omega)
  dtmin = huge(dtmin)
  nlargeshift = 0
  !$omp parallel do schedule(guided) default(none) &
-!$omp shared(i1,npart,xyzh,vxyzu,fxyzu,fext,xyzmh_ptmass,nptmass,ieos,rho,x0,omega) &
- !$omp private(i,dx,dti,phi,cs,rhoi,hi,centrifugal) &
+ !$omp shared(i1,npart,xyzh,vxyzu,fxyzu,fext,xyzmh_ptmass,nptmass,ieos,rho,x0,omega,iexternalforce,t) &
+ !$omp private(i,dx,dti,phi,cs,rhoi,hi,centrifugal,fexti) &
  !$omp reduction(min:dtmin) &
  !$omp reduction(+:nlargeshift)
  do i=i1+1,npart
@@ -405,6 +384,11 @@ subroutine shift_particles(i1,npart,xyzh,vxyzu,dtmin,x0,omega)
     if (nptmass > 0) then
        call get_accel_sink_gas(nptmass,xyzh(1,i),xyzh(2,i),xyzh(3,i),xyzh(4,i),&
                                xyzmh_ptmass,fext(1,i),fext(2,i),fext(3,i),phi)
+    endif
+    if (iexternalforce > 0 .and. .not.gr) then
+       call externalforce(iexternalforce,xyzh(1,i),xyzh(2,i),xyzh(3,i),xyzh(4,i),t,&
+                          fexti(1),fexti(2),fexti(3),phi,ii=i,rhoi=rho(i))
+       fext(1:3,i) = fext(1:3,i) + fexti
     endif
     hi = xyzh(4,i)
     rhoi = rho(i)
