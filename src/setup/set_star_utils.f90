@@ -90,6 +90,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  use io,                 only:fatal
  use units,              only:udist,umass
  use physcon,            only:solarr,solarm
+ use table_utils,        only:yinterp
  integer,                        intent(in)    :: iprofile,ieos
  character(len=*),               intent(in)    :: input_profile,outputfilename
  real,                           intent(in)    :: ui_coef
@@ -108,7 +109,8 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  real, allocatable,              intent(out)   :: m_compo(:)  ! enclosed mass for the composition table
  integer :: ierr,eos_type
  logical :: calc_polyk,iexist,regrid_core
- real, allocatable :: r_orig(:)
+ real, allocatable :: r_orig(:),m_orig(:)
+ integer :: i
  procedure(func), pointer :: get_dPdrho
  !
  ! set up tabulated density profile
@@ -189,7 +191,15 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
        endif
        profile_filename = outputfilename
        ! put the composition table onto the softened grid (read errors are reported below)
-       if (ierr == 0 .and. iprofile == ikepler) call regrid_composition(composition,r_orig,r,rcore)
+       ! and likewise its mass coordinate, which is unchanged outside the softened core
+       if (ierr == 0 .and. iprofile == ikepler) then
+          call regrid_composition(composition,r_orig,r,rcore)
+          call move_alloc(m_compo,m_orig)
+          allocate(m_compo(size(r)))
+          do i=1,size(r)
+             m_compo(i) = yinterp(m_orig,r_orig,r(i))
+          enddo
+       endif
     else
        if (iprofile == imesa) then
           call read_mesa(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,&
@@ -202,7 +212,11 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
                 Mstar,composition,comp_label,Xfrac,Yfrac,columns_compo,ierr)
        endif
        profile_filename = input_profile
-       if (ierr == 0) m_compo = mtab
+       if (ierr == 0) then
+          ! compute the mass coordinate from the density profile if not given in the file
+          if (all(mtab(1:size(den)) < tiny(0.))) call calc_mass_enc(size(den),r,den,mtab=mtab(1:size(den)))
+          m_compo = mtab
+       endif
     endif
     ! composition from MESA and ATON files is the mass fraction of each species in the nuclear network
     if (iprofile /= ikepler .and. ierr == 0) comp_label = species_label

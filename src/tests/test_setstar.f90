@@ -182,7 +182,11 @@ subroutine test_species_from_file(ntests,npass,profile,label)
  integer :: ierr,nfail(5),iunit
 
  if (do_radiation) return
- filepath = find_phantom_datafile(profile,'star_data_files')
+ if (label=='ATON') then
+    filepath = find_phantom_datafile(profile,'star_data_files/aton')
+ else
+    filepath = find_phantom_datafile(profile,'star_data_files')
+ endif
  open(newunit=iunit,file=filepath,status="old",iostat=ierr)
  if (ierr /= 0) then
     call warning('test_setstar',trim(profile)//' not found, skipping test of species from '//trim(label)//' file')

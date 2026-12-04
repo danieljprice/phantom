@@ -49,6 +49,7 @@ subroutine init_nuclear(npart,ierr)
  use part,    only:xspecies,allocate_species
  use io,      only:warning,error,id,master
  use dim,     only:gr
+ use options, only:use_var_comp
  integer, intent(in)  :: npart
  integer, intent(out) :: ierr
  integer :: nset
@@ -68,6 +69,8 @@ subroutine init_nuclear(npart,ierr)
     ierr = 1
     return
  endif
+ if (.not.use_var_comp .and. id==master) call warning('init_nuclear',&
+    'composition is not stored on particles (use_var_comp=F): equation of state will not see the change in composition')
  call set_missing_species(1,npart,nset)
  if (nset > 0 .and. id==master) call warning('init_nuclear',&
     'species not found: composition set from X and Z w/solar mix of metals on n particles',ival=nset)

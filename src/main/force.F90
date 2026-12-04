@@ -3163,7 +3163,7 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
                    ! limit the timestep so that burning cannot change the thermal energy by more
                    ! than a fraction C_cool in one step. The composition changes by much less than
                    ! this, since the energy available from the fuel far exceeds the thermal energy
-                   if (dudtnuc > 0.) dtcool = min(dtcool,C_cool*vxyzu(4,i)/dudtnuc)
+                   if (dudtnuc > 0.) dtcool = min(dtcool,C_cool*vxyzu(4,i)/(fac*dudtnuc))
                 endif
              endif
              !--add sink heating
