@@ -17,18 +17,18 @@ module relaxstar
 !   - maxits   : *maximum number of relaxation iterations*
 !   - tol_ekin : *tolerance on ekin/epot to stop relaxation*
 !
-! :Dependencies: apr, checksetup, damping, deriv, dim, dump_utils,
+! :Dependencies: apr, checksetup, damping, dem, deriv, dim, dump_utils,
 !   energies, eos, externalforces, fileutils, infile_utils, initial, io,
 !   io_summary, memory, neighkdtree, options, part, physcon, ptmass,
 !   readwrite_dumps, setstar_utils, table_utils, units
 !
  implicit none
- public :: relax_star,write_options_relax,read_options_relax
+ public :: relax_star,relax_dem,write_options_relax,read_options_relax
 
  real,    public  :: tol_ekin = 1.e-7 ! criteria for being converged
  integer, public  :: maxits = 1000
 
- real,    private :: gammaprev,hfactprev,mass1prev
+ real,    private :: gammaprev,hfactprev,mass1prev,demprev(4)
  integer, private :: ieos_prev
 
  integer, public :: ierr_setup_errors = 1, &
@@ -348,35 +348,128 @@ end subroutine relax_star
 
 !----------------------------------------------------------------
 !+
+!  relax dem grains i1+1..npart under self-gravity and frictionless
+!  contacts by asynchronous shifting, in a frame rotating at omega
+!  about z. Grains first shift by a shrinking fraction of h along a,
+!  so that grains out of contact fall in, then by 0.5*dt^2*a with
+!  the contact timestep. Grains are left at rest with no spin
+!+
+!----------------------------------------------------------------
+subroutine relax_dem(i1,npart,xyzh,vxyzu,ierr,omega)
+ use deriv,    only:get_derivs_global
+ use dim,      only:gravity,maxp
+ use part,     only:spinxyz
+ use memory,   only:allocate_memory
+ use options,  only:idamp
+ use energies, only:compute_energies,ekin,epot
+ use io,       only:error,warning,id,master
+ integer, intent(in)    :: i1,npart
+ real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
+ integer, intent(out)   :: ierr
+ real,    intent(in), optional :: omega
+ real    :: t,dt,omega_body,fshift
+ real, parameter :: x0(3) = 0.
+ integer, parameter :: nanneal = 600
+ integer :: nits
+ logical :: converged
+
+ ierr = 0
+ if (.not.gravity) then
+    call error('relax_dem','relaxing dem grains needs self-gravity')
+    ierr = ierr_setup_errors
+    return
+ endif
+ omega_body = 0.
+ if (present(omega)) omega_body = omega
+ !
+ ! frictionless, cohesionless contacts and no damping, which would
+ ! depend on the units; grains start at rest with no spin
+ !
+ call set_options_for_relaxation(0.)
+ idamp = 0
+ vxyzu(1:3,i1+1:npart) = 0.
+ spinxyz(:,i1+1:npart) = 0.
+ call allocate_memory(int(min(2*npart,maxp),kind=8))
+ call get_derivs_global()
+ !
+ ! settle: shift by a shrinking fraction of h along the acceleration,
+ ! so that grains out of contact fall onto the pile
+ !
+ t = 0.
+ fshift = 0.2
+ do nits=1,nanneal
+    call shift_particles(i1,npart,xyzh,vxyzu,t,dt,x0,omega_body,fshift=fshift)
+    fshift = 0.99*fshift
+ enddo
+ !
+ ! relax: shift with the contact timestep until the kinetic energy of
+ ! the shifts is small compared to the gravitational energy
+ !
+ nits = 0
+ converged = .false.
+ do while (.not.converged .and. nits < maxits)
+    nits = nits + 1
+    call shift_particles(i1,npart,xyzh,vxyzu,t,dt,x0,omega_body)
+    t = t + dt
+    call compute_energies(t)
+    converged = (ekin > 0. .and. ekin/abs(epot) < tol_ekin)
+    if (id==master .and. (mod(nits,10)==0 .or. nits==1)) &
+       print "(a,i0,a,i0,a,1pg11.3)",' Relaxing dem particles: Iter ',nits,'/',maxits,' Ekin/Epot:',ekin/abs(epot)
+ enddo
+ if (.not.converged) then
+    call warning('relax_dem','relaxation did not converge, just reached max iterations')
+    ierr = ierr_notconverged
+ endif
+ !
+ ! leave the grains at rest with no spin, and restore the options
+ !
+ spinxyz(:,i1+1:npart) = 0.
+ call restore_original_options(i1,npart)
+
+end subroutine relax_dem
+
+!----------------------------------------------------------------
+!+
 !  shift particles: this is like timestepping but done
 !  asynchronously. Each particle shifts by dx = 0.5*dt^2*a
 !  where dt is the local courant timestep, i.e. h/c_s, and a
 !  includes the forces from sink particles and external potentials
 !+
 !----------------------------------------------------------------
-subroutine shift_particles(i1,npart,xyzh,vxyzu,t,dtmin,x0,omega)
+subroutine shift_particles(i1,npart,xyzh,vxyzu,t,dtmin,x0,omega,fshift)
  use deriv,          only:get_derivs_global
- use part,           only:fxyzu,fext,rho,xyzmh_ptmass,nptmass
+ use part,           only:fxyzu,fext,rho,xyzmh_ptmass,nptmass,iphase,iamtype,idem,&
+                           massoftype,maxphase,maxp,use_dem
  use ptmass,         only:get_accel_sink_gas
  use eos,            only:get_spsound
  use options,        only:ieos,iexternalforce
  use externalforces, only:externalforce
  use dim,            only:gr
+ use dem,            only:get_dem_dt
  integer, intent(in)    :: i1,npart
  real,    intent(inout) :: xyzh(:,:), vxyzu(:,:)
  real,    intent(in)    :: t
  real,    intent(out)   :: dtmin
  real,    intent(in)    :: x0(3),omega
- real :: dx(3),dti,phi,rhoi,cs,hi,centrifugal(3),fexti(3)
+ real,    intent(in), optional :: fshift  ! if given, dem grains shift by fshift*h along a
+ real :: dx(3),dti,phi,rhoi,cs,hi,centrifugal(3),fexti(3),dtdem,fsh,ai
  integer :: i,nlargeshift
+ logical :: isdem,use_phase
 !
 ! shift particles asynchronously
 !
  dtmin = huge(dtmin)
  nlargeshift = 0
+ ! dem grains shift with a multiple of the contact timestep
+ dtdem = 0.
+ if (use_dem) dtdem = 5.*get_dem_dt(massoftype(idem))
+ fsh = 0.
+ if (present(fshift)) fsh = fshift
+ use_phase = (use_dem .and. maxphase==maxp)
  !$omp parallel do schedule(guided) default(none) &
  !$omp shared(i1,npart,xyzh,vxyzu,fxyzu,fext,xyzmh_ptmass,nptmass,ieos,rho,x0,omega,iexternalforce,t) &
- !$omp private(i,dx,dti,phi,cs,rhoi,hi,centrifugal,fexti) &
+ !$omp shared(iphase,dtdem,use_phase,fsh) &
+ !$omp private(i,dx,dti,phi,cs,rhoi,hi,centrifugal,fexti,isdem,ai) &
  !$omp reduction(min:dtmin) &
  !$omp reduction(+:nlargeshift)
  do i=i1+1,npart
@@ -391,11 +484,21 @@ subroutine shift_particles(i1,npart,xyzh,vxyzu,t,dtmin,x0,omega)
        fext(1:3,i) = fext(1:3,i) + fexti
     endif
     hi = xyzh(4,i)
-    rhoi = rho(i)
-    cs = get_spsound(ieos,xyzh(:,i),rhoi,vxyzu(:,i))
-    dti = 0.3*hi/cs   ! h/cs
-    ! Find force balance in the rotating frame, without integrating an orbit.
+    isdem = .false.
+    if (use_phase) isdem = (iamtype(iphase(i))==idem)
     centrifugal = omega**2*[xyzh(1,i)-x0(1),xyzh(2,i)-x0(2),0.]
+    if (isdem) then
+       dti = dtdem
+       if (fsh > 0.) then
+          ai = norm2(fxyzu(1:3,i) + fext(1:3,i) + centrifugal)
+          if (ai > 0.) dti = sqrt(2.*fsh*hi/ai)
+       endif
+    else
+       rhoi = rho(i)
+       cs = get_spsound(ieos,xyzh(:,i),rhoi,vxyzu(:,i))
+       dti = 0.3*hi/cs   ! h/cs
+    endif
+    ! Find force balance in the rotating frame, without integrating an orbit.
     dx  = 0.5*dti**2*(fxyzu(1:3,i) + fext(1:3,i) + centrifugal)
     if (dot_product(dx,dx) > hi**2) then
        dx = dx / sqrt(dot_product(dx,dx)) * hi  ! Avoid large shift in particle position
@@ -547,17 +650,19 @@ end subroutine reset_u_and_get_errors
 !----------------------------------------------------------------
 subroutine set_options_for_relaxation(tdyn)
  use eos,  only:ieos,gamma,eos_has_pressure_without_u
- use part, only:hfact,maxvxyzu,gr
+ use part, only:hfact,maxvxyzu,gr,use_dem
  use damping, only:damp,tdyn_s
  use options, only:idamp
  use units,          only:utime
  use externalforces, only:mass1
+ use dem,            only:init_dem,mu_s,mu_r,mu_t,cohesion_pa
  real, intent(in) :: tdyn
 
  gammaprev = gamma
  hfactprev = hfact
  ieos_prev = ieos
  mass1prev = mass1
+ demprev   = (/mu_s,mu_r,mu_t,cohesion_pa/)
  !
  ! turn on settings appropriate to relaxation
  !
@@ -570,6 +675,14 @@ subroutine set_options_for_relaxation(tdyn)
     damp = 0.05
  endif
  if (gr) mass1 = 0. ! use Minkowski metric during relaxation
+ ! frictionless, cohesionless dem contacts
+ if (use_dem) then
+    mu_s = 0.
+    mu_r = 0.
+    mu_t = 0.
+    cohesion_pa = 0.
+    call init_dem()
+ endif
 
 end subroutine set_options_for_relaxation
 !----------------------------------------------------------------
@@ -673,8 +786,9 @@ subroutine restore_original_options(i1,npart)
  use eos,     only:ieos,gamma
  use damping, only:damp
  use options, only:idamp
- use part,    only:hfact,vxyzu,gr
+ use part,    only:hfact,vxyzu,gr,use_dem
  use externalforces, only:mass1
+ use dem,            only:init_dem,mu_s,mu_r,mu_t,cohesion_pa
  integer, intent(in) :: i1,npart
 
  gamma = gammaprev
@@ -684,6 +798,13 @@ subroutine restore_original_options(i1,npart)
  damp = 0.
  vxyzu(1:3,i1+1:npart) = 0.
  if (gr) mass1 = mass1prev
+ if (use_dem) then
+    mu_s = demprev(1)
+    mu_r = demprev(2)
+    mu_t = demprev(3)
+    cohesion_pa = demprev(4)
+    call init_dem()
+ endif
 
 end subroutine restore_original_options
 

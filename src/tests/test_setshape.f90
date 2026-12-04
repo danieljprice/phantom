@@ -32,6 +32,7 @@ subroutine test_setshape(ntests,npass)
  use io,       only:id,master
  use mpiutils, only:barrier_mpi
  use setshape, only:nshape_opts
+ use dim,      only:gravity,maxphase,maxp
  integer, intent(inout) :: ntests,npass
  character(len=*), parameter :: cubefile = 'test_cube.obj'
  integer :: ishape,iu
@@ -45,6 +46,8 @@ subroutine test_setshape(ntests,npass)
     call test_fill_shape(ntests,npass,ishape,cubefile)
  enddo
  call test_sphere_exactN(ntests,npass)
+ ! rubble piles need self-gravity and particle types
+ if (gravity .and. maxphase==maxp) call test_rubblepile(ntests,npass)
  call barrier_mpi()
  if (id==master) then
     open(newunit=iu,file=cubefile,status='old')
@@ -200,6 +203,111 @@ subroutine test_sphere_exactN(ntests,npass)
  call update_test_scores(ntests,nfail,npass)
 
 end subroutine test_sphere_exactN
+
+!-----------------------------------------------------------------------
+!+
+!   rubble pile, on a lattice or relaxed: grains are inside the shape
+!   and barely overlap, the body has the requested mass and centre, and
+!   solid-body spin gives the expected velocities and grain spins (dem
+!   grains; rubble piles of SPH particles with a granular rheology can
+!   be added here)
+!+
+!-----------------------------------------------------------------------
+subroutine test_rubblepile(ntests,npass)
+ use io,          only:id,master,iverbose
+ use part,        only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,&
+                       xyzmh_ptmass,nptmass,idem,spinxyz,use_dem,update_npartoftypetot
+ use boundary,    only:set_boundary
+ use setasteroid, only:asteroid_t,set_asteroid,set_body_spin
+ use setshape,    only:ishape_ellipsoid,inside_shape
+ use dem,         only:dem_radius,dem_inertia,kn_cgs
+ use vectorutils, only:cross_product
+ use mpiutils,    only:reduceall_mpi
+ use physcon,     only:pi
+ use units,       only:set_units
+ integer, intent(inout) :: ntests,npass
+ type(asteroid_t) :: ast
+ real    :: dims(3),xcm(3),mbody,r,rij,overlap,vol,packing,verr,omega(3),kn_prev
+ integer :: i,j,ierr,ninside,nfail(7),irelax
+ integer(kind=8) :: ngrains
+ logical :: relax
+ character(len=*), parameter :: label(2) = (/'lattice','relaxed'/)
+ ! touching grains on a close packed lattice, and relaxed grains, where the
+ ! relaxation depends on the order of sums with openMP, so its tolerances
+ ! bound the spread over runs
+ real, parameter :: tolcen(2)   = (/2.6e-2,0.1/)
+ real, parameter :: pack0(2)    = (/0.746,0.625/)
+ real, parameter :: tolpack(2)  = (/7.e-4,0.05/)
+ real, parameter :: tolover(2)  = (/4.*epsilon(0.),3.e-3/)
+
+ ! stiff enough that grains barely overlap under their weight
+ kn_prev = kn_cgs
+ kn_cgs  = 1.e10
+ do irelax=1,2
+    relax = (irelax==2)
+    if (id==master) write(*,"(/,a)") '--> checking rubble pile of dem grains ('//trim(label(irelax))//')'
+    call init_part()
+    iverbose = 0
+    call set_units(dist=1.d5,mass=1.d15,G=1.d0)
+    call set_boundary(-10.,10.,-10.,10.,-10.,10.)
+    fxyzu = 0.
+    fext  = 0.
+    npart = 0
+    nptmass = 0
+    npartoftype = 0
+    massoftype = 0.
+    ast%shape%ishape = ishape_ellipsoid
+    ast%r = '1.'
+    ast%shape%dims(1:2) = (/'0.8','0.6'/)
+    ast%m = '1.'
+    ast%np = 500
+    call set_asteroid(id,master,ast,relax,npart,npartoftype,massoftype,xyzh,vxyzu,&
+                      xyzmh_ptmass,nptmass,ierr,mbody_out=mbody)
+    call update_npartoftypetot()
+    dims = (/1.,0.8,0.6/)
+    vol = 4./3.*pi*product(dims)
+    ngrains = reduceall_mpi('+',int(npart,kind=8))
+    r = dem_radius(xyzh(4,1))
+
+    ninside = 0
+    overlap = 0.
+    do i=1,npart
+       if (inside_shape(ishape_ellipsoid,dims,xyzh(1:3,i))) ninside = ninside + 1
+       do j=i+1,npart
+          rij = norm2(xyzh(1:3,i) - xyzh(1:3,j))
+          overlap = max(overlap,(2.*r - rij)/r)
+       enddo
+    enddo
+    xcm = reduceall_mpi('+',sum(xyzh(1:3,1:npart),dim=2))/real(ngrains)
+    packing = ngrains*4./3.*pi*r**3/vol
+
+    nfail = 0
+    call checkval(ierr,0,0,nfail(1),'set_asteroid runs with ierr = 0')
+    call checkval(int(reduceall_mpi('+',ninside)),int(ngrains),0,nfail(2),'grains inside the ellipsoid')
+    call checkval(mbody,1.,1.e-14,nfail(3),'mass of rubble pile')
+    call checkval(maxval(abs(xcm))/r,0.,tolcen(irelax),nfail(4),'centre of rubble pile at origin')
+    call checkval(packing,pack0(irelax),tolpack(irelax),nfail(5),'packing fraction of rubble pile')
+    call checkval(overlap,0.,tolover(irelax),nfail(6),'overlap of grains')
+
+    ! solid-body spin about z
+    omega = (/0.,0.,0.1/)
+    call set_body_spin(0,npart,xyzh,vxyzu,omega)
+    verr = 0.
+    do i=1,npart
+       verr = max(verr,maxval(abs(vxyzu(1:3,i) - cross_product(omega,xyzh(1:3,i) - xcm))))
+       verr = max(verr,maxval(abs(spinxyz(:,i) - dem_inertia(massoftype(idem),r)*omega)))
+    enddo
+    call checkval(verr,0.,1.e-15,nfail(7),'solid-body spin of rubble pile')
+    call update_test_scores(ntests,nfail,npass)
+ enddo
+
+ use_dem = .false.
+ kn_cgs  = kn_prev
+ npart = 0
+ npartoftype = 0
+ massoftype = 0.
+
+end subroutine test_rubblepile
 
 !-----------------------------------------------------------------------
 !+

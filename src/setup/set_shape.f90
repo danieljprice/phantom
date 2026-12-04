@@ -62,10 +62,11 @@ contains
 !-----------------------------------------------------------------------
 !+
 !  fill a body of the given shape, centred on the origin, with
-!  approximately np particles, appended after npart
+!  approximately np particles, appended after npart, returning the
+!  lattice spacing in psep if requested
 !+
 !-----------------------------------------------------------------------
-subroutine set_shape(lattice,id,master,ishape,dims,hfact,np,npart,xyzh,nptot,ierr,meshfile,mask)
+subroutine set_shape(lattice,id,master,ishape,dims,hfact,np,npart,xyzh,nptot,ierr,meshfile,mask,psep)
  use unifdis,   only:set_unifdis,mask_prototype
  use spherical, only:set_sphere
  use mpiutils,  only:reduceall_mpi
@@ -78,16 +79,18 @@ subroutine set_shape(lattice,id,master,ishape,dims,hfact,np,npart,xyzh,nptot,ier
  integer,          intent(out)   :: ierr
  character(len=*), intent(in), optional :: meshfile
  procedure(mask_prototype), optional :: mask
+ real,             intent(out), optional :: psep
  real,    allocatable :: vertices(:,:)
  integer, allocatable :: faces(:,:)
- real    :: psep,xmax(3),xmin(3)
+ real    :: dx,xmax(3),xmin(3)
  integer :: npart_old
  integer(kind=8) :: nptot_old
 
  ierr = 0
  npart_old = npart
  nptot_old = nptot
- psep = shape_volume(ishape,dims)**(1./3.)/real(max(int(np**(1./3.)),1))
+ dx = shape_volume(ishape,dims)**(1./3.)/real(max(int(np**(1./3.)),1))
+ if (present(psep)) psep = dx
 
  ! box enclosing the shape
  select case(ishape)
@@ -111,15 +114,15 @@ subroutine set_shape(lattice,id,master,ishape,dims,hfact,np,npart,xyzh,nptot,ier
 
  select case(ishape)
  case(ishape_sphere)
-    call set_sphere(lattice,id,master,0.,dims(1),psep,hfact,npart,xyzh,nptot,mask=mask)
+    call set_sphere(lattice,id,master,0.,dims(1),dx,hfact,npart,xyzh,nptot,mask=mask)
  case(ishape_ellipsoid)
-    call set_unifdis(lattice,id,master,xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3),psep,hfact,&
+    call set_unifdis(lattice,id,master,xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3),dx,hfact,&
                      npart,xyzh,.false.,rellipsoid=dims,in_ellipsoid=.true.,nptot=nptot,centre=.true.,mask=mask)
  case(ishape_cylinder)
-    call set_unifdis(lattice,id,master,xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3),psep,hfact,&
+    call set_unifdis(lattice,id,master,xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3),dx,hfact,&
                      npart,xyzh,.false.,rcylmax=dims(1),nptot=nptot,centre=.true.,mask=mask)
  case default
-    call set_unifdis(lattice,id,master,xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3),psep,hfact,&
+    call set_unifdis(lattice,id,master,xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3),dx,hfact,&
                      npart,xyzh,.false.,nptot=nptot,centre=.true.,mask=mask)
  end select
 
