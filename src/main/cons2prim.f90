@@ -385,7 +385,14 @@ subroutine cons2prim_everything(npart,xyzh,vxyzu,dvdx,rad,eos_vars,radprop,&
              !
              ! Get the opacity from the density and temperature if required
              !
-             if (iopacity_type > 0) call get_opacity(iopacity_type,rhogas,temperaturei,radprop(ikappa,i))
+             if (iopacity_type > 0) then
+                if (use_var_comp) then
+                   call get_opacity(iopacity_type,rhogas,temperaturei,radprop(ikappa,i),&
+                                    X=eos_vars(iX,i),Z=eos_vars(iZ,i))
+                else
+                   call get_opacity(iopacity_type,rhogas,temperaturei,radprop(ikappa,i))
+                endif
+             endif
           endif
           !
           ! Get radiation pressure from the radiation energy, i.e. P = 1/3 E if optically thick

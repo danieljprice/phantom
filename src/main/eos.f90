@@ -1404,7 +1404,7 @@ end function get_mean_molecular_weight
 ! (see comments for definition of u)
 !+
 !---------------------------------------------------------
-real function get_cv(cv_type,rho,u,mu,X_local,Z_local,gamma_local) result(cv)
+real function get_cv(cv_type,rho,u,mu,X_local,Z_local,gamma_local,temp_guess) result(cv)
  use mesa_microphysics, only:getvalue_mesa
  use units,             only:unit_ergg,unit_density
  use physcon,           only:Rg,radconst
@@ -1413,6 +1413,7 @@ real function get_cv(cv_type,rho,u,mu,X_local,Z_local,gamma_local) result(cv)
  integer, intent(in) :: cv_type
  real,    intent(in) :: rho,u,mu
  real,    intent(in), optional :: X_local,Z_local,gamma_local
+ real,    intent(in), optional :: temp_guess  ! initial guess for the temperature, if known
  real :: rho_cgs,u_cgs,temp,imu,X,Z,pres_cgs,cs_cgs,gamma_eff,u_gasrec,cveff,erec,gam
 
  X = X_in
@@ -1432,6 +1433,9 @@ real function get_cv(cv_type,rho,u,mu,X_local,Z_local,gamma_local) result(cv)
     rho_cgs = rho*unit_density
     u_cgs = u*unit_ergg
     temp = min(0.67*u_cgs*gmw/Rg, (u_cgs*rho_cgs/radconst)**0.25)  ! guess
+    if (present(temp_guess)) then
+       if (temp_guess > 0.) temp = temp_guess
+    endif
     call equationofstate_gasradrec(rho_cgs,rho_cgs*u_cgs,temp,imu,X,1.-X-Z,pres_cgs,&
                                    cs_cgs,gamma_eff,cveff,do_radiation=do_radiation)
 
