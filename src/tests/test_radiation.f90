@@ -17,10 +17,10 @@ module testradiation
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: apr, boundary, deriv, dim, eos, io, kernel, mpidomain,
-!   mpiutils, neighkdtree, options, part, physcon, radiation_implicit,
-!   radiation_utils, readwrite_dumps, sortutils, step_lf_global, testutils,
-!   timestep, unifdis, units
+! :Dependencies: apr, boundary, deriv, dim, eos, eos_mesa, io, kernel,
+!   mpidomain, mpiutils, neighkdtree, options, part, physcon,
+!   radiation_implicit, radiation_utils, readwrite_dumps, sortutils,
+!   step_lf_global, testutils, timestep, unifdis, units
 !
  use part,      only:ithick,iradxi,ifluxx,ifluxy,ifluxz,ikappa
  use io,        only:id,master
@@ -53,6 +53,7 @@ subroutine test_radiation(ntests,npass)
  call set_units(dist=au,mass=solarm,G=1.d0)
  call test_exchange_terms(ntests,npass,use_implicit=.false.)
  call test_exchange_terms(ntests,npass,use_implicit=.true.)
+ call test_opacity_composition(ntests,npass)
 
  if (.not.periodic) then
     if (id==master) write(*,"(/,a)") '--> SKIPPING TEST OF RADIATION DERIVS (need -DPERIODIC)'
@@ -72,6 +73,44 @@ subroutine test_radiation(ntests,npass)
  if (id==master) write(*,"(/,a)") '<-- RADIATION TEST COMPLETE'
 
 end subroutine test_radiation
+
+!---------------------------------------------------------
+!+
+!  check that the opacity from the MESA tables can be found
+!  for the composition of each particle: the default composition
+!  should give the same answer as the table for fixed composition,
+!  and the opacity of fully ionised gas where electron scattering
+!  dominates should be proportional to 1 + X
+!+
+!---------------------------------------------------------
+subroutine test_opacity_composition(ntests,npass)
+ use eos_mesa,        only:init_eos_mesa,finish_eos_mesa
+ use radiation_utils, only:get_opacity
+ use units,           only:unit_density
+ use io,              only:warning
+ integer, intent(inout) :: ntests,npass
+ integer :: ierr,nfailed(2)
+ real    :: kappa,kappa_x,kappa_he,rho
+ real, parameter :: X = 0.7,Z = 0.02,temp = 3.e7
+
+ call finish_eos_mesa()  ! in case the tables were already read for a different composition
+ call init_eos_mesa(X,Z,ierr)
+ if (ierr /= 0) then
+    call warning('test_radiation','could not initialise MESA tables, skipping test of opacity with composition')
+    return
+ endif
+ if (id==master) write(*,"(/,a)") '--> testing MESA opacity with composition of each particle'
+ nfailed = 0
+ rho = 1./unit_density
+ call get_opacity(1,rho,temp,kappa)
+ call get_opacity(1,rho,temp,kappa_x,X=X,Z=Z)
+ call checkval(kappa_x,kappa,1.e-10,nfailed(1),'opacity for default composition')
+
+ call get_opacity(1,rho,temp,kappa_he,X=0.,Z=Z)
+ call checkval(kappa_he/kappa_x,1./(1. + X),0.1,nfailed(2),'electron scattering opacity proportional to 1 + X')
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_opacity_composition
 
 !----------------------------------------------------
 !+

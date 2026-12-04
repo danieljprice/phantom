@@ -26,8 +26,16 @@ module ionization_mod
  real, parameter, private                 :: sigm_edge = 1.43713233658279d0, &
                                              dlog=1.e-4
  real, private :: tanh_edge
+ !
+ ! pressure ionisation: hydrogen and helium are fully ionised above these densities
+ ! whatever the temperature, switching on smoothly over the given ranges in log10(rho).
+ ! The range for hydrogen is calibrated against a stellar equation of state that includes
+ ! pressure ionisation; the range for helium is a rough estimate
+ !
+ logical, public :: pressure_ionisation = .false.  ! set via the degeneracy option for ieos=20
+ real, parameter, private :: logrho_pi(2,2) = reshape((/-0.7,0.1, 1.0,2.5/),(/2,2/))  ! (start,end) for H, He
 
- public:: cvmol
+ public:: cvmol,smol,smoothstep
  private::rapid_tanh,rapid_dtanh,arec1,brec1,rapid_sigm,get_cveff,imurec1
 
 contains
@@ -114,6 +122,20 @@ function rapid_sigm(x)
  endif
 
 end function rapid_sigm
+
+!-----------------------------------------------------------------------
+!+
+!  smooth step function from 0 at x <= 0 to 1 at x >= 1
+!+
+!-----------------------------------------------------------------------
+elemental real function smoothstep(x)
+ real, intent(in) :: x
+ real :: xc
+
+ xc = min(max(x,0.),1.)
+ smoothstep = xc*xc*(3. - 2.*xc)
+
+end function smoothstep
 
 !-----------------------------------------------------------------------
 !+
@@ -204,6 +226,61 @@ end function cvmol
 
 !-----------------------------------------------------------------------
 !+
+!  entropy of the rotation and vibration of molecular hydrogen, in units
+!  of Rgas per mole of H2. Since cvmol is defined such that the energy
+!  is u = cvmol*Rgas*T, the heat capacity is du/dT = Rgas*(cvmol + dcvmol/dlnT),
+!  so the entropy is the integral of this over ln T, in excess of the
+!  3/2 for translation
+!+
+!-----------------------------------------------------------------------
+real function smol(lnT)
+ real, intent(in) :: lnT
+
+ smol = 0.5*(sigrot*int_sigm((lnT-Trot)/sigrot) + sigvib*int_sigm((lnT-Tvib)/sigvib)) &
+        + cvmol(lnT) - 1.5
+
+end function smol
+
+!-----------------------------------------------------------------------
+!+
+!  Integral of 1 + rapid_sigm from minus infinity to x
+!+
+!-----------------------------------------------------------------------
+pure real function int_sigm(x)
+ real, intent(in) :: x
+
+ if (x <= -sigm_edge) then
+    int_sigm = 0.
+ elseif (x >= sigm_edge) then
+    int_sigm = 2.*x
+ else
+    int_sigm = x + sigm_edge + int_rapid_sigm(x) - int_rapid_sigm(sigm_edge)
+ endif
+
+end function int_sigm
+
+!-----------------------------------------------------------------------
+!+
+!  Indefinite integral of the rational function used in rapid_sigm
+!+
+!-----------------------------------------------------------------------
+pure real function int_rapid_sigm(x)
+ real, intent(in) :: x
+ real, parameter :: a0 = 1.01892853, a1 = 0.61598944, a2 = 0.12291505
+ real, parameter :: b1 = 0.481799, b2 = 0.480846
+ real :: y,q,alpha,beta
+
+ y     = x*x
+ q     = sqrt(4.*b2 - b1*b1)
+ alpha = a1 - a2*b1/b2
+ beta  = a0 - a2/b2
+ int_rapid_sigm = 0.5*(a2/b2*y + 0.5*alpha/b2*log(1. + (b1 + b2*y)*y) &
+                     + (beta - 0.5*alpha*b1/b2)*2./q*atan((2.*b2*y + b1)/q))
+
+end function int_rapid_sigm
+
+!-----------------------------------------------------------------------
+!+
 !  Compute Cv/(mu*Rgas). Becomes complicated when H2 is present.
 !+
 !-----------------------------------------------------------------------
@@ -235,7 +312,7 @@ subroutine get_xion(logd,T,Y,xion,dxion)
  real, intent(out) :: xion(1:4)
  real, intent(out), optional :: dxion(1:4)
  real                        :: logQ,logT,Yfac
- real :: Ttra(1:4),width(1:4),arg(1:4)
+ real :: Ttra(1:4),width(1:4),arg(1:4),wpi(1:4)
 
  logT = log10(T)
  logQ = max(-14.,logd)-2.*logT+12.
@@ -249,6 +326,15 @@ subroutine get_xion(logd,T,Y,xion,dxion)
 
  xion(1:4) = 0.5*(rapid_tanh(arg(1:4))+1.)
 
+ ! dense gas is pressure ionised (the derivatives below are at fixed density)
+ wpi(:) = 0.
+ if (pressure_ionisation) then
+    call get_wpi(logd,wpi(1),wpi(3))
+    wpi(2) = wpi(1)
+    wpi(4) = wpi(3)
+    xion(1:4) = 1. - (1. - xion(1:4))*(1. - wpi(1:4))
+ endif
+
  if (present(dxion)) then
     dxion(1) = ( width(1)*(1.+2.*brec1(logd)) &
                 + 2.*crec(1)*(logT-Ttra(1))&
@@ -258,6 +344,7 @@ subroutine get_xion(logd,T,Y,xion,dxion)
                  + 2.*crec(2:4)*(logT-Ttra(2:4))&
                    *(brec(2:4)*(1.+drec(2:4)*logQ)+drec(2:4)*Ttra(2:4)) )&
                 / (2.*T*width(2:4)*width(2:4)) * rapid_dtanh(arg(2:4))
+    dxion(1:4) = dxion(1:4)*(1. - wpi(1:4))
  endif
 
  if (any(xion<0)) then
@@ -266,6 +353,20 @@ subroutine get_xion(logd,T,Y,xion,dxion)
  endif
 
 end subroutine get_xion
+
+!-----------------------------------------------------------------------
+!+
+!  weights from 0 to 1 for the pressure ionisation of hydrogen and helium
+!+
+!-----------------------------------------------------------------------
+pure subroutine get_wpi(logd,wH,wHe)
+ real, intent(in)  :: logd
+ real, intent(out) :: wH,wHe
+
+ wH  = smoothstep((logd - logrho_pi(1,1))/(logrho_pi(2,1) - logrho_pi(1,1)))
+ wHe = smoothstep((logd - logrho_pi(1,2))/(logrho_pi(2,2) - logrho_pi(1,2)))
+
+end subroutine get_wpi
 
 !-----------------------------------------------------------------------
 !+
