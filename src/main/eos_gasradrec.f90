@@ -33,6 +33,7 @@ module eos_gasradrec
            read_options_eos_gasradrec,write_options_eos_gasradrec,eos_info_gasradrec,init_eos_gasradrec
  public :: get_degeneracy_terms,get_coulomb_terms,get_dense_matter_terms,get_electron_entropy
  public :: get_entropy_gasradrec,calc_uPT_from_rhoS_gasradrec
+ public :: solve_for_lnf,fermi_dirac_fit
  private
  real, parameter :: eoserr=2.e-15, W4err=1.e-2
  !
@@ -60,6 +61,7 @@ module eos_gasradrec
     /),shape(cfit))
  real, parameter :: residerr = 1.e-10   ! tolerance on energy or pressure when electrons are degenerate
  real, parameter :: rho_coulomb_min = 1.  ! Coulomb terms switched on between this density and 10 times it [g/cm^3]
+ real, parameter :: Tmin_dense = 3.e5   ! degeneracy and Coulomb terms held fixed below this temperature [K]
  real, parameter, public :: Tmin_degen = 1.  ! floor on T when the pressure is less than that of cold degenerate electrons
 
 contains
@@ -210,7 +212,7 @@ subroutine calc_uP_from_rhoT_gasradrec(rho,T,X,Y,eint,p,imu,do_radiation)
  call get_erec_cveff(logrho,T,X,Y,erec,cveff)
  call get_imurec(logrho,T,X,Y,imu)
 
- call get_dense_matter_terms(rho,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call get_dense_matter_terms(rho,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,need_derivs=.false.)
  if (do_radiation_local) then
     p = Rg*imu*rho*T + pdeg
     eint = Rg*cveff*T + erec + edeg
@@ -353,7 +355,7 @@ real function get_entropy_gasradrec(d,T,X,Y,do_radiation) result(s)
  s = s*real(Rg)
  if (.not.do_radiation) s = s + 4.*real(radconst)*T**3/(3.*d)
 
- call get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
+ call get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg,need_derivs=.false.)
  s = s + sdeg
 
 end function get_entropy_gasradrec
@@ -520,7 +522,7 @@ pure subroutine get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,t
  real, intent(out) :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd
  real, intent(out), optional :: theta,dthetadlnd,dthetadlnT  ! dln(n_e)/dpsi and its derivatives
  real, intent(out), optional :: sdeg                         ! entropy per unit mass
- real, parameter :: lnf_min = -16., eps = 1.e-4
+ real, parameter :: eps = 1.e-4
  real :: ne,nkt,crho,ct,lnf,dfit(3,3),dfit2(3,3)
  real :: f,wf,uf,g,re,ret,ref,pe,pet,pef,xe,ue,duedlnf,duedlnT,dlnfdlnT
  real :: th,dthdlnf,dthdlnT
@@ -537,11 +539,11 @@ pure subroutine get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,t
  crho = 8.*pi*real(mass_electron_cgs*c/planckh)**3   ! 8 pi / (Compton wavelength)^3
  ct   = real(kboltz/(mass_electron_cgs*c**2))
  !
- ! initial guess for f from the non-degenerate limit, where n_e is proportional to f,
- ! and nothing to do if the electrons are very far from degenerate
+ ! initial guess for f from the non-degenerate limit, where n_e is proportional to f.
+ ! The terms are computed even where the electrons are very far from degenerate, since
+ ! the energy of relativistic electrons differs from 3/2 kT whatever the degeneracy
  !
  lnf = log(ne/(crho*cfit(1,1,1)*(ct*T)**1.5))
- if (lnf < lnf_min) return
  !
  ! solve n_e(f,T) = n_e for f
  !
@@ -782,13 +784,65 @@ end function smoothstep
 !  of ions and electrons in dense matter: degeneracy of the electrons
 !  and Coulomb interactions, with derivatives with respect to
 !  temperature and ln(density). All in cgs units.
+!
+!  The corrections assume fully ionised gas, so they are only computed
+!  above the temperature Tmin_dense at which hydrogen and helium are
+!  fully ionised. Below this the free energy is continued linearly in
+!  temperature, F(rho,T) = F(rho,T0) - s(rho,T0) (T - T0), meaning that
+!  the energy and entropy are held at their values at T0 and the pressure
+!  is P(rho,T0) + dP/dT (T - T0). This keeps the pressure, energy and
+!  entropy continuous and thermodynamically consistent, and matter that
+!  is already degenerate keeps its pressure as it cools
 !+
 !-----------------------------------------------------------------------
-pure subroutine get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
+pure subroutine get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg,need_derivs)
  real, intent(in)  :: d,T,X,Y
  real, intent(out) :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd
+ real,    intent(out), optional :: sdeg         ! correction to the entropy per unit mass
+ logical, intent(in),  optional :: need_derivs  ! false if only the pressure, energy and entropy are needed
+ real, parameter :: eps = 1.e-3
+ real :: p2,e2,dpdT2,dpdT3,dedT2,dpdlnd2
+ logical :: derivs
+
+ if (.not.degeneracy) then
+    pdeg = 0.; edeg = 0.; dpdegdT = 0.; dedegdT = 0.; dpdegdlnd = 0.
+    if (present(sdeg)) sdeg = 0.
+    return
+ endif
+
+ derivs = .true.
+ if (present(need_derivs)) derivs = need_derivs
+
+ ! the pressure below Tmin_dense needs dP/dT at Tmin_dense
+ call get_dense_matter_terms_hot(d,max(T,Tmin_dense),X,Y,(derivs .or. T < Tmin_dense),&
+                                 pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
+ if (T < Tmin_dense) then
+    pdeg    = pdeg + dpdegdT*(T - Tmin_dense)
+    dedegdT = 0.
+    if (derivs) then
+       ! derivative of dP/dT with respect to ln(density) by central difference
+       call get_dense_matter_terms_hot(d*(1. + eps),Tmin_dense,X,Y,.true.,p2,e2,dpdT2,dedT2,dpdlnd2)
+       call get_dense_matter_terms_hot(d*(1. - eps),Tmin_dense,X,Y,.true.,p2,e2,dpdT3,dedT2,dpdlnd2)
+       dpdegdlnd = dpdegdlnd + (dpdT2 - dpdT3)/(2.*eps)*(T - Tmin_dense)
+    endif
+ endif
+
+end subroutine get_dense_matter_terms
+
+!-----------------------------------------------------------------------
+!+
+!  as above, but for fully ionised gas (T > Tmin_dense). The derivatives
+!  of the Coulomb terms are only accurate if derivs is true
+!+
+!-----------------------------------------------------------------------
+pure subroutine get_dense_matter_terms_hot(d,T,X,Y,derivs,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
+ real,    intent(in)  :: d,T,X,Y
+ logical, intent(in)  :: derivs
+ real, intent(out) :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd
  real, intent(out), optional :: sdeg  ! correction to the entropy per unit mass
+ real, parameter :: eps = 1.e-4
  real :: theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd,sc
+ real :: theta2,dtheta2dlnd,dtheta2dlnT,pc2,ec2,pc3,ec3,dum(5)
 
  if (d <= rho_coulomb_min) then  ! Coulomb terms are switched off
     call get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg=sdeg)
@@ -796,6 +850,23 @@ pure subroutine get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdl
  endif
  call get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,theta,dthetadlnd,dthetadlnT,sdeg)
  call get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd,sc)
+ !
+ ! derivatives of the Coulomb terms by central differences, since those returned above
+ ! neglect the second derivatives of theta, which matter for partially degenerate electrons
+ !
+ if (derivs) then
+    call get_degeneracy_terms(d,T*(1. + eps),X,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
+    call get_coulomb_terms(d,T*(1. + eps),X,Y,theta2,dtheta2dlnd,dtheta2dlnT,pc2,ec2,dum(1),dum(2),dum(3))
+    call get_degeneracy_terms(d,T*(1. - eps),X,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
+    call get_coulomb_terms(d,T*(1. - eps),X,Y,theta2,dtheta2dlnd,dtheta2dlnT,pc3,ec3,dum(1),dum(2),dum(3))
+    dpcdT = (pc2 - pc3)/(2.*eps*T)
+    decdT = (ec2 - ec3)/(2.*eps*T)
+    call get_degeneracy_terms(d*(1. + eps),T,X,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
+    call get_coulomb_terms(d*(1. + eps),T,X,Y,theta2,dtheta2dlnd,dtheta2dlnT,pc2,ec2,dum(1),dum(2),dum(3))
+    call get_degeneracy_terms(d*(1. - eps),T,X,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
+    call get_coulomb_terms(d*(1. - eps),T,X,Y,theta2,dtheta2dlnd,dtheta2dlnT,pc3,ec3,dum(1),dum(2),dum(3))
+    dpcdlnd = (pc2 - pc3)/(2.*eps)
+ endif
  if (present(sdeg)) sdeg = sdeg + sc
  pdeg      = pdeg + pc
  edeg      = edeg + ec
@@ -803,7 +874,7 @@ pure subroutine get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdl
  dedegdT   = dedegdT + decdT
  dpdegdlnd = dpdegdlnd + dpcdlnd
 
-end subroutine get_dense_matter_terms
+end subroutine get_dense_matter_terms_hot
 
 !-----------------------------------------------------------------------
 !+
