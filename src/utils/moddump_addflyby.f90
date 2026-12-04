@@ -6,7 +6,9 @@
 !--------------------------------------------------------------------------!
 module moddump
 !
-! moddump to add a single flyby with general orbital parameters
+! moddump to add a single flyby with general orbital parameters. The
+! primary is the first sink particle or, if there are none, the body
+! made of all the particles (e.g. a rubble pile)
 !
 ! :References: None
 !
@@ -36,7 +38,7 @@ contains
 subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  use dim,            only:nsinkproperties
  use part,           only:nptmass,xyzmh_ptmass,vxyz_ptmass,ihacc
- use centreofmass,      only:reset_centreofmass
+ use centreofmass,      only:reset_centreofmass,get_centreofmass
  use setorbit,          only:set_orbit,get_orbital_time
  use io,             only:id,master,fatal
  use moddump_utils,  only:get_moddump_options
@@ -46,16 +48,22 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  integer, intent(inout) :: npartoftype(:)
  real,    intent(inout) :: massoftype(:)
  real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
- real :: hacc1,period
+ real :: hacc1,period,x1(3),v1(3)
  integer :: nptmass_in,ierr
  real :: xyzmh_ptmass_in(nsinkproperties,2),vxyz_ptmass_in(3,2)
 
  if (nptmass > 0) then
     m1 = xyzmh_ptmass(4,1)
     hacc1 = xyzmh_ptmass(ihacc,1)
+    x1 = xyzmh_ptmass(1:3,1)
+    v1 = vxyz_ptmass(1:3,1)
     if (id==master) print "(a,es10.3)", ' Using first sink particle as primary with M = ',m1
+ elseif (npart > 0) then
+    call get_centreofmass(x1,v1,npart,xyzh,vxyzu,mass=m1)
+    hacc1 = 0.
+    if (id==master) print "(a,es10.3)", ' Using the particles as the primary with M = ',m1
  else
-    call fatal('moddump','no sink particles in dump file')
+    call fatal('moddump','no sink particles or particles in dump file')
  endif
 
  !--read parameters from the .moddump file, prompting if it does not exist
@@ -75,14 +83,8 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
 
 ! translate the secondary so that it is correctly set relative to the primary
  xyzmh_ptmass(:,nptmass) = xyzmh_ptmass_in(:,2)
-
- xyzmh_ptmass(1:3,nptmass) = xyzmh_ptmass(1:3,nptmass) &
-                          + xyzmh_ptmass(1:3,1) &
-                          - xyzmh_ptmass_in(1:3,1)
-
- vxyz_ptmass(:,nptmass) = vxyz_ptmass_in(:,2) &
-                       + vxyz_ptmass(:,1) &
-                       - vxyz_ptmass_in(:,1)
+ xyzmh_ptmass(1:3,nptmass) = xyzmh_ptmass(1:3,nptmass) + x1 - xyzmh_ptmass_in(1:3,1)
+ vxyz_ptmass(:,nptmass) = vxyz_ptmass_in(:,2) + v1 - vxyz_ptmass_in(:,1)
 
  call reset_centreofmass(npart,xyzh,vxyzu,nptmass,xyzmh_ptmass,vxyz_ptmass)
 
