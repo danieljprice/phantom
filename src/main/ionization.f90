@@ -27,7 +27,7 @@ module ionization_mod
                                              dlog=1.e-4
  real, private :: tanh_edge
 
- public:: cvmol
+ public:: cvmol,smol
  private::rapid_tanh,rapid_dtanh,arec1,brec1,rapid_sigm,get_cveff,imurec1
 
 contains
@@ -201,6 +201,61 @@ function cvmol(lnT)
                  + rapid_sigm((lnT-Tvib)/sigvib) &
                  + 5. )
 end function cvmol
+
+!-----------------------------------------------------------------------
+!+
+!  entropy of the rotation and vibration of molecular hydrogen, in units
+!  of Rgas per mole of H2. Since cvmol is defined such that the energy
+!  is u = cvmol*Rgas*T, the heat capacity is du/dT = Rgas*(cvmol + dcvmol/dlnT),
+!  so the entropy is the integral of this over ln T, in excess of the
+!  3/2 for translation
+!+
+!-----------------------------------------------------------------------
+real function smol(lnT)
+ real, intent(in) :: lnT
+
+ smol = 0.5*(sigrot*int_sigm((lnT-Trot)/sigrot) + sigvib*int_sigm((lnT-Tvib)/sigvib)) &
+        + cvmol(lnT) - 1.5
+
+end function smol
+
+!-----------------------------------------------------------------------
+!+
+!  Integral of 1 + rapid_sigm from minus infinity to x
+!+
+!-----------------------------------------------------------------------
+pure real function int_sigm(x)
+ real, intent(in) :: x
+
+ if (x <= -sigm_edge) then
+    int_sigm = 0.
+ elseif (x >= sigm_edge) then
+    int_sigm = 2.*x
+ else
+    int_sigm = x + sigm_edge + int_rapid_sigm(x) - int_rapid_sigm(sigm_edge)
+ endif
+
+end function int_sigm
+
+!-----------------------------------------------------------------------
+!+
+!  Indefinite integral of the rational function used in rapid_sigm
+!+
+!-----------------------------------------------------------------------
+pure real function int_rapid_sigm(x)
+ real, intent(in) :: x
+ real, parameter :: a0 = 1.01892853, a1 = 0.61598944, a2 = 0.12291505
+ real, parameter :: b1 = 0.481799, b2 = 0.480846
+ real :: y,q,alpha,beta
+
+ y     = x*x
+ q     = sqrt(4.*b2 - b1*b1)
+ alpha = a1 - a2*b1/b2
+ beta  = a0 - a2/b2
+ int_rapid_sigm = 0.5*(a2/b2*y + 0.5*alpha/b2*log(1. + (b1 + b2*y)*y) &
+                     + (beta - 0.5*alpha*b1/b2)*2./q*atan((2.*b2*y + b1)/q))
+
+end function int_rapid_sigm
 
 !-----------------------------------------------------------------------
 !+

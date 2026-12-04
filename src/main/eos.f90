@@ -349,6 +349,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
 
     ponrhoi  = presi / rhoi
     spsoundi = sqrt(gam1*ponrhoi)
+    if (gr) spsoundi = spsoundi/sqrt(1. + eni + ponrhoi)  ! divide by specific enthalpy in GR
     tempi    = temperaturei
     if (present(gamma_local)) gamma_local = gam1 ! gamma is an output
     if (present(mu_local)) mu_local = 1./get_eos_1overmu_mesa(cgsrhoi,cgseni)
@@ -392,6 +393,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
     spsoundi = spsoundi / unit_velocity
     presi    = cgspresi / unit_pressure
     ponrhoi  = presi / rhoi
+    if (gr) spsoundi = spsoundi/sqrt(1. + eni + ponrhoi)  ! divide by specific enthalpy in GR
     tempi    = temperaturei
     if (ierr /= 0) call warning('eos_idealplusrad','temperature iteration did not converge')
 
@@ -479,6 +481,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
                                    cgspresi,cgsspsoundi,gammai,do_radiation=do_radiation)
     ponrhoi  = real(cgspresi / (unit_pressure * rhoi))
     spsoundi = real(cgsspsoundi / unit_velocity)
+    if (gr) spsoundi = spsoundi/sqrt(1. + eni + ponrhoi)  ! divide by specific enthalpy in GR
     tempi    = temperaturei
     if (present(mu_local)) mu_local = 1./imui
     if (present(gamma_local)) gamma_local = gammai
@@ -1145,18 +1148,24 @@ end function entropy
 
 ! input and output are in code units. entropy is in erg/g/K
 real function get_entropy(rho,pres,mu_in,ieos)
- use units,   only:unit_density,unit_pressure,unit_ergg
- use physcon, only:kboltz
+ use units,         only:unit_density,unit_pressure,unit_ergg
+ use physcon,       only:kboltz
+ use eos_gasradrec, only:calc_uT_from_rhoP_gasradrec,get_entropy_gasradrec
  integer, intent(in) :: ieos
  real,    intent(in) :: rho,pres,mu_in
- real                :: cgsrho,cgspres,cgss
+ real                :: cgsrho,cgspres,cgss,temp,cgsu
+ integer             :: ierr
 
  cgsrho = rho * unit_density
  cgspres = pres * unit_pressure
  select case (ieos)
  case (12)
     cgss = entropy(cgsrho,cgspres,mu_in,2)
- case (10, 20)
+ case (20)
+    temp = 0.  ! use the default initial guess
+    call calc_uT_from_rhoP_gasradrec(cgsrho,cgspres,X_in,1.-X_in-Z_in,temp,cgsu,ierr=ierr,do_radiation=do_radiation)
+    cgss = get_entropy_gasradrec(cgsrho,temp,X_in,1.-X_in-Z_in,do_radiation)
+ case (10)
     cgss = entropy(cgsrho,cgspres,mu_in,3)
  case default
     cgss = entropy(cgsrho,cgspres,mu_in,1)
@@ -1207,8 +1216,8 @@ real function get_gamma1(eos_type,rho,pres,ierr,mu_local,X_local,Z_local) result
 
  call equationofstate(eos_type,ponrhoi,spsoundi,rho,0.,0.,0.,tempi,real(eni/unit_ergg),mu_local=mu,Xlocal=X,Zlocal=Z)
  gamma1 = spsoundi**2/ponrhoi
- ! in GR the ideal gas sound speed is divided by the specific enthalpy h = 1 + u + P/rho (c=1)
- if (gr .and. eos_type == 2) gamma1 = gamma1*(1. + eni/unit_ergg + ponrhoi)
+ ! in GR the sound speed is divided by the specific enthalpy h = 1 + u + P/rho (c=1)
+ if (gr) gamma1 = gamma1*(1. + eni/unit_ergg + ponrhoi)
  if (.not.ieee_is_finite(gamma1) .or. gamma1 <= 0.) ierr = 2
 
 end function get_gamma1
@@ -1297,6 +1306,7 @@ subroutine get_p_from_rho_s(ieos,S,rho,mu,P,temp,niter_out)
  use eos_idealplusrad, only:get_idealgasplusrad_tempfrompres,get_idealplusrad_pres,&
                             get_idealplusrad_tempfromrhoS
  use eos_mesa,          only: get_eos_ptemp_from_rhos_mesa_gr
+ use eos_gasradrec,     only:calc_uPT_from_rhoS_gasradrec
  use units,   only:unit_density,unit_pressure,unit_ergg
  real,    intent(in)    :: S,mu,rho
  real,    intent(inout) :: temp
@@ -1305,7 +1315,8 @@ subroutine get_p_from_rho_s(ieos,S,rho,mu,P,temp,niter_out)
  integer, intent(out), optional :: niter_out
  real,    parameter  :: eoserr=1e-12
  integer, parameter  :: nitermax = 1000
- real                :: cgsrho,cgspres,cgss
+ real                :: cgsrho,cgspres,cgss,cgsu
+ integer             :: ierr
 
  ! change to cgs unit
  cgsrho = rho*unit_density
@@ -1321,9 +1332,13 @@ subroutine get_p_from_rho_s(ieos,S,rho,mu,P,temp,niter_out)
     call get_eos_ptemp_from_rhos_mesa_gr(cgsrho,real(cgss*kboltz),cgspres,temp)
  case (12)
     call get_idealplusrad_tempfromrhoS(cgsrho,cgss,mu,temp,cgspres,niter_out)
+ case (20)
+    ! cgss is s/kB (see get_entropy)
+    call calc_uPT_from_rhoS_gasradrec(cgsrho,real(cgss*kboltz),X_in,1.-X_in-Z_in,cgsu,cgspres,temp,ierr,do_radiation)
+    if (ierr /= 0) call fatal('eos','[get_p_from_rho_s] could not solve for temperature from entropy')
  case default
     cgspres = 0.
-    call fatal('eos','[get_p_from_rho_s] only implemented for eos 2 and 12')
+    call fatal('eos','[get_p_from_rho_s] only implemented for eos 2, 10, 12 and 20')
  end select
 
  ! check temp
@@ -1650,7 +1665,7 @@ logical function eos_works_with_gr(ieos)
  integer, intent(in) :: ieos
 
  select case(ieos)
- case(2,4,10,11,12)
+ case(2,4,10,11,12,20)
     eos_works_with_gr = .true.
  case default
     eos_works_with_gr = .false.
@@ -2075,14 +2090,14 @@ end subroutine read_options_eos
 !  automatic choice of the energy variable in GR:
 !  entropy K = P/rho^gamma for an ideal gas, entropy s for
 !  equations of state that are not a simple ideal gas
-!  (gas + radiation, MESA)
+!  (gas + radiation, MESA, gas + radiation + recombination)
 !+
 !-----------------------------------------------------------------------
 pure integer function get_auto_ien_type(eos_type) result(ien)
  integer, intent(in) :: eos_type
 
  select case(eos_type)
- case(10,12)
+ case(10,12,20)
     ien = ien_entropy_s
  case default
     ien = ien_entropy

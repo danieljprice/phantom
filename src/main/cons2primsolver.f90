@@ -135,10 +135,12 @@ end subroutine primitive2conservative
 subroutine conservative2primitive(x,metrici,v,dens,u,P,temp,gamma,rho,pmom,en,ierr,ien_type)
  use utils_gr,     only:get_sqrtg,get_sqrt_gamma
  use metric_tools, only:unpack_metric
- use eos,          only:ieos,gmw,get_entropy,get_p_from_rho_s,get_u_from_rho_s,gamma_global=>gamma
+ use eos,          only:ieos,gmw,get_entropy,get_p_from_rho_s,get_u_from_rho_s,get_u_from_rhoT,equationofstate,&
+                        gamma_global=>gamma
  use io,           only:fatal
  use physcon,      only:radconst,Rg
- use units,        only:unit_density,unit_ergg
+ use units,        only:unit_density,unit_ergg,unit_pressure
+ use eos_idealplusrad, only:get_idealplusrad_gamma1
  real,    intent(in)    :: x(1:3),metrici(:,:,:)
  real,    intent(inout) :: dens,P,u,temp,gamma
  real,    intent(out)   :: v(1:3)
@@ -147,7 +149,7 @@ subroutine conservative2primitive(x,metrici,v,dens,u,P,temp,gamma,rho,pmom,en,ie
  integer, intent(in)    :: ien_type
  real :: gammaijUP(1:3,1:3)
  real :: sqrtg,sqrtg_inv,lorentz_LEO,pmom2,alpha,betadown(1:3),betaUP(1:3),enth_old,v3d(1:3)
- real :: f,df,term,lorentz_LEO2,gamfac,pm_dot_b,sqrt_gamma_inv,enth,gamma1,sqrt_gamma
+ real :: f,df,term,lorentz_LEO2,gamfac,pm_dot_b,sqrt_gamma_inv,enth,sqrt_gamma,pondens,spsound
  real :: dens_eos,p_eos,temp_eos
  real(kind=8) :: cgsdens,cgsu
  integer :: niter, i
@@ -206,17 +208,19 @@ subroutine conservative2primitive(x,metrici,v,dens,u,P,temp,gamma,rho,pmom,en,ie
           cgsdens = dens * unit_density
           cgsu = 1.5*rg*temp/gmw + radconst*temp**4/cgsdens
           u = real(cgsu / unit_ergg)
-          if (u > 0.) then
-             gamma1 = P/(u*dens)
-             gamma = 1. + gamma1
-             gamfac = gamma/gamma1
+          ! set gamfac so that enth = 1 + u + P/dens below; no adiabatic index is assumed
+          if (P > 0.) then
+             gamfac = 1. + u*dens/P
           else
-             gamma = gamma_global
-             gamfac = gamma/(gamma-1.)
+             gamfac = gamma_global/(gamma_global-1.)
           endif
+       case (20)
+          ! set gamfac so that enth = 1 + u + P/dens below; no adiabatic index is assumed
+          u = get_u_from_rhoT(dens,temp,gmw,ieos)
+          gamfac = 1. + u*dens/P
        case (2)
        case default
-          call fatal('cons2primsolver','only implemented for eos 2,10 and 12')
+          call fatal('cons2primsolver','only implemented for eos 2,10,12 and 20')
        end select
     else
        p = en*dens**gamma
@@ -273,11 +277,16 @@ subroutine conservative2primitive(x,metrici,v,dens,u,P,temp,gamma,rho,pmom,en,ie
        cgsdens = dens * unit_density
        cgsu = 1.5*rg*temp/gmw + radconst*temp**4/cgsdens
        u = real(cgsu / unit_ergg)
-       if (u > 0.) then
-          gamma = 1. + P/(u*dens)
+       ! gamma is the adiabatic index, such that cs^2 = gamma*P/dens = dP/ddens at constant entropy
+       if (P > 0.) then
+          gamma = get_idealplusrad_gamma1(cgsdens,real(P*unit_pressure),temp,gmw)
        else
           gamma = gamma_global
        endif
+    case (20)
+       u = get_u_from_rhoT(dens,temp,gmw,ieos)
+       ! gamma is the adiabatic index from the eos, such that cs^2 = gamma*P/dens = dP/ddens at constant entropy
+       call equationofstate(ieos,pondens,spsound,dens,x(1),x(2),x(3),temp,u,gamma_local=gamma)
     case (2)
        call get_u(u,P,dens,gamma)
     end select

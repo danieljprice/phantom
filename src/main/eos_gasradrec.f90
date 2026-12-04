@@ -32,6 +32,7 @@ module eos_gasradrec
  public :: equationofstate_gasradrec,calc_uT_from_rhoP_gasradrec,calc_uP_from_rhoT_gasradrec,&
            read_options_eos_gasradrec,write_options_eos_gasradrec,eos_info_gasradrec,init_eos_gasradrec
  public :: get_degeneracy_terms,get_coulomb_terms,get_dense_matter_terms,get_electron_entropy
+ public :: get_entropy_gasradrec,calc_uPT_from_rhoS_gasradrec
  private
  real, parameter :: eoserr=2.e-15, W4err=1.e-2
  !
@@ -293,19 +294,100 @@ subroutine calc_uT_from_rhoP_gasradrec(rhoi,presi,X,Y,T,u,mui,ierr,do_radiation)
     return
  endif
  call calc_uP_from_rhoT_gasradrec(rhoi,T,X,Y,u,p1,imu,do_radiation_local)
- mui = 1./imu
+ if (present(mui)) mui = 1./imu
 
 end subroutine calc_uT_from_rhoP_gasradrec
 
 !-----------------------------------------------------------------------
 !+
+!  Entropy per unit mass [erg/g/K] from density and temperature in cgs
+!  units. This is the entropy of a mixture of ideal gases of H2, H, H+,
+!  He, He+, He++ and electrons (Sackur-Tetrode entropy of each, with the
+!  statistical weights of the ground states), with abundances from the
+!  ionisation fractions, plus the rotation and vibration of H2, radiation
+!  (unless do_radiation is true), and electron degeneracy and Coulomb
+!  interactions if degeneracy is switched on. Metals are counted as
+!  half a particle per unit atomic mass, as for the pressure.
+!
+!  The entropy is consistent with the pressure and internal energy, in
+!  the sense that T ds = du - P/rho^2 drho, where the gas is neutral or
+!  fully ionised. This is only approximately true in partial ionisation
+!  zones, where the ionisation fractions are fits rather than solutions
+!  of the Saha equation
+!+
+!-----------------------------------------------------------------------
+real function get_entropy_gasradrec(d,T,X,Y,do_radiation) result(s)
+ use ionization_mod, only:get_xion,smol
+ use physcon,        only:pi,planckh,kboltz,avogadro,atomic_mass_unit,mass_electron_cgs,Rg,radconst
+ real,    intent(in) :: d,T,X,Y
+ logical, intent(in) :: do_radiation
+ integer, parameter :: nsp = 8
+ real, parameter :: gstat(nsp) = (/1.,2.,1.,1.,2.,1.,2.,1./)  ! statistical weights
+ real, parameter :: amass(nsp) = (/2.,1.,1.,4.,4.,4.,0.,2./)  ! mass in atomic mass units (electrons set below)
+ real    :: xion(4),xnu(nsp),mass(nsp),nq,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg
+ integer :: i
+
+ call get_xion(log10(d),T,Y,xion)
+ !
+ ! moles per gram of H2, H, H+, He, He+, He++, electrons and metals
+ !
+ xnu(1) = 0.5*X*(1. - xion(1))
+ xnu(2) = X*max(xion(1) - xion(2),0.)
+ xnu(3) = X*xion(2)
+ xnu(4) = 0.25*Y*(1. - xion(3))
+ xnu(5) = 0.25*Y*max(xion(3) - xion(4),0.)
+ xnu(6) = 0.25*Y*xion(4)
+ xnu(7) = X*xion(2) + 0.25*Y*(xion(3) + xion(4))
+ xnu(8) = 0.5*(1. - X - Y)
+ mass    = amass*real(atomic_mass_unit)
+ mass(7) = real(mass_electron_cgs)
+
+ s = 0.
+ do i=1,nsp
+    if (xnu(i) > tiny(0.)) then
+       nq = real(2.*pi*mass(i)*kboltz/planckh**2*T)**1.5  ! quantum concentration
+       s  = s + xnu(i)*(2.5 + log(gstat(i)*nq/(xnu(i)*d*real(avogadro))))
+    endif
+ enddo
+ if (xnu(1) > tiny(0.)) s = s + xnu(1)*smol(log(T))
+ s = s*real(Rg)
+ if (.not.do_radiation) s = s + 4.*real(radconst)*T**3/(3.*d)
+
+ call get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
+ s = s + sdeg
+
+end function get_entropy_gasradrec
+
+!-----------------------------------------------------------------------
+!+
+!  Solve for the temperature, and hence the specific internal energy
+!  and pressure, from the density and entropy per unit mass.
+!  Inputs and outputs in cgs units. T on input is the initial guess
+!+
+!-----------------------------------------------------------------------
+subroutine calc_uPT_from_rhoS_gasradrec(rho,s,X,Y,u,p,T,ierr,do_radiation)
+ real,    intent(in)    :: rho,s,X,Y
+ real,    intent(inout) :: T
+ real,    intent(out)   :: u,p
+ integer, intent(out)   :: ierr
+ logical, intent(in)    :: do_radiation
+ real :: imu
+
+ call solve_temperature(3,rho,X,Y,do_radiation,s,T,ierr)
+ call calc_uP_from_rhoT_gasradrec(rho,T,X,Y,u,p,imu,do_radiation)
+
+end subroutine calc_uPT_from_rhoS_gasradrec
+
+!-----------------------------------------------------------------------
+!+
 !  Solve for the temperature giving either the specific energy
 !  (itype=1) or the pressure (itype=2) at a given density, when
-!  degeneracy is included. Both increase monotonically with
-!  temperature but are nearly independent of it when the electrons
-!  are degenerate, so the root is bracketed and found by the Illinois
-!  variant of the false position method in ln T. If the target is less
-!  than the value for cold matter the minimum temperature is returned.
+!  degeneracy is included, or the specific entropy (itype=3). All
+!  increase monotonically with temperature, but the energy and pressure
+!  are nearly independent of it when the electrons are degenerate, so
+!  the root is bracketed and found by the Illinois variant of the false
+!  position method in ln T. If the target is less than the value for
+!  cold matter (or at 1 K for the entropy) the minimum temperature is returned.
 !  All in cgs units. T on input is used as the initial guess
 !+
 !-----------------------------------------------------------------------
@@ -316,19 +398,25 @@ subroutine solve_temperature(itype,d,X,Y,do_radiation,targetval,T,ierr)
  real,    intent(inout) :: T
  integer, intent(out)   :: ierr
  integer, parameter :: maxits = 200
- real,    parameter :: Tmax = 1.e12, xtol = 1.e-12
- real    :: xlo,xhi,flo,fhi,xnew,xold,fnew,fac
+ real,    parameter :: Tmax = 1.e15, xtol = 1.e-12
+ real    :: xlo,xhi,flo,fhi,xnew,xold,fnew,fac,Tmin,tol
  integer :: its,iside
 
  ierr = 0
+ Tmin = Tmin_degen
+ tol  = residerr
+ if (itype==3) then
+    Tmin = 1.
+    tol  = 1.e-14  ! entropy depends on temperature even when the electrons are degenerate
+ endif
  !
  ! bracket the root, starting close to the initial guess as the temperature
  ! usually changes little between calls, and widening the search each time
  !
- if (.not.(T > Tmin_degen .and. T < Tmax)) T = 1.e7
+ if (.not.(T > Tmin .and. T < Tmax)) T = 1.e7
  xhi = log(T)
  fhi = temperature_residual(itype,d,xhi,X,Y,do_radiation,targetval)
- if (abs(fhi) < residerr*abs(targetval)) return  ! initial guess is already the solution
+ if (abs(fhi) < tol*abs(targetval)) return  ! initial guess is already the solution
  xlo = xhi
  flo = fhi
  fac = 1.e-3
@@ -345,13 +433,13 @@ subroutine solve_temperature(itype,d,X,Y,do_radiation,targetval,T,ierr)
     endif
  else
     do while (flo >= 0.)
-       if (xlo <= log(Tmin_degen)) then
+       if (xlo <= log(Tmin)) then
           ! less than the value for cold matter: return the minimum temperature
-          T = Tmin_degen
+          T = Tmin
           return
        endif
        xhi = xlo; fhi = flo
-       xlo = max(xlo - fac,log(Tmin_degen))
+       xlo = max(xlo - fac,log(Tmin))
        flo = temperature_residual(itype,d,xlo,X,Y,do_radiation,targetval)
        fac = 4.*fac
     enddo
@@ -366,7 +454,7 @@ subroutine solve_temperature(itype,d,X,Y,do_radiation,targetval,T,ierr)
     if (.not.(xnew > xlo .and. xnew < xhi)) xnew = 0.5*(xlo + xhi)
     fnew = temperature_residual(itype,d,xnew,X,Y,do_radiation,targetval)
     ! converged if the residual is small, or the estimate of the root has stopped changing
-    if (abs(fnew) < residerr*abs(targetval) .or. abs(xnew - xold) < xtol .or. xhi - xlo < xtol) exit
+    if (abs(fnew) < tol*abs(targetval) .or. abs(xnew - xold) < xtol .or. xhi - xlo < xtol) exit
     xold = xnew
     if (fnew < 0.) then
        xlo = xnew; flo = fnew
@@ -384,8 +472,8 @@ end subroutine solve_temperature
 
 !-----------------------------------------------------------------------
 !+
-!  difference between the specific energy (itype=1) or pressure
-!  (itype=2) at a given density and ln T, and a target value
+!  difference between the specific energy (itype=1), pressure (itype=2)
+!  or specific entropy (itype=3) at a given density and ln T, and a target value
 !+
 !-----------------------------------------------------------------------
 real function temperature_residual(itype,d,lnT,X,Y,do_radiation,targetval) result(resid)
@@ -394,12 +482,16 @@ real function temperature_residual(itype,d,lnT,X,Y,do_radiation,targetval) resul
  logical, intent(in) :: do_radiation
  real :: eint,p,imu
 
- call calc_uP_from_rhoT_gasradrec(d,exp(lnT),X,Y,eint,p,imu,do_radiation)
- if (itype==1) then
+ select case(itype)
+ case(3)
+    resid = get_entropy_gasradrec(d,exp(lnT),X,Y,do_radiation) - targetval
+ case(1)
+    call calc_uP_from_rhoT_gasradrec(d,exp(lnT),X,Y,eint,p,imu,do_radiation)
     resid = eint - targetval
- else
+ case default
+    call calc_uP_from_rhoT_gasradrec(d,exp(lnT),X,Y,eint,p,imu,do_radiation)
     resid = p - targetval
- endif
+ end select
 
 end function temperature_residual
 
@@ -422,11 +514,12 @@ end function temperature_residual
 !  gas is as computed by the rest of the equation of state
 !+
 !-----------------------------------------------------------------------
-pure subroutine get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,theta,dthetadlnd,dthetadlnT)
+pure subroutine get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,theta,dthetadlnd,dthetadlnT,sdeg)
  use physcon, only:pi,planckh,mass_electron_cgs,c,avogadro,kboltz
  real, intent(in)  :: d,T,X
  real, intent(out) :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd
  real, intent(out), optional :: theta,dthetadlnd,dthetadlnT  ! dln(n_e)/dpsi and its derivatives
+ real, intent(out), optional :: sdeg                         ! entropy per unit mass
  real, parameter :: lnf_min = -16., eps = 1.e-4
  real :: ne,nkt,crho,ct,lnf,dfit(3,3),dfit2(3,3)
  real :: f,wf,uf,g,re,ret,ref,pe,pet,pef,xe,ue,duedlnf,duedlnT,dlnfdlnT
@@ -436,6 +529,7 @@ pure subroutine get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,t
  if (present(theta)) then
     theta = 1.; dthetadlnd = 0.; dthetadlnT = 0.
  endif
+ if (present(sdeg)) sdeg = 0.
  if (.not.degeneracy) return
 
  ne   = d*real(avogadro)*0.5*(1. + X)                ! electrons per unit volume
@@ -483,6 +577,9 @@ pure subroutine get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,t
  dpdegdT   = nkt/T*(xe*(pet + pef*dlnfdlnT) - 1.)
  dpdegdlnd = nkt*(xe*pef/ref - 1.)
  edeg      = nkt/d*(ue - 1.5)
+ ! as for the entropy, where we subtract the Sackur-Tetrode entropy of an ideal gas of electrons
+ if (present(sdeg)) sdeg = get_electron_entropy(d,T,X) - ne*real(kboltz)/d* &
+                           (2.5 + log(2.*real(2.*pi*mass_electron_cgs*kboltz/planckh**2*T)**1.5/ne))
  dedegdT   = nkt/(d*T)*(ue + duedlnT + duedlnf*dlnfdlnT - 1.5)
  !
  ! theta = dln(n_e)/dpsi, which is 1 for non-degenerate electrons and tends to zero when
@@ -597,22 +694,31 @@ end function get_electron_entropy
 !  Assumes the gas is fully ionised, so is switched on smoothly with density
 !  between 1 and 10 g/cm^3, below which the corrections are small in stellar
 !  interiors. The switch does not depend on temperature, so that the energy
-!  increases monotonically with temperature at a given density
+!  increases monotonically with temperature at a given density. The switch
+!  multiplies the free energy, so its derivative with density contributes
+!  to the pressure, as required for thermodynamic consistency
 !+
 !-----------------------------------------------------------------------
-pure subroutine get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd)
+pure subroutine get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd,sc)
  use physcon, only:pi,avogadro,kboltz,qe
  real, intent(in)  :: d,T,X,Y,theta,dthetadlnd,dthetadlnT
  real, intent(out) :: pc,ec,dpcdT,decdT,dpcdlnd
+ real, intent(out), optional :: sc  ! entropy per unit mass
  real, parameter :: a1 = 0.89752, a2 = 0.768, a3 = 0.208
- real :: ne_on_ni,ni,nikt,thc,gam,bb,ee,be,eeg,beg,begg,phi,geg,phig,phigg,gamr,gamt,wion
+ real :: ne_on_ni,ni,nikt,thc,gam,bb,ee,be,eeg,beg,begg,phi,geg,phig,phigg,gamr,gamt
+ real :: xc,wion,dwdlnd,d2wdlnd2,p0,a0
 
  pc = 0.; ec = 0.; dpcdT = 0.; decdT = 0.; dpcdlnd = 0.
+ if (present(sc)) sc = 0.
  !
  ! switch on smoothly with density
  !
- wion = smoothstep(log10(d/rho_coulomb_min))
+ xc   = min(max(log10(d/rho_coulomb_min),0.),1.)
+ wion = smoothstep(xc)
  if (.not.degeneracy .or. wion <= 0.) return
+ dwdlnd   = 6.*xc*(1. - xc)/log(10.)
+ d2wdlnd2 = 0.
+ if (xc < 1.) d2wdlnd2 = 6.*(1. - 2.*xc)/log(10.)**2
  !
  ! number of ions, and of electrons per ion, for fully ionised gas
  ! with 1/mu = 2X + 3/4 Y + 1/2 Z, of which (1 + X)/2 are electrons
@@ -645,11 +751,14 @@ pure subroutine get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcd
  !
  ! pressure and energy from the derivatives of the free energy with density and temperature
  !
- pc      = -wion*nikt*phig*gamr
+ a0      = -nikt*phi        ! free energy per unit volume
+ p0      = -nikt*phig*gamr  ! pressure without the switch
+ pc      =  wion*p0 + dwdlnd*a0
  ec      =  wion*nikt/d*phig*gamt
- dpcdT   = pc/T*(1. + phigg/phig*gamt)
+ dpcdT   = (wion*p0*(1. + phigg/phig*gamt) + dwdlnd*a0*(1. + phig/phi*gamt))/T
  decdT   = ec/T*(1. + phigg/phig*gamt)
- dpcdlnd = pc*(1. + phigg/phig*gamr)
+ dpcdlnd = wion*p0*(1. + phigg/phig*gamr) + dwdlnd*(a0 + 2.*p0) + d2wdlnd2*a0
+ if (present(sc)) sc = wion*nikt/(d*T)*(phi + phig*gamt)  ! minus the derivative of the free energy with T
 
 end subroutine get_coulomb_terms
 
@@ -675,17 +784,19 @@ end function smoothstep
 !  temperature and ln(density). All in cgs units.
 !+
 !-----------------------------------------------------------------------
-pure subroutine get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+pure subroutine get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
  real, intent(in)  :: d,T,X,Y
  real, intent(out) :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd
- real :: theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd
+ real, intent(out), optional :: sdeg  ! correction to the entropy per unit mass
+ real :: theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd,sc
 
  if (d <= rho_coulomb_min) then  ! Coulomb terms are switched off
-    call get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+    call get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg=sdeg)
     return
  endif
- call get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,theta,dthetadlnd,dthetadlnT)
- call get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd)
+ call get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,theta,dthetadlnd,dthetadlnT,sdeg)
+ call get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd,sc)
+ if (present(sdeg)) sdeg = sdeg + sc
  pdeg      = pdeg + pc
  edeg      = edeg + ec
  dpdegdT   = dpdegdT + dpcdT

@@ -141,7 +141,15 @@ subroutine test_all(ntests, npass)
     !
     !--check sound speed is consistent with the pressure
     !
-    if (.not.gr) call test_cs_is_dpdrho(ntests,npass,ieos)
+    call test_cs_is_dpdrho(ntests,npass,ieos)
+    !
+    !--check pressure, temperature and internal energy are thermodynamically consistent
+    !
+    call test_thermodynamic_consistency(ntests,npass,ieos)
+    !
+    !--check the entropy used as the energy variable in GR is consistent with P and u
+    !
+    call test_entropy(ntests,npass,ieos)
  enddo
 
 end subroutine test_all
@@ -377,9 +385,13 @@ subroutine test_degeneracy(ntests, npass)
                          equationofstate_gasradrec,get_electron_entropy
  use testutils,     only:checkval,update_test_scores
  use physcon,       only:kboltz,avogadro,qe,pi,mass_electron_cgs,planckh
+ use units,         only:unit_density
  integer, intent(inout) :: ntests,npass
- integer :: nfail(9),nfailfd(11),nfailc(5),nfails(4),ierr,i
- real :: s1,s2
+ integer :: nfail(9),nfailfd(11),nfailc(5),nfails(5),ierr,i
+ real :: s1,s2,errs(3)
+ integer :: nfailse(3)
+ real, parameter :: rhos(10)  = (/2.113e6,1.e5,1.4e4,1.e2,3.,1.e-6,1.e-9,1.e-9,1.e-6,1.e-12/)
+ real, parameter :: temps(10) = (/8.493e7,1.e8,1.43e8,1.e7,1.e7,1.e6,1.e6,1.e3,1.e3,3.e2/)
  real :: pc,ec,dpcdT,decdT,dpcdlnd,pc2,ec2,kappa,nion,gamc
  real :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,rho,temp,X,Y,p_nd,pres,eni,imu,temp2,eni2,mu,p2,cs,gam,p_ideal
  real :: pdeg2,edeg2,dum(3),pplus,pminus
@@ -444,6 +456,7 @@ subroutine test_degeneracy(ntests, npass)
 
  ! electron entropy: compare with numerical integration, and check T ds = du at constant density
  nfails = 0
+ nfailse = 0
  do i=1,4
     rho = rhoref(i); temp = tempref(i)
     s1 = get_electron_entropy(rho,temp,X)
@@ -456,6 +469,30 @@ subroutine test_degeneracy(ntests, npass)
  call checkval((s2 - s1)/eps,dedegdT + 1.5*rho/mue*real(avogadro*kboltz)/rho,1.e-4,nfails(2),&
                'T ds/dT = du/dT for degenerate electrons')
  call checkval(s1,8.708373e4,2.e-2,nfails(3),'entropy of degenerate electrons')
+ ! pressure and energy with degeneracy and Coulomb terms should satisfy the Maxwell relation,
+ ! including where the Coulomb terms are being switched on (3 g/cm^3)
+ do i=1,5
+    if (i <= 4) then
+       rho = rhoref(i); temp = tempref(i)
+    else
+       rho = 3.; temp = 1.e7
+    endif
+    call checkval(thermodynamic_residual(20,rho/real(unit_density),temp),0.,1.e-5,nfails(5),&
+                  'thermodynamic consistency with degeneracy')
+ enddo
+ ! the entropy should be consistent with the pressure and energy where the gas is fully ionised,
+ ! including with degenerate electrons and Coulomb interactions, and where it is molecular or neutral
+ ! (the cold points are tested without degeneracy, which imposes a minimum temperature)
+ do i=1,size(rhos)
+    degeneracy = (temps(i) > 1.e3)
+    call get_entropy_errors(20,rhos(i)/real(unit_density),temps(i),errs)
+    call checkval(errs(1),0.,1.e-8,nfailse(1),'P recovered from density and entropy')
+    call checkval(errs(2),0.,1.e-5,nfailse(2),'T ds/dT = du/dT')
+    call checkval(errs(3),0.,1.e-5,nfailse(3),'T ds/drho = du/drho - P/rho^2')
+ enddo
+ degeneracy = .true.
+ call update_test_scores(ntests,nfailse,npass)
+
  ! Sackur-Tetrode entropy of non-degenerate, non-relativistic electrons
  rho = 1.e-6; temp = 1.e4
  s1 = get_electron_entropy(rho,temp,X)
@@ -661,6 +698,7 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
  use eos,       only:eos_requires_isothermal,get_u_from_rhoT,gmw
  use testutils, only:checkvalbuf,checkvalbuf_end,update_test_scores
  use units,     only:unit_density
+ use dim,       only:gr
  integer, intent(inout) :: ntests,npass
  integer, intent(in)    :: ieos
  real,    parameter :: rho_cgs(3) = (/1.e-12,1.e-9,1.e-6/), temp(4) = (/1.e3,1.e4,1.e5,1.e6/)
@@ -707,6 +745,8 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
           dpdu   = (pp - pm)/(2.*eps*ui)
           cs2_fd = cs2_fd + p0/rhoi**2*dpdu
        endif
+       ! in GR the sound speed is divided by the specific enthalpy
+       if (gr) cs2_fd = cs2_fd/(1. + ui + p0/rhoi)
        call checkvalbuf(cs**2,cs2_fd,tol,'cs^2 = dP/drho',nfailed(1),ncheck,errmax)
     enddo
  enddo
@@ -714,6 +754,183 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
  call update_test_scores(ntests,nfailed,npass)
 
 end subroutine test_cs_is_dpdrho
+
+!----------------------------------------------------------------------------
+!+
+!  test that the pressure and internal energy are thermodynamically
+!  consistent as functions of density and temperature, i.e. that
+!  ds = (du - P/rho^2 drho)/T is an exact differential, so an entropy exists
+!+
+!----------------------------------------------------------------------------
+subroutine test_thermodynamic_consistency(ntests,npass,ieos)
+ use eos,       only:eos_requires_isothermal
+ use testutils, only:checkvalbuf,checkvalbuf_end,update_test_scores
+ use units,     only:unit_density
+ integer, intent(inout) :: ntests,npass
+ integer, intent(in)    :: ieos
+ real,    parameter :: rho_cgs(3) = (/1.e-12,1.e-9,1.e-6/), temp(4) = (/1.e3,1.e4,1.e5,1.e6/)
+ integer :: i,j,nfailed(1),ncheck
+ real    :: errmax,tol,tmin
+
+ if (eos_requires_isothermal(ieos)) return
+ tol  = 1.e-6
+ tmin = 0.
+ select case(ieos)
+ case(4,9,11,23,25)
+    return  ! temperature is not defined, or not a thermodynamic temperature
+ case(15,16)
+    return  ! Helmholtz and Shen tables do not cover these densities
+ case(10)
+    tol  = 1.e-2  ! interpolated from tables
+    tmin = 1.e4   ! below the MESA tables at these densities
+ case(20)
+    tol  = 0.3  ! ionisation fractions are fits, not solutions of the Saha equation, so the
+                ! eos is only consistent where the gas is neutral or fully ionised
+ end select
+
+ nfailed = 0
+ ncheck  = 0
+ errmax  = 0.
+ do i=1,size(rho_cgs)
+    do j=1,size(temp)
+       if (temp(j) < tmin) cycle
+       call checkvalbuf(thermodynamic_residual(ieos,rho_cgs(i)/unit_density,temp(j)),0.,tol,&
+                        'thermodynamic consistency',nfailed(1),ncheck,errmax)
+    enddo
+ enddo
+ call checkvalbuf_end('thermodynamic consistency of P and u',ncheck,nfailed(1),errmax,tol)
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_thermodynamic_consistency
+
+!----------------------------------------------------------------------------
+!+
+!  test the entropy s used as the energy variable in GR: that the pressure
+!  can be recovered from the density and entropy, and that the entropy is
+!  consistent with the pressure and internal energy, T ds = du - P/rho^2 drho
+!+
+!----------------------------------------------------------------------------
+subroutine test_entropy(ntests,npass,ieos)
+ use testutils, only:checkvalbuf,checkvalbuf_end,update_test_scores
+ use units,     only:unit_density
+ integer, intent(inout) :: ntests,npass
+ integer, intent(in)    :: ieos
+ real,    parameter :: rho_cgs(3) = (/1.e-12,1.e-9,1.e-6/), temp(4) = (/1.e3,1.e4,1.e5,1.e6/)
+ integer :: i,j,nfailed(3),ncheck(3)
+ real    :: errmax(3),tol,err(3)
+
+ tol = 1.e-6
+ select case(ieos)
+ case(2,5,12)
+ case(20)
+    tol = 0.3  ! only consistent where the gas is neutral or fully ionised, see above
+ case default
+    return     ! s entropy is not implemented, or needs tables to be read (MESA)
+ end select
+
+ nfailed = 0
+ ncheck  = 0
+ errmax  = 0.
+ do i=1,size(rho_cgs)
+    do j=1,size(temp)
+       call get_entropy_errors(ieos,rho_cgs(i)/unit_density,temp(j),err)
+       call checkvalbuf(err(1),0.,1.e-8,'P(rho,s)',nfailed(1),ncheck(1),errmax(1))
+       call checkvalbuf(err(2),0.,tol,'T ds/dT = du/dT',nfailed(2),ncheck(2),errmax(2))
+       call checkvalbuf(err(3),0.,tol,'T ds/drho = du/drho - P/rho^2',nfailed(3),ncheck(3),errmax(3))
+    enddo
+ enddo
+ call checkvalbuf_end('P recovered from density and entropy',ncheck(1),nfailed(1),errmax(1),1.e-8)
+ call checkvalbuf_end('T ds/dT = du/dT',ncheck(2),nfailed(2),errmax(2),tol)
+ call checkvalbuf_end('T ds/drho = du/drho - P/rho^2',ncheck(3),nfailed(3),errmax(3),tol)
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_entropy
+
+!----------------------------------------------------------------------------
+!+
+!  errors in the entropy at a given density (code units) and temperature:
+!  err(1) relative error in the pressure recovered from density and entropy
+!  err(2) error in T ds = du at constant density, relative to du
+!  err(3) error in T ds = du - P/rho^2 drho at constant temperature,
+!         relative to P/rho^2 drho
+!+
+!----------------------------------------------------------------------------
+subroutine get_entropy_errors(ieos,rhoi,temp,err)
+ use eos,     only:get_entropy,get_p_from_rho_s,gmw
+ use physcon, only:kboltz
+ integer, intent(in)  :: ieos
+ real,    intent(in)  :: rhoi,temp
+ real,    intent(out) :: err(3)
+ real, parameter :: eps = 1.e-4
+ real :: p0,u0,pp,pm,up,um,s0,sp,sm,p1,tempi
+
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp,p0,u0)
+ s0 = get_entropy(rhoi,p0,gmw,ieos)
+ tempi = temp*1.1  ! initial guess
+ call get_p_from_rho_s(ieos,s0,rhoi,gmw,p1,tempi)
+ err(1) = p1/p0 - 1.
+
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. + eps),pp,up)
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. - eps),pm,um)
+ sp = get_entropy(rhoi,pp,gmw,ieos)
+ sm = get_entropy(rhoi,pm,gmw,ieos)
+ err(2) = real(kboltz)*temp*(sp - sm)/(up - um) - 1.
+
+ call get_p_and_u_from_rhoT(ieos,rhoi*(1. + eps),temp,pp,up)
+ call get_p_and_u_from_rhoT(ieos,rhoi*(1. - eps),temp,pm,um)
+ sp = get_entropy(rhoi*(1. + eps),pp,gmw,ieos)
+ sm = get_entropy(rhoi*(1. - eps),pm,gmw,ieos)
+ err(3) = (real(kboltz)*temp*(sp - sm) - (up - um))/(2.*eps*p0/rhoi) + 1.
+
+end subroutine get_entropy_errors
+
+!----------------------------------------------------------------------------
+!+
+!  Relative error in the Maxwell relation
+!
+!   P = rho^2 du/drho|_T + T dP/dT|_rho
+!
+!  which follows from equality of the mixed second derivatives of the
+!  entropy, with ds = du/T - P/(rho^2 T) drho. Density is in code units.
+!  Derivatives are by central differences
+!+
+!----------------------------------------------------------------------------
+real function thermodynamic_residual(ieos,rhoi,temp) result(resid)
+ integer, intent(in) :: ieos
+ real,    intent(in) :: rhoi,temp
+ real, parameter :: eps = 1.e-4
+ real :: p0,u0,pp,pm,up,um,dudlnrho,dpdlnT
+
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp,p0,u0)
+ call get_p_and_u_from_rhoT(ieos,rhoi*(1. + eps),temp,pp,up)
+ call get_p_and_u_from_rhoT(ieos,rhoi*(1. - eps),temp,pm,um)
+ dudlnrho = (up - um)/(2.*eps)
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. + eps),pp,up)
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. - eps),pm,um)
+ dpdlnT = (pp - pm)/(2.*eps)
+
+ resid = (rhoi*dudlnrho + dpdlnT)/p0 - 1.
+
+end function thermodynamic_residual
+
+!----------------------------------------------------------------------------
+!+
+!  pressure and specific internal energy from density and temperature
+!+
+!----------------------------------------------------------------------------
+subroutine get_p_and_u_from_rhoT(ieos,rhoi,temp,presi,ui)
+ use eos, only:equationofstate,get_u_from_rhoT,gmw
+ integer, intent(in)  :: ieos
+ real,    intent(in)  :: rhoi,temp
+ real,    intent(out) :: presi,ui
+ real :: ponrhoi,spsoundi,tempi
+
+ ui    = get_u_from_rhoT(rhoi,temp,gmw,ieos)
+ tempi = temp
+ call equationofstate(ieos,ponrhoi,spsoundi,rhoi,3.,2.,1.,tempi,ui)
+ presi = ponrhoi*rhoi
+
+end subroutine get_p_and_u_from_rhoT
 
 !----------------------------------------------------------------------------
 !+

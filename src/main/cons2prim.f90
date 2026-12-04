@@ -47,7 +47,9 @@ contains
 subroutine prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,dens,use_sink)
  use io,              only:fatal
  use part, only:isdead_or_accreted,ien_type,eos_vars,igasP,igamma,itemp,rho
- use eos,  only:gamma,ieos
+ use eos,  only:gamma,ieos,gmw
+ use eos_idealplusrad, only:get_idealplusrad_gamma1
+ use units, only:unit_density,unit_pressure
  integer, intent(in)  :: npart
  real,    intent(in)  :: xyzh(:,:),metrics(:,:,:,:),vxyzu(:,:)
  real,    intent(out) :: pxyzu(:,:)
@@ -61,6 +63,7 @@ subroutine prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,dens,use_sink)
  tempi = -1.
  !$omp parallel do default (none) &
  !$omp shared(xyzh,metrics,vxyzu,dens,pxyzu,npart,ien_type,eos_vars,gamma,ieos,use_sink,rho) &
+!$omp shared(unit_density,unit_pressure,gmw) &
  !$omp private(i,pri,xyzhi,vxyzui,densi) &
  !$omp firstprivate(tempi)
  do i=1,npart
@@ -82,10 +85,10 @@ subroutine prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,dens,use_sink)
           ! save eos vars for later use
           eos_vars(igasP,i)  = pri
           eos_vars(itemp,i)  = tempi
-          if (vxyzu(4,i) > 0. .and. ieos == 12) then
-             eos_vars(igamma,i) = 1. + pri/(dens(i)*vxyzu(4,i))
+          if (pri > 0. .and. ieos == 12) then
+             ! adiabatic index for gas plus radiation
+             eos_vars(igamma,i) = get_idealplusrad_gamma1(real(dens(i)*unit_density),real(pri*unit_pressure),tempi,gmw)
           else
-             ! prevent getting NaN or Infinity when u = 0
              eos_vars(igamma,i) = gamma
           endif
        endif
