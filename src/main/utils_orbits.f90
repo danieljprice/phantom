@@ -33,7 +33,7 @@ module orbits
  public :: get_semimajor_axis
  public :: get_orbital_period
  public :: get_eccentricity,get_eccentricity_vector
- public :: get_pericentre_distance
+ public :: get_pericentre_distance,set_pericentre_distance
  public :: get_inclination
  public :: get_argument_of_periapsis
  public :: get_longitude_of_ascending_node
@@ -237,6 +237,40 @@ real function get_pericentre_distance(mu,dx,dv) result(rperi)
  rperi = h**2/(mu*(1.+e))
 
 end function get_pericentre_distance
+
+!----------------------------------------------------------------
+!+
+!  Change the velocity dv so that the orbit has pericentre distance
+!  rperi, keeping the separation dx, the speed (hence the energy, or
+!  v_inf of a hyperbolic orbit), the orbital plane and the sign of the
+!  radial velocity, i.e. change only the impact parameter.
+!  ierr=1 if rperi cannot be reached from the current separation
+!+
+!----------------------------------------------------------------
+subroutine set_pericentre_distance(mu,dx,dv,rperi,ierr)
+ real,    intent(in)    :: mu,dx(3),rperi
+ real,    intent(inout) :: dv(3)
+ integer, intent(out)   :: ierr
+ real :: r,v2,h,vt,vr,rhat(3),nhat(3),that(3)
+
+ ierr = 0
+ r  = sqrt(dot_product(dx,dx))
+ v2 = dot_product(dv,dv)
+ ! angular momentum from the speed at pericentre, v_p^2 = v^2 - 2 mu/r + 2 mu/r_p
+ h  = rperi*sqrt(max(v2 - 2.*mu/r + 2.*mu/rperi,0.))
+ vt = h/r
+ nhat = get_angmom_vector(dx,dv)
+ if (vt**2 > v2 .or. rperi > r .or. dot_product(nhat,nhat) <= 0.) then
+    ierr = 1
+    return
+ endif
+ rhat = dx/r
+ nhat = nhat/sqrt(dot_product(nhat,nhat))
+ that = cross_product(nhat,rhat)
+ vr   = sign(sqrt(v2 - vt**2),dot_product(dx,dv))
+ dv   = vr*rhat + vt*that
+
+end subroutine set_pericentre_distance
 
 !----------------------------------------------------------------
 !+
