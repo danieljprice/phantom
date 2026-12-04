@@ -391,13 +391,15 @@ end function is_density_unit
 !------------------------------------------------------------------------------------
 !+
 !  parse a string like '10.*days' or '10*au' and return the value in code units
-!  if there is no recognisable units, the value is returned unscaled
+!  if there is no recognisable units, the value is returned unscaled.
+!  If a default is given, it is returned if the string cannot be read
 !+
 !------------------------------------------------------------------------------------
-real function in_code_units(string,ierr,unit_type) result(rval)
+real function in_code_units(string,ierr,unit_type,default) result(rval)
  character(len=*), intent(in)  :: string
  integer,          intent(out) :: ierr
  character(len=*), intent(in), optional :: unit_type
+ real,             intent(in), optional :: default
  real(kind=8) :: val
  character(len=len_utype) :: utype
 
@@ -405,16 +407,12 @@ real function in_code_units(string,ierr,unit_type) result(rval)
 
  ! return an error if incorrect dimensions (e.g. mass instead of length)
  if (present(unit_type)) then
-    if ((trim(utype) /= 'none') .and. trim(utype) /= trim(unit_type)) then
-       ierr = 2
-       rval = real(val)
-       return
-    endif
+    if ((trim(utype) /= 'none') .and. trim(utype) /= trim(unit_type)) ierr = 2
  endif
 
  if (ierr /= 0) then
     rval = real(val)
-    return
+    if (present(default)) rval = default
  else
     select case(trim(utype))
     case('time')

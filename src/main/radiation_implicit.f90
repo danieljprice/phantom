@@ -192,13 +192,14 @@ end subroutine init_remote_values
 !+
 !---------------------------------------------------------
 subroutine load_EU0(i,rad,vxyzu,radprop,EU0)
+ use part, only:eos_vars
  integer, intent(in)    :: i
  real,    intent(in)    :: rad(:,:),vxyzu(:,:),radprop(:,:)
  real,    intent(inout) :: EU0(:,:)
 
  EU0(1,i) = rad(iradxi,i)
  EU0(2,i) = vxyzu(4,i)
- EU0(3,i) = get_cv(cv_type,rho(i),vxyzu(4,i))
+ EU0(3,i) = get_cv(cv_type,rho(i),vxyzu(4,i),eos_vars(imu,i))
  EU0(4,i) = get_kappa(iopacity_type,vxyzu(4,i),EU0(3,i),rho(i))
  EU0(5,i) = radprop(ilambda,i)
  EU0(6,i) = radprop(iedd,i)
@@ -211,6 +212,7 @@ end subroutine load_EU0
 !+
 !---------------------------------------------------------
 subroutine save_radiation_energies(npart,rad,xyzh,vxyzu,radprop,drad,origEU,save_cv)
+ use part, only:eos_vars
  integer, intent(in)    :: npart
  real,    intent(in)    :: rad(:,:),xyzh(:,:),vxyzu(:,:)
  logical, intent(in)    :: save_cv
@@ -220,14 +222,14 @@ subroutine save_radiation_energies(npart,rad,xyzh,vxyzu,radprop,drad,origEU,save
  real                :: rhoi
 
  !$omp parallel do schedule(static) default(none) &
- !$omp shared(rad,origeu,vxyzu,xyzh,npart,radprop,save_cv,iopacity_type,drad,cv_type,rho) &
+ !$omp shared(rad,origeu,vxyzu,xyzh,npart,radprop,save_cv,iopacity_type,drad,cv_type,rho,eos_vars) &
  !$omp private(i,rhoi)
  do i = 1,npart
     origEU(1,i) = rad(iradxi,i)
     origEU(2,i) = vxyzu(4,i)
     if (save_cv) then
        rhoi = rho(i)
-       radprop(icv,i) = get_cv(cv_type,rhoi,vxyzu(4,i))
+       radprop(icv,i) = get_cv(cv_type,rhoi,vxyzu(4,i),eos_vars(imu,i))
        radprop(ikappa,i) = get_kappa(iopacity_type,vxyzu(4,i),radprop(icv,i),rhoi)
     endif
     drad(:,i) = 0.  ! Set dxi/dt = 0 for implicit scheme
@@ -801,6 +803,7 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
        diffusion_denominator = varinew(2,i)
        pres_numerator = pdvvisc(i)/get_pmass(i,.true.) ! in phantom pdvvisc->luminosity which is m*du/dt not du/dt
        pres_denominator = 0.
+       mui = eos_vars(imu,i)
        Ei = EU0(1,i)
        Ui = EU0(2,i)
        cvi = EU0(3,i)
@@ -840,7 +843,6 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
           radprop(ikappa,i) = get_kappa(iopacity_type,Ui,cvi,rhoi)
           dust_tempi = dust_temperature(rad(iradxi,i),Ui,rhoi,dust_kappai,dust_cooling,heatingISRi,dust_gas)
           gas_temp = Ui/cvi
-          mui = eos_vars(imu,i)
           xnH2 = rhoi*unit_density/(mui*mass_proton_cgs)  ! Mike: Check units
        endif
 
@@ -862,7 +864,7 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
           !
           call set_heating_cooling_low_rhoT(i,EU0(1,i),EU0(2,i),origEU(1,i),origEU(2,i),&
                                             EU0(3,i),dti,diffusion_denominator,pres_numerator,radpresdenom,&
-                                            rhoi,xnH2,heatingISRi,e_planetesimali,metallicity,gas_temp,ieqtype,&
+                                            rhoi,mui,xnH2,heatingISRi,e_planetesimali,metallicity,gas_temp,ieqtype,&
                                             betaval,betaval_d,gammaval,chival,tfour,dust_tempi,gas_dust_val,&
                                             dustgammaval,gas_dust_cooling,cosmic_ray,cooling_line,photoelectric,&
                                             h2form,dust_heating,dust_term,skip_quartic,U1i,ierr)
@@ -1032,7 +1034,7 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
        if (.not. iamtype(iphase(i))==iboundary) then
           EU0(1,i) = E1i
           EU0(2,i) = U1i
-          EU0(3,i) = get_cv(cv_type,rhoi,U1i)
+          EU0(3,i) = get_cv(cv_type,rhoi,U1i,mui)
           EU0(4,i) = get_kappa(iopacity_type,U1i,EU0(3,i),rhoi)
        endif
 
@@ -1059,7 +1061,7 @@ end subroutine update_gas_radiation_energy
 !+
 !---------------------------------------------------------
 subroutine set_heating_cooling_low_rhoT(i,eradi,ugasi,orig_eradi,orig_ugasi,cvi,dti,&
-           diffusion_denominator,pres_numerator,radpresdenom,rhoi,xnH2,heatingISRi,&
+           diffusion_denominator,pres_numerator,radpresdenom,rhoi,mui,xnH2,heatingISRi,&
            e_planetesimali,metallicity,gas_temp,ieqtype,betaval,betaval_d,gammaval,&
            chival,tfour,dust_tempi,gas_dust_val,dustgammaval,gas_dust_cooling,&
            cosmic_ray,cooling_line,photoelectric,h2form,dust_heating,dust_term,skip_quartic,U1i,ierr)
@@ -1067,7 +1069,7 @@ subroutine set_heating_cooling_low_rhoT(i,eradi,ugasi,orig_eradi,orig_ugasi,cvi,
  use physcon, only:eV
  use eos,     only:get_u_from_rhoT,ieos
  integer, intent(in)    :: i
- real,    intent(in)    :: eradi,ugasi,orig_eradi,orig_ugasi,xnH2,metallicity,gas_temp,rhoi
+ real,    intent(in)    :: eradi,ugasi,orig_eradi,orig_ugasi,xnH2,metallicity,gas_temp,rhoi,mui
  real,    intent(in)    :: heatingISRi,dti,diffusion_denominator,radpresdenom,pres_numerator,e_planetesimali
  real,    intent(inout) :: cvi
  logical, intent(out)   :: skip_quartic
@@ -1128,14 +1130,14 @@ subroutine set_heating_cooling_low_rhoT(i,eradi,ugasi,orig_eradi,orig_ugasi,cvi,
  if (.true.) then
     try_loop: do itry = 1,2
        u_found = ugasi  ! ugasi = EU0(2,i)
-       t_found = ugasi/get_cv(cv_type,rhoi,u_found)
+       t_found = ugasi/get_cv(cv_type,rhoi,u_found,mui)
        t_orig = t_found
        do iterationloop = 1,100
           u_last = u_found
           t_last = t_found
 
-          u_found = get_u_from_rhoT(rhoi,t_found,ieos)
-          cv1 = get_cv(cv_type,rhoi,u_found)
+          u_found = get_u_from_rhoT(rhoi,t_found,mui,ieos)
+          cv1 = get_cv(cv_type,rhoi,u_found,mui)
           t_found = u_found/cv1
           !
           !--For calculating numerical derivative with gas temperature,
@@ -1147,7 +1149,7 @@ subroutine set_heating_cooling_low_rhoT(i,eradi,ugasi,orig_eradi,orig_ugasi,cvi,
              t_plus = t_found * 1.01
           endif
           tdiff = t_plus - t_found
-          u_plus = get_u_from_rhoT(rhoi,t_plus,ieos)
+          u_plus = get_u_from_rhoT(rhoi,t_plus,mui,ieos)
           !--Molecular line cooling.  NOTE that because cooling_line_rate() sets the
           !     abundances of carbon (in the chemistry() array) it it important that
           !     the t_found call is done after the t_plus call otherwise the carbon
@@ -1224,12 +1226,12 @@ subroutine set_heating_cooling_low_rhoT(i,eradi,ugasi,orig_eradi,orig_ugasi,cvi,
 
           if (t_found < 1.) t_found = 1.
 
-          u_found = get_u_from_rhoT(rhoi,t_found,ieos)
+          u_found = get_u_from_rhoT(rhoi,t_found,mui,ieos)
           !
           !--Test for success
           !
           if (abs((t_found - t_last)/t_orig) < 1.e-3) then
-             U1i = get_u_from_rhoT(rhoi,t_found,ieos)
+             U1i = get_u_from_rhoT(rhoi,t_found,mui,ieos)
              cvi = cv1
              photoelectric = photoelectric1
              cooling_line = cooling_line1

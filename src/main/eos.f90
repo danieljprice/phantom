@@ -39,8 +39,8 @@ module eos
 !
 ! :Runtime parameters:
 !   - T_warm             : *temperature of atomic warm neutral background in K*
-!   - X                  : *H mass fraction (ignored if variable composition)*
-!   - Z                  : *metallicity (ignored if variable composition)*
+!   - X                  : *H mass fraction (composition of the ionised gas)*
+!   - Z                  : *metallicity (composition of the ionised gas)*
 !   - ien_type           : *energy variable (0=auto,1=entropy,2=entropy_s)*
 !   - ieos               : *eqn of state (1=isoth;2=adiab;3=locally iso;8=barotropic)*
 !   - ipdv_heating       : *heating from PdV work (0=off, 1=on)*
@@ -139,7 +139,7 @@ contains
 !  (and position in the case of the isothermal disc)
 !+
 !----------------------------------------------------------------
-subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gamma_local,mu_local,Xlocal,Zlocal,radxi)
+subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gamma_local,mu_local,Xlocal,Zlocal)
  use io,            only:fatal,error,warning
  use part,          only:xyzmh_ptmass, nptmass
  use units,         only:unit_density,unit_pressure,unit_ergg,unit_velocity
@@ -162,7 +162,7 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
  real,    intent(inout) :: tempi
  real,    intent(in),    optional :: eni
  real,    intent(inout), optional :: mu_local,gamma_local
- real,    intent(in),    optional :: Xlocal,Zlocal,radxi
+ real,    intent(in),    optional :: Xlocal,Zlocal
  integer :: ierr, i
  real    :: r1,r2
  real    :: mass_r, mass ! defined for generalised Farris prescription
@@ -472,13 +472,8 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
     else
        temperaturei = min(0.67 * cgseni * mui / Rg, (cgseni*cgsrhoi/radconst)**0.25)
     endif
-    if (present(radxi)) then
-       call equationofstate_gasradrec(cgsrhoi,cgseni*cgsrhoi,temperaturei,imui,X_i,1.-X_i-Z_i,&
-                                      cgspresi,cgsspsoundi,gammai,do_radiation=do_radiation,xi=radxi)
-    else
-       call equationofstate_gasradrec(cgsrhoi,cgseni*cgsrhoi,temperaturei,imui,X_i,1.-X_i-Z_i,&
-                                      cgspresi,cgsspsoundi,gammai,do_radiation=do_radiation)
-    endif
+    call equationofstate_gasradrec(cgsrhoi,cgseni*cgsrhoi,temperaturei,imui,X_i,1.-X_i-Z_i,&
+                                   cgspresi,cgsspsoundi,gammai,do_radiation=do_radiation)
     ponrhoi  = real(cgspresi / (unit_pressure * rhoi))
     spsoundi = real(cgsspsoundi / unit_velocity)
     tempi    = temperaturei
@@ -918,33 +913,44 @@ end function get_local_u_internal
 
 !-----------------------------------------------------------------------
 !+
-!  get u from rho, T
+!  get u from rho, T and mean molecular weight. Optional gamma_local,
+!  X and Z override the global adiabatic index and composition
 !+
 !-----------------------------------------------------------------------
-real function get_u_from_rhoT(rho,temp,eos_type,uguess) result(u)
+real function get_u_from_rhoT(rho,temp,mu,eos_type,gamma_local,X,Z) result(u)
  use eos_mesa,         only:get_eos_u_from_rhoT_mesa
  use eos_idealplusrad, only:get_idealplusrad_enfromtemp
+ use eos_gasradrec,    only:calc_uP_from_rhoT_gasradrec
  use units,            only:unit_density,unit_ergg
  integer, intent(in) :: eos_type
- real,    intent(in) :: rho,temp
- real,    intent(in), optional :: uguess
+ real,    intent(in) :: rho,temp,mu
+ real,    intent(in), optional :: gamma_local,X,Z
+ real :: pres_cgs,imu,gam,Xfrac,Zfrac
+
+ gam   = gamma
+ Xfrac = X_in
+ Zfrac = Z_in
+ if (present(gamma_local)) gam   = gamma_local
+ if (present(X))           Xfrac = X
+ if (present(Z))           Zfrac = Z
 
  ! rho and u are in code units, temperature in K
  select case (eos_type)
  case(10) ! MESA EoS, tables are in cgs units
-    if (present(uguess)) then
-       call get_eos_u_from_rhoT_mesa(real(rho*unit_density),temp,u,real(uguess*unit_ergg))
-    else
-       call get_eos_u_from_rhoT_mesa(real(rho*unit_density),temp,u)
-    endif
+    call get_eos_u_from_rhoT_mesa(real(rho*unit_density),temp,u)
     u = u/unit_ergg
 
  case(12) ! ideal gas plus radiation
-    call get_idealplusrad_enfromtemp(real(rho*unit_density),temp,gmw,u)
+    call get_idealplusrad_enfromtemp(real(rho*unit_density),temp,mu,u)
+    u = u/unit_ergg
+
+ case(20) ! gas + radiation + recombination
+    call calc_uP_from_rhoT_gasradrec(real(rho*unit_density),temp,Xfrac,1.-Xfrac-Zfrac,u,pres_cgs,imu,&
+                                     do_radiation=do_radiation)
     u = u/unit_ergg
 
  case default
-    u = temp/(gmw*temperature_coef*(gamma-1.))
+    u = temp/(mu*temperature_coef*(gam-1.))
  end select
 
 end function get_u_from_rhoT
@@ -1380,23 +1386,22 @@ end function get_mean_molecular_weight
 ! (see comments for definition of u)
 !+
 !---------------------------------------------------------
-real function get_cv(cv_type,rho,u,mu_local,X_local,Z_local,gamma_local) result(cv)
+real function get_cv(cv_type,rho,u,mu,X_local,Z_local,gamma_local) result(cv)
  use mesa_microphysics, only:getvalue_mesa
  use units,             only:unit_ergg,unit_density
  use physcon,           only:Rg,radconst
  use eos_gasradrec,     only:equationofstate_gasradrec
  use ionization_mod,    only:get_erec_cveff
  integer, intent(in) :: cv_type
- real,    intent(in), optional :: rho,u,X_local,Z_local,mu_local,gamma_local
- real :: rho_cgs,u_cgs,temp,imu,X,Z,pres_cgs,cs_cgs,gamma_eff,mu,u_gasrec,cveff,erec,gam
+ real,    intent(in) :: rho,u,mu
+ real,    intent(in), optional :: X_local,Z_local,gamma_local
+ real :: rho_cgs,u_cgs,temp,imu,X,Z,pres_cgs,cs_cgs,gamma_eff,u_gasrec,cveff,erec,gam
 
  X = X_in
  Z = Z_in
- mu = gmw
  gam = gamma
  if (present(X_local)) X = X_local
  if (present(Z_local)) Z = Z_local
- if (present(mu_local)) mu = mu_local
  if (present(gamma_local)) gam = gamma_local
 
  select case (cv_type)
@@ -1694,7 +1699,7 @@ logical function eos_allows_shock_and_work(ieos)
  integer, intent(in) :: ieos
 
  select case(ieos)
- case(2,5,10,12,15,16,21,24,25)
+ case(2,5,10,12,15,16,20,21,24,25)
     eos_allows_shock_and_work = .true.
  case default
     eos_allows_shock_and_work = .false.
@@ -1739,7 +1744,7 @@ logical function eos_is_not_implemented(ieos)
  integer, intent(in) :: ieos
 
  select case(ieos)
- case(17,18,19)
+ case(17,18,19,22)
     eos_is_not_implemented = .true.
  case default
     eos_is_not_implemented = .false.

@@ -44,7 +44,7 @@ module dim
 #else
  integer, parameter :: maxptmass = 1000
 #endif
- integer, parameter :: nsinkproperties = 31
+ integer, parameter :: nsinkproperties = 36
 
  ! storage of thermal energy or not
 #ifdef ISOTHERMAL

@@ -573,9 +573,9 @@ subroutine check_arrays(i1,i2,noffset,npartoftype,npartread,nptmass,nsinkpropert
                         got_iseed_sink,got_apr_level,iphase,xyzh,vxyzu,pxyzu,alphaind,xyzmh_ptmass,Bevol,&
                         iorig,iseed_sink,iprint,ierr)
  use dim,  only:maxp,maxvxyzu,maxalpha,maxBevol,mhd,h2chemistry,use_dustgrowth,gr,&
-                do_radiation,store_dust_temperature,do_nucleation,use_krome,use_apr,inject_parts
+                do_radiation,store_dust_temperature,do_nucleation,use_krome,use_apr
  use eos,  only:ieos,polyk,gamma,eos_is_non_ideal
- use part, only:maxphase,isetphase,set_particle_type,igas,ihacc,ihsoft,imacc,ilum,ikappa,&
+ use part, only:maxphase,isetphase,set_particle_type,igas,ihacc,ihsoft,imacc,ilum,ikappa,iReff,imloss,&
                 xyzmh_ptmass_label,vxyz_ptmass_label,vxyz_ptmass,get_pmass,rhoh,dustfrac,ndusttypes,norig,&
                 itemp,iX,iZ,imu,apr_level
  use io,   only:warning,id,master
@@ -773,13 +773,14 @@ subroutine check_arrays(i1,i2,noffset,npartoftype,npartread,nptmass,nsinkpropert
     endif
     if (id==master .and. i1==1) then
        print "(2(a,i4),a)",' got ',nsinkproperties,' sink properties from ',nptmass,' sink particles'
-       if (nptmass > 0) print "(1x,58('-'),/,1x,a,'|',5(a9,1x,'|'),/,1x,58('-'))",&
-                              'ID',' Mass    ',' Racc    ',' Macc    ',' hsoft   ',' Lsink   '
+       if (nptmass > 0) print "(1x,80('-'),/,1x,a,'|',7(a9,1x,'|'),/,1x,80('-'))",&
+                              'ID',' Mass    ',' Racc    ',' Macc    ',' hsoft   ',' Lsink   ',' Reff    ',' Mdot    '
        do i=1,min(nptmass,999)
-          if (xyzmh_ptmass(4,i) >= 0.) print "(i3,'|',5(1pg9.2,1x,'|'))",i,xyzmh_ptmass(4,i),xyzmh_ptmass(ihacc,i),&
-                                            xyzmh_ptmass(imacc,i),xyzmh_ptmass(ihsoft,i),xyzmh_ptmass(ilum,i)
+          if (xyzmh_ptmass(4,i) >= 0.) print "(i3,'|',7(1pg9.2,1x,'|'))",i,xyzmh_ptmass(4,i),xyzmh_ptmass(ihacc,i),&
+                                            xyzmh_ptmass(imacc,i),xyzmh_ptmass(ihsoft,i),xyzmh_ptmass(ilum,i),&
+                                            xyzmh_ptmass(iReff,i),xyzmh_ptmass(imloss,i)
        enddo
-       if (nptmass > 0) print "(1x,58('-'))"
+       if (nptmass > 0) print "(1x,80('-'))"
     endif
  endif
  !
@@ -844,12 +845,12 @@ subroutine check_arrays(i1,i2,noffset,npartoftype,npartread,nptmass,nsinkpropert
     enddo
  endif
 
- if (.not.got_iseed_sink .and. inject_parts) then
+ if (.not.got_iseed_sink .and. size(iseed_sink) > 0) then
     ! 0 means the emitting sink is unknown
     do i=i1,i2
        iseed_sink(i) = 0
     enddo
-    if (id==master .and. i1==1) write(*,"(/,a,/)") 'WARNING: iseed_sink not in dump'
+    if (id==master .and. i1==1 .and. i2 >= i1) write(*,"(/,a,/)") 'WARNING: iseed_sink not in dump'
  endif
 !
 ! APR

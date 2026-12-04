@@ -15,10 +15,11 @@ module evolve_utils
 ! :Runtime parameters: None
 !
 ! :Dependencies: analysis, checkconserved, dim, dynamic_dtmax, energies,
-!   evwrite, externalforces, fileutils, forcing, injection, io, io_control,
-!   io_summary, mf_write, mpiderivs, mpikdtree, mpiutils, options, part,
-!   ptmass, readwrite_dumps, readwrite_infile, subgroup, substepping,
-!   timestep, timestep_ind, timing, utils_apr
+!   evwrite, externalforces, fileutils, forcing, inject, injection, io,
+!   io_control, io_summary, mf_write, mpiderivs, mpikdtree, mpiutils,
+!   options, part, partinject, ptmass, ptmass_wind, readwrite_dumps,
+!   readwrite_infile, subgroup, substepping, timestep, timestep_ind,
+!   timing, utils_apr
 !
  implicit none
  public :: update_time_and_dt
@@ -26,6 +27,7 @@ module evolve_utils
  public :: write_ev_files
  public :: check_and_write_dump
  public :: print_log
+ public :: inject_particles_and_winds
 
  integer, parameter :: ntaskvals = 13 ! values per task in the per-task summary
 
@@ -525,5 +527,43 @@ subroutine print_timinginfo(iprint,nsteps,nsteplast)
  endif
 
 end subroutine print_timinginfo
+
+!----------------------------------------------------------------
+!+
+!  inject particles: winds from sink particles, then particles from
+!  the injection module (if any), and set the timestep bins of the
+!  new particles. Winds go first because deleting dead particles
+!  resets npart_old
+!+
+!----------------------------------------------------------------
+subroutine inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
+ use dim,          only:inject_parts
+ use part,         only:npart,npartoftype,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,use_winds
+ use inject,       only:inject_particles
+ use ptmass_wind,  only:inject_winds
+ use partinject,   only:update_injected_particles
+ use timestep_ind, only:istepfrac,nbinmax
+ real, intent(in)    :: time,dtlast,dtmax
+ real, intent(inout) :: dt
+ real, intent(out)   :: dtinject
+ integer :: npart_old,npart_old_inject
+ real    :: dtinject_parts
+
+ dtinject = huge(dtinject)
+ npart_old = npart
+ if (use_winds) call inject_winds(time,dtlast,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,&
+                                  npart,npart_old,npartoftype,dtinject)
+ if (inject_parts) then
+    ! the injector may reset its own count of old particles: keep the count
+    ! from before the winds, so that the wind particles are also updated below
+    npart_old_inject = npart
+    call inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,&
+                          npart,npart_old_inject,npartoftype,dtinject_parts)
+    npart_old = min(npart_old,npart_old_inject)
+    dtinject = min(dtinject,dtinject_parts)
+ endif
+ call update_injected_particles(npart_old,npart,istepfrac,nbinmax,time,dtmax,dt,dtinject)
+
+end subroutine inject_particles_and_winds
 
 end module evolve_utils

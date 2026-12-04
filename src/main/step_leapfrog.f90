@@ -103,7 +103,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                           iamboundary,get_ntypes,npartoftypetot,apr_level,&
                           idem,massoftype,&
                           dustfrac,dustevol,ddustevol,eos_vars,alphaind,nptmass,&
-                          dustprop,ddustprop,dustproppred,pxyzu,dens,metrics,ics,imu,&
+                          dustprop,ddustprop,dustproppred,pxyzu,dens,metrics,ics,imu,iX,iZ,&
                           filfac,filfacpred,mprev,filfacprev,&
                           fxyz_ptmass_tree
  use part,           only:nptmass,xyzmh_ptmass,vxyz_ptmass,fxyz_ptmass, &
@@ -126,7 +126,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
  use metric_tools,   only:imet_minkowski,imetric
  use cons2prim,      only:cons2primall,cons2primall_sink
  use extern_gr,      only:get_grforce_all
- use cooling,        only:ufloor,cooling_in_step,Tfloor
+ use cooling,        only:ufloor,cooling_in_step,Tfloor,apply_ufloor
  use cooling_radapprox,only:radcool_evolve_ui
  use HIIRegion,      only:iH2R,relax_u_HIIR
  use timing,         only:increment_timer,get_timings,itimer_substep,itimer_predict,itimer_correct
@@ -226,12 +226,8 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
        if (use_dem) spinxyz(:,i) = spinxyz(:,i) + hdti*dspindt(:,i)
 
        !--floor the thermal energy if requested and required
-       if (ufloor > 0. .and. icooling /= 9) then
-          if (vxyzu(4,i) < ufloor) then
-             vxyzu(4,i) = ufloor
-             nvfloorp   = nvfloorp + 1
-          endif
-       endif
+       if (ufloor > 0. .and. icooling /= 9) call apply_ufloor(vxyzu(4,i),rho(i),&
+            eos_vars(imu,i),eos_vars(iX,i),eos_vars(iZ,i),nvfloorp)
        if (use_porosity) then
           mprev(i) = dustprop(1,i)
           filfacprev(i) = filfac(i)
@@ -379,12 +375,8 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
        if (use_dem) spinpred(:,i) = spinxyz(:,i) + hdti*dspindt(:,i)
 
        !--floor the thermal energy if requested and required
-       if (ufloor > 0.) then
-          if (vpred(4,i) < ufloor) then
-             vpred(4,i) = ufloor
-             nvfloorps  = nvfloorps + 1
-          endif
-       endif
+       if (ufloor > 0.) call apply_ufloor(vpred(4,i),rho(i),&
+            eos_vars(imu,i),eos_vars(iX,i),eos_vars(iZ,i),nvfloorps)
        if (use_porosity) filfacpred(i) = filfac(i)
        if (use_dustgrowth .and. itype==idust) then
           dustproppred(:,i) = dustprop(:,i) + hdti*ddustprop(:,i)
@@ -573,12 +565,8 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
              if (use_dem) spinxyz(:,i) = spinxyz(:,i) + hdti*dspindt(:,i)
 
              !--floor the thermal energy if requested and required
-             if (ufloor > 0.) then
-                if (vxyzu(4,i) < ufloor .and. icooling /= 9) then
-                   vxyzu(4,i) = ufloor
-                   nvfloorc   = nvfloorc + 1
-                endif
-             endif
+             if (ufloor > 0. .and. icooling /= 9) call apply_ufloor(vxyzu(4,i),rho(i),&
+                  eos_vars(imu,i),eos_vars(iX,i),eos_vars(iZ,i),nvfloorc)
 
              if (itype==idust .and. use_dustgrowth) dustprop(:,i) = dustprop(:,i) + hdti*ddustprop(:,i)
              if (itype==igas) then
