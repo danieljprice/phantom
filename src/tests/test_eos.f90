@@ -717,7 +717,7 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
  case(15,16)
     return  ! Helmholtz and Shen tables do not cover these densities
  case(10)
-    tol  = 1.e-2  ! Gamma_1 is tabulated, so only approximately consistent with P
+    tol  = 5.e-3  ! Gamma_1 is tabulated, so only approximately consistent with P
     tmin = 1.e4   ! below the MESA tables at these densities
  case(20)
     tol  = 1.e-5  ! sound speed is itself computed by one-sided differences
@@ -781,7 +781,7 @@ subroutine test_thermodynamic_consistency(ntests,npass,ieos)
  case(15,16)
     return  ! Helmholtz and Shen tables do not cover these densities
  case(10)
-    tol  = 1.e-2  ! interpolated from tables
+    tol  = 5.e-3  ! interpolated from tables
     tmin = 1.e4   ! below the MESA tables at these densities
  case(20)
     tol  = 0.3  ! ionisation fractions are fits, not solutions of the Saha equation, so the
@@ -812,36 +812,47 @@ end subroutine test_thermodynamic_consistency
 !----------------------------------------------------------------------------
 subroutine test_entropy(ntests,npass,ieos)
  use testutils, only:checkvalbuf,checkvalbuf_end,update_test_scores
+ use eos_mesa,  only:mesa_tables_initialised
  use units,     only:unit_density
  integer, intent(inout) :: ntests,npass
  integer, intent(in)    :: ieos
  real,    parameter :: rho_cgs(3) = (/1.e-12,1.e-9,1.e-6/), temp(4) = (/1.e3,1.e4,1.e5,1.e6/)
  integer :: i,j,nfailed(3),ncheck(3)
- real    :: errmax(3),tol,err(3)
+ real    :: errmax(3),tol,tolrho,tolp,tmin,err(3)
 
- tol = 1.e-6
+ tol  = 1.e-6
+ tolrho = -1.
+ tolp = 1.e-8
+ tmin = 0.
  select case(ieos)
  case(2,5,12)
+ case(10)
+    if (.not.mesa_tables_initialised()) return
+    tol    = 1.e-2  ! interpolated from tables
+    tolrho = 3.e-2
+    tmin   = 1.e4   ! below the MESA tables at these densities
  case(20)
     tol = 0.3  ! only consistent where the gas is neutral or fully ionised, see above
  case default
-    return     ! s entropy is not implemented, or needs tables to be read (MESA)
+    return     ! s entropy is not implemented
  end select
+ if (tolrho < 0.) tolrho = tol
 
  nfailed = 0
  ncheck  = 0
  errmax  = 0.
  do i=1,size(rho_cgs)
     do j=1,size(temp)
+       if (temp(j) < tmin) cycle
        call get_entropy_errors(ieos,rho_cgs(i)/unit_density,temp(j),err)
-       call checkvalbuf(err(1),0.,1.e-8,'P(rho,s)',nfailed(1),ncheck(1),errmax(1))
+       call checkvalbuf(err(1),0.,tolp,'P(rho,s)',nfailed(1),ncheck(1),errmax(1))
        call checkvalbuf(err(2),0.,tol,'T ds/dT = du/dT',nfailed(2),ncheck(2),errmax(2))
-       call checkvalbuf(err(3),0.,tol,'T ds/drho = du/drho - P/rho^2',nfailed(3),ncheck(3),errmax(3))
+       call checkvalbuf(err(3),0.,tolrho,'T ds/drho = du/drho - P/rho^2',nfailed(3),ncheck(3),errmax(3))
     enddo
  enddo
- call checkvalbuf_end('P recovered from density and entropy',ncheck(1),nfailed(1),errmax(1),1.e-8)
+ call checkvalbuf_end('P recovered from density and entropy',ncheck(1),nfailed(1),errmax(1),tolp)
  call checkvalbuf_end('T ds/dT = du/dT',ncheck(2),nfailed(2),errmax(2),tol)
- call checkvalbuf_end('T ds/drho = du/drho - P/rho^2',ncheck(3),nfailed(3),errmax(3),tol)
+ call checkvalbuf_end('T ds/drho = du/drho - P/rho^2',ncheck(3),nfailed(3),errmax(3),tolrho)
  call update_test_scores(ntests,nfailed,npass)
 
 end subroutine test_entropy
@@ -866,9 +877,13 @@ subroutine get_entropy_errors(ieos,rhoi,temp,err)
 
  call get_p_and_u_from_rhoT(ieos,rhoi,temp,p0,u0)
  s0 = get_entropy(rhoi,p0,gmw,ieos)
- tempi = temp*1.1  ! initial guess
- call get_p_from_rho_s(ieos,s0,rhoi,gmw,p1,tempi)
- err(1) = p1/p0 - 1.
+ err(1) = 0.
+ ! for MESA, P(rho,s) is from separate tables only read in GR, see test_mesa_forward_backward in test_gr
+ if (ieos /= 10) then
+    tempi = temp*1.1  ! initial guess
+    call get_p_from_rho_s(ieos,s0,rhoi,gmw,p1,tempi)
+    err(1) = p1/p0 - 1.
+ endif
 
  call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. + eps),pp,up)
  call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. - eps),pm,um)
