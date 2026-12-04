@@ -7,7 +7,7 @@ properties:
 
 - sink-sink gravity is always computed by direct sum
 - sink-gas gravity is mutual and computed by direct sum
-- sinks evolve on a separate timestep to the gas
+- sinks evolve on a separate timestep to the gas, which also resolves the orbit of each gravitationally bound pair of sinks (e.g. a moon orbiting a planet that orbits a star)
 - sinks can accrete gas in a momentum and angular-momentum conserving manner
 - can be used to represent stars, or the cores of stars, or planets
 - there is no density field computed on sink particles

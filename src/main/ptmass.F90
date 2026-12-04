@@ -415,7 +415,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  !$omp shared(extrapfac,extrap,fsink_old,h_acc,icreate_sinks,isink_potential,use_sinktree) &
  !$omp shared(group_info,bin_info,use_regnbody,shortsinktree) &
  !$omp shared(vxyz_ptmass,metrics_ptmass,metricderivs_ptmass,calc_gr) &
- !$omp shared(fgr_ptmass,do_recompute_gr) &
+ !$omp shared(fgr_ptmass,do_recompute_gr,dtfacphi) &
  !$omp private(i,j,xi,yi,zi,pmassi,pmassj,hacci,haccj) &
  !$omp private(compi,pert_out) &
  !$omp private(uui,densi,pri,xyzhi,vxyz,fstar,dtf) &
@@ -512,6 +512,12 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
           f1    = pmassj*dr3
 
           if (isink_potential==1) call get_surface_force(xyzmh_ptmass(iReff,j),pmassj,ddr,phii,f1)
+
+          ! resolve bound pairs (e.g. a moon of a planet) whose orbit the total potential hides
+          if (present(vxyz_ptmass)) then
+             dv = vxyz_ptmass(1:3,i) - vxyz_ptmass(1:3,j)
+             dtsinksink = min(dtsinksink,dtfacphi*get_dt_bound_pair(rr2,ddr,dv,pmassi,pmassj))
+          endif
 
           ! acceleration of sink1 from sink2
           fxi   = fxi - dx*f1
@@ -2752,5 +2758,27 @@ subroutine get_surface_force(Rsink,pmassj,ddr,phi,f1,f2)
  endif
 
 end subroutine get_surface_force
+
+!----------------------------------------------------------------
+!+
+!  timestep (before the dtfacphi factor) for a gravitationally
+!  bound pair of sinks: sqrt(phi_ij/f_ij^2) = sqrt(r^3/m_j), the
+!  same form as the criterion from the total potential, so that
+!  an isolated binary keeps the same step. Unbound pairs return
+!  huge, since they do not need their orbit resolved
+!+
+!----------------------------------------------------------------
+pure real function get_dt_bound_pair(rr2,ddr,dv,pmassi,pmassj) result(dt)
+ real, intent(in) :: rr2,ddr,dv(3),pmassi,pmassj
+ real :: ebind
+
+ ebind = 0.5*dot_product(dv,dv) - (pmassi + pmassj)*ddr
+ if (ebind < 0. .and. pmassj > 0.) then
+    dt = sqrt(rr2/(pmassj*ddr))
+ else
+    dt = huge(dt)
+ endif
+
+end function get_dt_bound_pair
 
 end module ptmass
