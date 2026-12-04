@@ -25,8 +25,9 @@ module setasteroid
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: dem, infile_utils, io, kernel, mpidomain, mpiutils,
-!   part, physcon, relaxstar, setshape, spherical, units, vectorutils
+! :Dependencies: dem, eos, infile_utils, io, kernel, mpidomain, mpiutils,
+!   options, part, physcon, relaxstar, setshape, setstar, spherical, units,
+!   vectorutils
 !
  use setshape, only:shape_t
  implicit none
@@ -35,13 +36,14 @@ module setasteroid
     type(shape_t)     :: shape
     character(len=20) :: r = '1 km'      ! radius (see setshape for each shape)
     character(len=20) :: m = '2 g/cm^3'  ! mass or bulk density
-    integer           :: np = 2000       ! approximate number of grains
+    integer           :: np = 2000       ! approximate number of grains or SPH particles
+    logical           :: dem = .true.    ! dem grains (T) or SPH particles (F)
  end type asteroid_t
 
  real, parameter :: packing0 = 0.45  ! initial volume fraction of grains, loosely packed
  real, parameter :: packing  = 0.63  ! volume fraction of grains in the relaxed body
 
- public :: asteroid_t,set_asteroid,set_body_spin,align_z_axis
+ public :: asteroid_t,set_asteroid,set_body_spin,align_z_axis,print_spin_period
  public :: write_options_asteroid,read_options_asteroid
 
  private
@@ -49,13 +51,104 @@ module setasteroid
 contains
 !-----------------------------------------------------------------------
 !+
-!  set up a rubble pile appended after npart, centred on x0 (default
-!  the origin) and moving with v0. Existing particles and sink
-!  particles are excluded from the relaxation
+!  set up a body appended after npart, made of dem grains (a rubble
+!  pile) or of SPH particles (a uniform-density body, set by set_star),
+!  centred on x0 (default the origin), moving with v0 and spinning with
+!  angular velocity omega. Existing particles and sink particles are
+!  excluded from the relaxation
 !+
 !-----------------------------------------------------------------------
 subroutine set_asteroid(id,master,ast,relax,npart,npartoftype,massoftype,xyzh,vxyzu,&
                         xyzmh_ptmass,nptmass,ierr,x0,v0,omega,mbody_out)
+ integer,          intent(in)    :: id,master,nptmass
+ type(asteroid_t), intent(in)    :: ast
+ logical,          intent(in)    :: relax
+ integer,          intent(inout) :: npart,npartoftype(:)
+ real,             intent(inout) :: massoftype(:),xyzh(:,:),vxyzu(:,:),xyzmh_ptmass(:,:)
+ integer,          intent(out)   :: ierr
+ real,             intent(in),  optional :: x0(3),v0(3),omega(3)
+ real,             intent(out), optional :: mbody_out
+ real    :: spin(3),mbody
+ integer :: i,i1
+
+ spin = 0.
+ if (present(omega)) spin = omega
+ i1 = npart
+ if (ast%dem) then
+    call set_dem_body(id,master,ast,relax,norm2(spin),npart,npartoftype,massoftype,&
+                      xyzh,vxyzu,xyzmh_ptmass,nptmass,mbody,ierr)
+ else
+    call set_sph_body(id,master,ast,relax,npart,npartoftype,massoftype,&
+                      xyzh,vxyzu,xyzmh_ptmass,nptmass,mbody,ierr)
+ endif
+ if (ierr /= 0) return
+ if (present(mbody_out)) mbody_out = mbody
+ !
+ ! align the z axis with the spin axis, and spin the body
+ !
+ if (norm2(spin) > 0.) then
+    call align_z_axis(i1,npart,xyzh,spin)
+    call set_body_spin(i1,npart,xyzh,vxyzu,spin)
+ endif
+ !
+ ! place the body at x0, moving with v0
+ !
+ do i=i1+1,npart
+    if (present(x0)) xyzh(1:3,i) = xyzh(1:3,i) + x0
+    if (present(v0)) vxyzu(1:3,i) = vxyzu(1:3,i) + v0
+ enddo
+
+end subroutine set_asteroid
+
+!-----------------------------------------------------------------------
+!+
+!  a uniform-density body of SPH particles, at rest at the origin,
+!  with the equation of state in ieos (e.g. Tillotson)
+!+
+!-----------------------------------------------------------------------
+subroutine set_sph_body(id,master,ast,relax,npart,npartoftype,massoftype,&
+                        xyzh,vxyzu,xyzmh_ptmass,nptmass,mbody,ierr)
+ use setstar,   only:star_t,set_star,set_defaults_star,iuniform
+ use part,      only:eos_vars,rad,vxyz_ptmass,hfact,igas
+ use options,   only:ieos
+ use eos,       only:gamma,X_in,Z_in,use_var_comp
+ use mpidomain, only:i_belong
+ use mpiutils,  only:reduceall_mpi
+ integer,          intent(in)    :: id,master,nptmass
+ type(asteroid_t), intent(in)    :: ast
+ logical,          intent(in)    :: relax
+ integer,          intent(inout) :: npart,npartoftype(:)
+ real,             intent(inout) :: massoftype(:),xyzh(:,:),vxyzu(:,:),xyzmh_ptmass(:,:)
+ real,             intent(out)   :: mbody
+ integer,          intent(out)   :: ierr
+ type(star_t)    :: star
+ real            :: rhozero
+ integer         :: nsinks,i1
+ integer(kind=8) :: ntot
+
+ call set_defaults_star(star)
+ star%iprofile = iuniform
+ star%shape    = ast%shape
+ star%r        = ast%r
+ star%m        = ast%m
+ star%np       = ast%np
+ nsinks = nptmass
+ i1 = npart
+ call set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,npart,npartoftype,massoftype,hfact,&
+               xyzmh_ptmass,vxyz_ptmass,nsinks,ieos,gamma,X_in,Z_in,relax,use_var_comp,&
+               .false.,rhozero,ntot,i_belong,ierr,write_files=.false.)
+ mbody = massoftype(igas)*real(reduceall_mpi('+',npart - i1))
+
+end subroutine set_sph_body
+
+!-----------------------------------------------------------------------
+!+
+!  a rubble pile of dem grains, at rest at the origin, relaxed in a
+!  frame rotating with angular velocity spin
+!+
+!-----------------------------------------------------------------------
+subroutine set_dem_body(id,master,ast,relax,spin,npart,npartoftype,massoftype,&
+                        xyzh,vxyzu,xyzmh_ptmass,nptmass,mbody_out,ierr)
  use part,      only:idem,set_particle_type,use_dem
  use kernel,    only:radkern
  use dem,       only:init_dem,kn_cgs
@@ -71,12 +164,12 @@ subroutine set_asteroid(id,master,ast,relax,npart,npartoftype,massoftype,xyzh,vx
  integer,          intent(in)    :: id,master,nptmass
  type(asteroid_t), intent(in)    :: ast
  logical,          intent(in)    :: relax
+ real,             intent(in)    :: spin
  integer,          intent(inout) :: npart,npartoftype(:)
  real,             intent(inout) :: massoftype(:),xyzh(:,:),vxyzu(:,:),xyzmh_ptmass(:,:)
+ real,             intent(out)   :: mbody_out
  integer,          intent(out)   :: ierr
- real,             intent(in),  optional :: x0(3),v0(3),omega(3)
- real,             intent(out), optional :: mbody_out
- real    :: r,rho0,mbody,vol,dims(3),rext,rgrain,hgrain,rpile,psep,pmass,overlap,spin,rn,kn_min,xcm(3)
+ real    :: r,rho0,mbody,vol,dims(3),rext,rgrain,hgrain,rpile,psep,pmass,overlap,rn,kn_min,xcm(3)
  integer :: i,i1,npile,nerr,ierr_relax
  integer(kind=8) :: nptot,ngrains
  logical :: mass_is_set
@@ -155,8 +248,6 @@ subroutine set_asteroid(id,master,ast,relax,npart,npartoftype,massoftype,xyzh,vx
  endif
  call init_dem()
 
- spin = 0.
- if (present(omega)) spin = norm2(omega)
  if (relax) then
     !
     ! relax the grains, excluding existing particles and sinks
@@ -190,22 +281,7 @@ subroutine set_asteroid(id,master,ast,relax,npart,npartoftype,massoftype,xyzh,vx
     massoftype(idem) = mbody/rn
  endif
  pmass = massoftype(idem)
- if (present(mbody_out)) mbody_out = rn*pmass
-
- !
- ! align the z axis with the spin axis, and spin the body
- !
- if (spin > 0.) then
-    call align_z_axis(i1,npart,xyzh,omega)
-    call set_body_spin(i1,npart,xyzh,vxyzu,omega)
- endif
- !
- ! place the body at x0, moving with v0
- !
- do i=i1+1,npart
-    if (present(x0)) xyzh(1:3,i) = xyzh(1:3,i) + x0
-    if (present(v0)) vxyzu(1:3,i) = vxyzu(1:3,i) + v0
- enddo
+ mbody_out = rn*pmass
  !
  ! check the overlap of the grains, and print a summary
  !
@@ -221,7 +297,7 @@ subroutine set_asteroid(id,master,ast,relax,npart,npartoftype,massoftype,xyzh,vx
     if (ast%shape%ishape==ishape_mesh) write(*,"(1x,a)") 'shape from '//trim(ast%shape%file)
  endif
 
-end subroutine set_asteroid
+end subroutine set_dem_body
 
 !-----------------------------------------------------------------------
 !+
@@ -354,5 +430,29 @@ subroutine read_options_asteroid(ast,db,c,nerr)
  call read_inopt(ast%np,'np'//trim(c),db,errcount=nerr,min=1)
 
 end subroutine read_options_asteroid
+
+!----------------------------------------------------------------
+!+
+!  print the spin of a body, and how close it is to the spin
+!  limit of a fluid body
+!+
+!----------------------------------------------------------------
+subroutine print_spin_period(name,period_s,spin_axis,m_body,r_body)
+ use units,   only:utime
+ use physcon, only:twopi,hours
+ character(len=*), intent(in) :: name
+ real,             intent(in) :: period_s,spin_axis(3),m_body,r_body
+ real :: omega,omega_crit,period_crit_s
+
+ omega = twopi/(period_s/utime)
+ omega_crit = sqrt(m_body/r_body**3)
+ period_crit_s = twopi/omega_crit*utime
+ print "(a,1pg10.3,a,1pg10.3,a)",' '//trim(name)//' spin period = ',period_s,' s (',period_s/hours,' hrs)'
+ print "(a,3(1x,1pg10.3))",' '//trim(name)//' spin axis   = ',spin_axis
+ print "(a,1pg10.3,a)",' '//trim(name)//' spin rate   = ',omega/utime,' rad/s'
+ print "(a,1pg10.3)",' omega/omega_crit (fluid spin limit) = ',omega/omega_crit
+ print "(a,1pg10.3,a,1pg10.3,a)",' fluid spin-limit period = ',period_crit_s,' s (',period_crit_s/hours,' hrs)'
+
+end subroutine print_spin_period
 
 end module setasteroid

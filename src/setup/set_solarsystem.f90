@@ -14,8 +14,8 @@ module setsolarsystem
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: datautils, ephemeris, fileutils, mpc, part, physcon,
-!   setbinary, units
+! :Dependencies: datautils, ephemeris, fileutils, mpc, orbits, part,
+!   physcon, setasteroid, setbinary, units, vectorutils
 !
  implicit none
  !
@@ -35,7 +35,8 @@ module setsolarsystem
        'neptune'/)
 
  public :: set_minor_planets
- public :: add_body,add_sun_and_planets,add_dwarf_planets
+ public :: add_body,add_sun_and_planets,add_dwarf_planets,print_encounter
+ public :: print_obliquity,ecliptic_vector,get_spin_period,print_spin
 
  private
 
@@ -295,10 +296,15 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
  print "(1x,a,1pg11.4,a)", '                a = ',a*udist/au,' au'
  print "(1x,a,1pg11.4,a)", '           radius = ',elems(8),' km'
  print "(1x,a,1pg11.4,a)", '          density = ',elems(9),' g/cm^3'
+ !
+ ! set_binary measures Omega as a position angle (from the y axis), but
+ ! ecliptic elements measure it from the x axis (vernal equinox): subtract
+ ! 90 deg so element-based bodies share the frame of the state vectors
+ !
  ntmp = 0
  call set_binary(mtot,0.,a,e,0.01,rbody,&
       xyz_tmp,vxyz_tmp,ntmp,ierr,incl=inc,&
-      arg_peri=w,posang_ascnode=O,f=f,verbose=.false.)
+      arg_peri=w,posang_ascnode=O-90.,f=f,verbose=.false.)
 
  ! add a point mass for each body
  nptmass = nptmass + 1
@@ -310,5 +316,120 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
  print "(1x,a,3(1x,1pg10.3))",' v = ',vxyz_tmp(1:3,2)
 
 end subroutine add_body
+
+!----------------------------------------------------------------
+!+
+!  print the encounter of a small body with a body of mass mp and
+!  radius rp, given the separation dr and relative velocity dv
+!+
+!----------------------------------------------------------------
+subroutine print_encounter(name,mp,rp,dr,dv)
+ use orbits,  only:get_pericentre_distance,get_eccentricity
+ use units,   only:udist,in_units
+ use physcon, only:km
+ character(len=*), intent(in) :: name
+ real,             intent(in) :: mp,rp,dr(3),dv(3)
+ real :: rperi,sep
+
+ rperi = get_pericentre_distance(mp,dr,dv)
+ sep   = norm2(dr)
+ print "(a)",' encounter with '//trim(name)//':'
+ print "(a,1pg10.3,a,1pg10.3,a)",' pericentre distance = ',rperi*udist/km,' km (',rperi/rp,' radii)'
+ print "(a,1pg10.3)",' eccentricity = ',get_eccentricity(mp,dr,dv)
+ print "(a,1pg10.3,a,1pg10.3,a)",' separation (initial) = ',sep*udist/km,' km (',sep/rp,' radii)'
+ print "(a,1pg10.3,a)",' relative velocity = ',in_units(norm2(dv),'km/s'),' km/s'
+
+end subroutine print_encounter
+
+!----------------------------------------------------------------
+!+
+!  print the angle between a spin axis and the normal to the orbit
+!  about a body, given the separation dr and relative velocity dv
+!  (0 = prograde spin, > 90 deg = retrograde)
+!+
+!----------------------------------------------------------------
+subroutine print_obliquity(name,spin_axis,dr,dv)
+ use vectorutils, only:cross_product,unitvec
+ use physcon,     only:pi
+ character(len=*), intent(in) :: name
+ real,             intent(in) :: spin_axis(3),dr(3),dv(3)
+ real :: cosobl
+
+ cosobl = dot_product(unitvec(spin_axis),unitvec(cross_product(dr,dv)))
+ print "(a,f7.2,a)",' angle between spin axis and orbit normal about '//trim(name)//' = ',&
+       acos(max(-1.,min(1.,cosobl)))*180./pi,' deg'
+
+end subroutine print_obliquity
+
+!----------------------------------------------------------------
+!+
+!  unit vector in the ecliptic frame of the ephemeris (x towards the
+!  vernal equinox) from ecliptic longitude and latitude in degrees
+!+
+!----------------------------------------------------------------
+pure function ecliptic_vector(lambda,beta) result(n)
+ use physcon, only:pi
+ real, intent(in) :: lambda,beta
+ real :: n(3),lam,bet
+
+ lam = lambda*pi/180.
+ bet = beta*pi/180.
+ n = (/cos(bet)*cos(lam),cos(bet)*sin(lam),sin(bet)/)
+
+end function ecliptic_vector
+
+!----------------------------------------------------------------
+!+
+!  spin period in code units: the rotation period from the ephemeris
+!  (rotper_hrs) if 'auto', else a time (e.g. 30.56 hr; code units if no units)
+!+
+!----------------------------------------------------------------
+real function get_spin_period(string,rotper_hrs,ierr) result(period)
+ use units,   only:utime,in_code_units
+ use physcon, only:hours
+ character(len=*), intent(in)  :: string
+ real,             intent(in)  :: rotper_hrs
+ integer,          intent(out) :: ierr
+
+ if (trim(adjustl(string))=='auto') then
+    ierr = 0
+    period = abs(rotper_hrs)*hours/utime
+    if (period <= 0.) print "(a)",' WARNING: no rotation period in the ephemeris: no spin'
+ else
+    period = in_code_units(string,ierr,unit_type='time')
+ endif
+
+end function get_spin_period
+
+!----------------------------------------------------------------
+!+
+!  print the spin of sink ibody, and the angle between its spin axis
+!  and its orbit normal about the Sun and, if there are planets,
+!  about planet iplanet (without planets the Sun is absent and the
+!  body orbits the origin)
+!+
+!----------------------------------------------------------------
+subroutine print_spin(name,period_s,spin_axis,m_body,r_body,ibody,iplanet,planets,xyzmh_ptmass,vxyz_ptmass)
+ use setasteroid, only:print_spin_period
+ character(len=*), intent(in) :: name
+ real,             intent(in) :: period_s,spin_axis(3),m_body,r_body
+ integer,          intent(in) :: ibody,iplanet
+ logical,          intent(in) :: planets
+ real,             intent(in) :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
+ integer, parameter :: isun = 1
+ real :: x0(3),v0(3)
+
+ call print_spin_period(name,period_s,spin_axis,m_body,r_body)
+ x0 = 0.
+ v0 = 0.
+ if (planets) then
+    x0 = xyzmh_ptmass(1:3,isun)
+    v0 = vxyz_ptmass(1:3,isun)
+ endif
+ call print_obliquity(planet_name(isun),spin_axis,xyzmh_ptmass(1:3,ibody)-x0,vxyz_ptmass(1:3,ibody)-v0)
+ if (planets) call print_obliquity(planet_name(iplanet),spin_axis,&
+    xyzmh_ptmass(1:3,ibody)-xyzmh_ptmass(1:3,iplanet),vxyz_ptmass(1:3,ibody)-vxyz_ptmass(1:3,iplanet))
+
+end subroutine print_spin
 
 end module setsolarsystem

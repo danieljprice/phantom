@@ -71,7 +71,9 @@ if the body spins), then cropped to the shape, giving a random packing
 fraction of about 0.6. The grain mass is set so the body has the
 requested mass or bulk density.
 
-The same body can be set up instead as SPH particles (a uniform-density
-body in ``set_star``, for example with the Tillotson equation of state),
-using the same option names (``ishape``, ``Rstar``, ``Mstar``, ``np``),
-so the two methods can be compared directly. See :doc:`/examples/solarsystem`.
+The same body can be set up instead as SPH particles by setting
+``dem = .false.`` in the body options (``asteroid_t``): ``set_asteroid`` then makes a
+uniform-density body with ``set_star`` (for example with the Tillotson
+equation of state) from the same shape, radius, mass and number of
+particles, and applies the same spin and placement, so the two methods
+can be compared directly. See :doc:`/examples/solarsystem`.

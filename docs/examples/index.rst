@@ -13,6 +13,7 @@ This section contains some examples of physical problems that you can solve with
    relaxation
    binary
    star
+   solarsystem
    softstar
    dustsettle
    dustgrowth
