@@ -464,6 +464,9 @@ subroutine equationofstate(eos_type,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni,gam
 !
 !  from HORMONE, Hirai+2020, as used in Lau+2022b
 !
+!  optionally with degenerate electrons (Eggleton, Faulkner & Flannery 1973)
+!  and Coulomb interactions (Pols et al. 1995), if degeneracy = T
+!
     cgsrhoi = rhoi * unit_density
     cgseni  = eni * unit_ergg
     imui    = 1./mui

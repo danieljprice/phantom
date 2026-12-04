@@ -64,6 +64,8 @@ subroutine test_eos(ntests,npass)
        call test_hormone(ntests,npass)
        call test_cs_is_dpdrho(ntests,npass,20)
     enddo
+    irecomb = 3
+    call test_degeneracy(ntests,npass)
  endif
 
  if (.not.gr .or. eos_works_with_gr(7)) call test_eos_stratified(ntests,npass)
@@ -355,6 +357,180 @@ subroutine benchmark_idealplusrad_kernel(npts,rhogrid,Tgrid,mu,ieos,warm,entropy
  deallocate(pres_cgs,rhocode,s_code)
 
 end subroutine benchmark_idealplusrad_kernel
+
+!----------------------------------------------------------------------------
+!+
+!  test electron degeneracy in the gas+rad+rec equation of state:
+!  limits of cold degenerate electrons (Chandrasekhar 1939),
+!  P = 1.0036e13 (rho/mu_e)^(5/3) and 1.2435e15 (rho/mu_e)^(4/3) in cgs,
+!  pressure and energy for partial degeneracy against direct numerical
+!  integration of the Fermi-Dirac integrals, derivatives against finite
+!  differences, consistency of the inverse routines, and the pressure at
+!  the centre of the degenerate core of a 0.9 Msun AGB star from a MESA model
+!+
+!----------------------------------------------------------------------------
+subroutine test_degeneracy(ntests, npass)
+ use io,            only:id,master
+ use eos,           only:init_eos
+ use eos_gasradrec, only:calc_uT_from_rhoP_gasradrec,calc_uP_from_rhoT_gasradrec,&
+                         get_degeneracy_terms,get_coulomb_terms,get_dense_matter_terms,degeneracy,&
+                         equationofstate_gasradrec,get_electron_entropy
+ use testutils,     only:checkval,update_test_scores
+ use physcon,       only:kboltz,avogadro,qe,pi,mass_electron_cgs,planckh
+ integer, intent(inout) :: ntests,npass
+ integer :: nfail(9),nfailfd(11),nfailc(5),nfails(4),ierr,i
+ real :: s1,s2
+ real :: pc,ec,dpcdT,decdT,dpcdlnd,pc2,ec2,kappa,nion,gamc
+ real :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,rho,temp,X,Y,p_nd,pres,eni,imu,temp2,eni2,mu,p2,cs,gam,p_ideal
+ real :: pdeg2,edeg2,dum(3),pplus,pminus
+ integer :: nfailcs(4)
+ real, parameter :: epscs = 1.e-4
+ ! density, temperature, electron pressure and energy per unit mass from numerical
+ ! integration of the Fermi-Dirac integrals, for mu_e = 2 (degeneracy parameter 30, 3.7, -0.55, -1.6)
+ real, parameter :: rhoref(4)  = (/2.113e6,1.e5,1.4e4,1.e2/)
+ real, parameter :: tempref(4) = (/8.493e7,1.e8,1.43e8,1.e7/)
+ real, parameter :: peref(4)   = (/8.397259e22,7.982890e20,9.015599e19,4.300927e16/)
+ real, parameter :: ueref(4)   = (/6.770241e16,1.235646e16,9.955851e15,6.465203e14/)
+ real, parameter :: seref(4)   = (/7.973083e6,4.956888e7,1.375219e8,1.724173e8/)  ! electron entropy [erg/g/K]
+ real, parameter :: eps = 1.e-6
+ real, parameter :: mue = 2.
+
+ if (id==master) write(*,"(/,a)") '--> testing electron degeneracy in gas+rad+rec equation of state'
+ call init_eos(20,ierr)
+ nfail = 0
+ X = 0.
+ Y = 1.
+
+ ! no change when switched off
+ degeneracy = .false.
+ call get_degeneracy_terms(1.e6,1.e7,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call checkval(pdeg,0.,tiny(0.),nfail(1),'no degeneracy pressure when switched off')
+ call calc_uP_from_rhoT_gasradrec(2.113e6,8.493e7,X,0.292,eni,p_ideal,imu,do_radiation=.false.)
+
+ degeneracy = .true.
+ ! negligible at low density
+ rho = 1.e-6; temp = 1.e6
+ call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ p_nd = rho/mue*real(avogadro*kboltz)*temp
+ call checkval(pdeg/p_nd,0.,1.e-8,nfail(2),'degeneracy negligible at low density')
+
+ ! cold, non-relativistic
+ rho = 1.; temp = 1.
+ call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ p_nd = rho/mue*real(avogadro*kboltz)*temp
+ call checkval(pdeg + p_nd,1.0036e13*(rho/mue)**(5./3.),2.e-3,nfail(3),'P of cold non-relativistic electrons')
+ call checkval(edeg*rho/(pdeg + p_nd),1.5,2.e-3,nfail(4),'u = 3/2 P/rho for non-relativistic electrons')
+
+ ! cold, relativistic
+ rho = 1.e12
+ call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call checkval(pdeg,1.2435e15*(rho/mue)**(4./3.),2.e-3,nfail(5),'P of cold relativistic electrons')
+
+ ! arbitrary degeneracy: compare with numerical integration and check the derivatives
+ nfailfd = 0
+ do i=1,4
+    rho = rhoref(i); temp = tempref(i)
+    p_nd = rho/mue*real(avogadro*kboltz)*temp
+    call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+    call checkval(pdeg + p_nd,peref(i),2.e-3,nfailfd(1),'electron pressure for partial degeneracy')
+    call checkval(edeg + 1.5*p_nd/rho,ueref(i),2.e-3,nfailfd(2),'electron energy for partial degeneracy')
+    call get_degeneracy_terms(rho,temp*(1. + eps),X,pdeg2,edeg2,dum(1),dum(2),dum(3))
+    call checkval(dpdegdT,(pdeg2 - pdeg)/(eps*temp),1.e-4,nfailfd(3),'dP/dT')
+    call checkval(dedegdT,(edeg2 - edeg)/(eps*temp),1.e-4,nfailfd(4),'du/dT')
+    call get_degeneracy_terms(rho*(1. + eps),temp,X,pdeg2,edeg2,dum(1),dum(2),dum(3))
+    call checkval(dpdegdlnd,(pdeg2 - pdeg)/eps,1.e-4,nfailfd(5),'dP/dlnrho')
+ enddo
+ call update_test_scores(ntests,nfailfd,npass)
+
+ ! electron entropy: compare with numerical integration, and check T ds = du at constant density
+ nfails = 0
+ do i=1,4
+    rho = rhoref(i); temp = tempref(i)
+    s1 = get_electron_entropy(rho,temp,X)
+    call checkval(s1,seref(i),1.e-2,nfails(1),'electron entropy for partial degeneracy')
+ enddo
+ rho = 1.e9; temp = 1.e7  ! strongly degenerate (degeneracy parameter 4190)
+ call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ s1 = get_electron_entropy(rho,temp,X)
+ s2 = get_electron_entropy(rho,temp*(1. + eps),X)
+ call checkval((s2 - s1)/eps,dedegdT + 1.5*rho/mue*real(avogadro*kboltz)/rho,1.e-4,nfails(2),&
+               'T ds/dT = du/dT for degenerate electrons')
+ call checkval(s1,8.708373e4,2.e-2,nfails(3),'entropy of degenerate electrons')
+ ! Sackur-Tetrode entropy of non-degenerate, non-relativistic electrons
+ rho = 1.e-6; temp = 1.e4
+ s1 = get_electron_entropy(rho,temp,X)
+ nion = rho/mue*real(avogadro)
+ s2 = nion*real(kboltz)/rho*(2.5 + log(2.*real(2.*pi*mass_electron_cgs*kboltz*temp/planckh**2)**1.5/nion))
+ call checkval(s1,s2,1.e-3,nfails(4),'Sackur-Tetrode entropy for non-degenerate electrons')
+ call update_test_scores(ntests,nfails,npass)
+
+ ! Coulomb interactions: Debye-Huckel limit for weakly coupled hydrogen plasma, P = -kT kappa^3/(24 pi)
+ ! where kappa is the inverse Debye length, with ions and (non-degenerate) electrons both screening
+ nfailc = 0
+ rho = 1.e1; temp = 1.e9
+ nion = rho*real(avogadro)
+ kappa = sqrt(4.*pi*real(qe**2/kboltz)/temp*2.*nion)
+ call get_coulomb_terms(rho,temp,1.,0.,1.,0.,0.,pc,ec,dpcdT,decdT,dpcdlnd)
+ call checkval(pc,-real(kboltz)*temp*kappa**3/(24.*pi),1.e-2,nfailc(1),'Coulomb pressure in Debye-Huckel limit')
+ call checkval(ec*rho/pc,3.,1.e-10,nfailc(2),'Coulomb energy u = 3P/rho')
+
+ ! ion sphere limit for strongly coupled helium with degenerate electrons (theta = 0):
+ ! energy per ion is -0.9 Gamma kT to leading order (the next term is a few per cent at Gamma ~ 100),
+ ! with Gamma = Z^2 e^2/(a kT) and a the radius of the ion sphere
+ rho = 1.e7; temp = 1.e6
+ nion = rho*real(avogadro)/4.
+ gamc = 4.*real(qe**2/kboltz)/temp*(4.*pi*nion/3.)**(1./3.)
+ call get_coulomb_terms(rho,temp,0.,1.,0.,0.,0.,pc,ec,dpcdT,decdT,dpcdlnd)
+ call checkval(ec*rho/(nion*real(kboltz)*temp),-0.9*gamc,3.e-2,nfailc(3),'Coulomb energy in ion sphere limit')
+
+ ! derivatives of the Coulomb terms, for intermediate coupling
+ rho = 1.4e4; temp = 1.43e8
+ call get_coulomb_terms(rho,temp,0.,1.,0.5,0.,0.,pc,ec,dpcdT,decdT,dpcdlnd)
+ call get_coulomb_terms(rho,temp*(1. + eps),0.,1.,0.5,0.,0.,pc2,ec2,dum(1),dum(2),dum(3))
+ call checkval(dpcdT,(pc2 - pc)/(eps*temp),1.e-4,nfailc(4),'dP/dT for Coulomb terms')
+ call get_coulomb_terms(rho*(1. + eps),temp,0.,1.,0.5,0.,0.,pc2,ec2,dum(1),dum(2),dum(3))
+ call checkval(dpcdlnd,(pc2 - pc)/eps,1.e-4,nfailc(5),'dP/dlnrho for Coulomb terms')
+ call update_test_scores(ntests,nfailc,npass)
+
+ ! partially degenerate gas, as in a helium burning shell: check the inverse routines
+ rho = 1.4e4; temp = 1.4e8
+ call calc_uP_from_rhoT_gasradrec(rho,temp,X,Y,eni,pres,imu,do_radiation=.false.)
+ temp2 = 0.
+ call calc_uT_from_rhoP_gasradrec(rho,pres,X,Y,temp2,eni2,mu,ierr,do_radiation=.false.)
+ call checkval(temp2,temp,1.e-10,nfail(6),'T from rho, P with degeneracy')
+ temp2 = 1.e7
+ call equationofstate_gasradrec(rho,eni*rho,temp2,imu,X,Y,p2,cs,gam,do_radiation=.false.)
+ call checkval(temp2,temp,1.e-10,nfail(7),'T from rho, u with degeneracy')
+ call checkval(p2,pres,1.e-10,nfail(8),'P from rho, u with degeneracy')
+
+ ! sound speed should be the derivative of pressure with density along du = P/rho^2 drho,
+ ! found here by compressing and expanding the gas by a small amount
+ nfailcs = 0
+ do i=1,4
+    rho = rhoref(i); temp = tempref(i)
+    call calc_uP_from_rhoT_gasradrec(rho,temp,X,Y,eni,pres,imu,do_radiation=.false.)
+    temp2 = temp
+    call equationofstate_gasradrec(rho,eni*rho,temp2,imu,X,Y,p2,cs,gam,do_radiation=.false.)
+    temp2 = temp
+    call equationofstate_gasradrec(rho*(1. + epscs),(eni + pres/rho*epscs)*rho*(1. + epscs),temp2,imu,X,Y,&
+                                   pplus,dum(1),dum(2),do_radiation=.false.)
+    temp2 = temp
+    call equationofstate_gasradrec(rho*(1. - epscs),(eni - pres/rho*epscs)*rho*(1. - epscs),temp2,imu,X,Y,&
+                                   pminus,dum(1),dum(2),do_radiation=.false.)
+    call checkval(cs**2,(pplus - pminus)/(2.*epscs*rho),1.e-5,nfailcs(i),'sound speed along adiabat')
+ enddo
+ call update_test_scores(ntests,nfailcs,npass)
+
+ ! centre of the C/O core of an AGB star: rho = 2.113e6 g/cm^3, T = 8.493e7 K, P = 8.262e22 erg/cm^3
+ ! in MESA, where the pressure without degeneracy is a factor of 10 too small
+ ! (Y = 0.292 gives the mean molecular weight of the ions in the C/O mixture)
+ call calc_uP_from_rhoT_gasradrec(2.113e6,8.493e7,X,0.292,eni,pres,imu,do_radiation=.false.)
+ call checkval(pres,8.262e22,2.e-2,nfail(9),'pressure in degenerate core of AGB star')
+ if (id==master) print "(a,f6.3,a,f6.3)",' P/P_mesa with degeneracy = ',pres/8.262e22,', without = ',p_ideal/8.262e22
+ call update_test_scores(ntests,nfail,npass)
+ degeneracy = .false.
+
+end subroutine test_degeneracy
 
 !----------------------------------------------------------------------------
 !+
