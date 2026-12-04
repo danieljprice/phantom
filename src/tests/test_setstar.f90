@@ -435,7 +435,7 @@ end subroutine test_polytrope
 !-----------------------------------------------------------------------
 !+
 !   uniform-density ellipsoid: mass and mean density follow from its
-!   semi-axes, and relaxation is refused
+!   semi-axes, with or without relaxing an enclosing sphere first
 !+
 !-----------------------------------------------------------------------
 subroutine test_uniform_shape(ntests,npass)
@@ -447,14 +447,15 @@ subroutine test_uniform_shape(ntests,npass)
  use options,   only:ieos
  use physcon,   only:pi
  use eos,       only:gamma,X_in,Z_in
- use setstar,   only:star_t,set_star,set_defaults_star,iuniform,ierr_part
- use setshape,  only:ishape_ellipsoid
+ use setstar,   only:star_t,set_star,set_defaults_star,iuniform
+ use setshape,  only:ishape_ellipsoid,inside_shape
  use units,     only:set_units
  integer, intent(inout) :: ntests,npass
  type(star_t) :: star
  real :: rhozero
  integer(kind=8) :: ntot
- integer :: ierr,irelax,nfail(3)
+ real :: dims(3)
+ integer :: ierr,irelax,nfail(3),nout,i
  logical :: relax
 
  call set_units(dist=1.d0,mass=1.d0,G=1.d0)
@@ -468,6 +469,7 @@ subroutine test_uniform_shape(ntests,npass)
  star%shape%ishape = ishape_ellipsoid
  star%shape%dims(1:2) = (/'0.8','0.5'/)
  star%np = 1000
+ dims = (/1.,0.8,0.5/)
  nfail = 0
  do irelax=1,2
     relax = (irelax==2)
@@ -480,14 +482,15 @@ subroutine test_uniform_shape(ntests,npass)
                   xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
                   relax=relax,use_var_comp=.false.,write_rho_to_file=.false.,&
                   rhozero=rhozero,npart_total=ntot,mask=i_belong,ierr=ierr,write_files=.false.)
-    if (relax) then
-       call checkval(ierr,ierr_part,0,nfail(3),'relaxation of an ellipsoid is refused')
-    else
-       call checkval(ierr,0,0,nfail(1),'set_star with shape = ellipsoid')
-       call checkval(rhozero,1./(4./3.*pi*0.4),1.e-15,nfail(2),'mean density of ellipsoid')
-       call checkval(real(reduceall_mpi('+',npartoftype(igas)))*massoftype(igas),1.,1.e-15,nfail(2),&
-                     'mass of ellipsoid')
-    endif
+    call checkval(ierr,0,0,nfail(1),'set_star with shape = ellipsoid')
+    call checkval(rhozero,1./(4./3.*pi*0.4),1.e-15,nfail(2),'mean density of ellipsoid')
+    call checkval(real(reduceall_mpi('+',npartoftype(igas)))*massoftype(igas),1.,1.e-15,nfail(2),&
+                  'mass of ellipsoid')
+    nout = 0
+    do i=1,npart
+       if (.not.inside_shape(ishape_ellipsoid,dims,xyzh(1:3,i))) nout = nout + 1
+    enddo
+    call checkval(nout,0,0,nfail(3),'particles inside ellipsoid')
  enddo
  call update_test_scores(ntests,nfail,npass)
  npart = 0

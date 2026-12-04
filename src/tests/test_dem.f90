@@ -293,12 +293,13 @@ end subroutine test_step_dem
 !-----------------------------------------------------------------------
 !+
 !   dem grains mixed with gas: the grains keep their h, and the gas
-!   smoothing lengths and forces are the same as without the grains
+!   smoothing lengths and (without self-gravity) forces are the same
+!   as without the grains
 !+
 !-----------------------------------------------------------------------
 subroutine test_gas_dem(ntests,npass)
  use io,        only:id,master,iverbose
- use dim,       only:maxp,maxvxyzu,periodic
+ use dim,       only:maxp,maxvxyzu,periodic,gravity
  use boundary,  only:set_boundary,xmin,xmax,ymin,ymax,zmin,zmax
  use part,      only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,hfact,&
                      iphase,isetphase,maxphase,igas,idem,use_dem,update_npartoftypetot
@@ -369,10 +370,13 @@ subroutine test_gas_dem(ntests,npass)
 
  nfail = 0
  call checkval(ngas,xyzh(4,1:ngas),h0,1.e-15,nfail(1),'gas h unchanged by dem grains')
- ! the gas forces on the lattice are round-off, summed in a different order with the grains
- call checkval(ngas,fxyzu(1,1:ngas),f0(1,:),7.e-15,nfail(2),'gas force unchanged by dem grains')
  call checkval(nd,xyzh(4,ngas+1:npart),hdem,0.,nfail(3),'dem grains keep their h')
- call checkval(nd,fxyzu(1,ngas+1:npart),0.,0.,nfail(4),'no force on separated dem grains')
+ ! with self-gravity the grains and gas attract each other
+ if (.not.gravity) then
+    ! the gas forces on the lattice are round-off, summed in a different order with the grains
+    call checkval(ngas,fxyzu(1,1:ngas),f0(1,:),7.e-15,nfail(2),'gas force unchanged by dem grains')
+    call checkval(nd,fxyzu(1,ngas+1:npart),0.,0.,nfail(4),'no force on separated dem grains')
+ endif
  call update_test_scores(ntests,nfail,npass)
 
  use_dem = .false.
@@ -419,8 +423,8 @@ subroutine test_hard_surface_sink(ntests,npass)
  real, parameter :: rsurf  = 1.
  real, parameter :: x0(3)  = (/0.5,-0.3,0.2/)  ! sink position
  real, parameter :: v0(3)  = (/0.1,0.05,0./)   ! sink and gas bulk velocity
- real, parameter :: tolmom = 2.1e-15
- real, parameter :: tolang = 6.e-16
+ real, parameter :: tolmom = 2.2e-15  ! openMP sums in a different order
+ real, parameter :: tolang = 8.5e-16  ! MPI sums in a different order
  real, parameter :: tolen  = 7.e-8
 
  if (id==master) write(*,"(/,a)") '--> checking gas on a hard-surface sink'

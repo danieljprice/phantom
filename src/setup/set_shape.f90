@@ -22,8 +22,8 @@ module setshape
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: infile_utils, io, mpiutils, physcon, prompting, spherical,
-!   unifdis, units, vectorutils
+! :Dependencies: datafiles, infile_utils, io, mpiutils, physcon, prompting,
+!   spherical, unifdis, units, vectorutils
 !
  implicit none
 
@@ -52,8 +52,8 @@ module setshape
  end type shape_t
 
  public :: shape_t
- public :: set_shape,shape_volume,inside_shape,get_shape_dims
- public :: set_shape_interactive,write_options_shape,read_options_shape
+ public :: set_shape,shape_volume,shape_extent,inside_shape,get_inside_mask,crop_particles,get_shape_dims
+ public :: set_shape_interactive,write_options_shape,read_options_shape,get_shape_file
  public :: read_obj_mesh,scale_mesh,mesh_volume,point_inside_mesh
 
  private
@@ -81,9 +81,8 @@ subroutine set_shape(lattice,id,master,ishape,dims,hfact,np,npart,xyzh,nptot,ier
  real,    allocatable :: vertices(:,:)
  integer, allocatable :: faces(:,:)
  real    :: psep,xmax(3),xmin(3)
- integer :: i,j,npart_old
+ integer :: npart_old
  integer(kind=8) :: nptot_old
- logical :: keep
 
  ierr = 0
  npart_old = npart
@@ -100,10 +99,8 @@ subroutine set_shape(lattice,id,master,ishape,dims,hfact,np,npart,xyzh,nptot,ier
  case(ishape_box)
     xmax = 0.5*dims
  case(ishape_mesh)
-    if (.not.present(meshfile)) ierr = ierr_shape_file
-    if (ierr==0) call read_obj_mesh(meshfile,vertices,faces,ierr)
+    call read_scaled_mesh(ishape,dims,vertices,faces,ierr,meshfile)
     if (ierr /= 0) return
-    call scale_mesh(vertices,faces,shape_volume(ishape,dims))
     xmax = maxval(vertices,dim=2)
     xmin = minval(vertices,dim=2)
  case default
@@ -126,25 +123,109 @@ subroutine set_shape(lattice,id,master,ishape,dims,hfact,np,npart,xyzh,nptot,ier
                      npart,xyzh,.false.,nptot=nptot,centre=.true.,mask=mask)
  end select
 
+ ! keep only the particles inside the shape, since the lattice can extend past its edges
  if (ishape /= ishape_sphere) then
-    ! keep only the particles inside the shape, since the lattice can extend past its edges
-    j = npart_old
-    do i=npart_old+1,npart
-       if (ishape==ishape_mesh) then
-          keep = point_inside_mesh(xyzh(1:3,i),vertices,faces)
-       else
-          keep = inside_shape(ishape,dims,xyzh(1:3,i))
-       endif
-       if (keep) then
-          j = j + 1
-          xyzh(:,j) = xyzh(:,i)
-       endif
-    enddo
-    npart = j
+    call crop_particles(ishape,dims,npart_old,npart,xyzh,ierr,meshfile=meshfile)
     nptot = nptot_old + reduceall_mpi('+',int(npart - npart_old,kind=8))
  endif
 
 end subroutine set_shape
+
+!-----------------------------------------------------------------------
+!+
+!  remove particles i1+1..npart whose centres are outside a shape
+!  centred on the origin (positions and smoothing lengths only)
+!+
+!-----------------------------------------------------------------------
+subroutine crop_particles(ishape,dims,i1,npart,xyzh,ierr,meshfile)
+ integer,          intent(in)    :: ishape,i1
+ real,             intent(in)    :: dims(3)
+ integer,          intent(inout) :: npart
+ real,             intent(inout) :: xyzh(:,:)
+ integer,          intent(out)   :: ierr
+ character(len=*), intent(in), optional :: meshfile
+ logical, allocatable :: inside(:)
+ integer :: i,j
+
+ allocate(inside(npart))
+ call get_inside_mask(ishape,dims,i1,npart,xyzh,inside,ierr,meshfile=meshfile)
+ if (ierr /= 0) return
+ j = i1
+ do i=i1+1,npart
+    if (inside(i)) then
+       j = j + 1
+       xyzh(:,j) = xyzh(:,i)
+    endif
+ enddo
+ npart = j
+
+end subroutine crop_particles
+
+!-----------------------------------------------------------------------
+!+
+!  whether each of particles i1+1..npart is inside a shape centred on
+!  the origin
+!+
+!-----------------------------------------------------------------------
+subroutine get_inside_mask(ishape,dims,i1,npart,xyzh,inside,ierr,meshfile)
+ integer,          intent(in)  :: ishape,i1,npart
+ real,             intent(in)  :: dims(3),xyzh(:,:)
+ logical,          intent(out) :: inside(:)
+ integer,          intent(out) :: ierr
+ character(len=*), intent(in), optional :: meshfile
+ real,    allocatable :: vertices(:,:)
+ integer, allocatable :: faces(:,:)
+ integer :: i
+
+ ierr = 0
+ inside = .false.
+ if (ishape==ishape_mesh) then
+    call read_scaled_mesh(ishape,dims,vertices,faces,ierr,meshfile)
+    if (ierr /= 0) return
+    !$omp parallel do default(none) shared(i1,npart,xyzh,vertices,faces,inside) private(i)
+    do i=i1+1,npart
+       inside(i) = point_inside_mesh(xyzh(1:3,i),vertices,faces)
+    enddo
+    !$omp end parallel do
+ else
+    do i=i1+1,npart
+       inside(i) = inside_shape(ishape,dims,xyzh(1:3,i))
+    enddo
+ endif
+
+end subroutine get_inside_mask
+
+!-----------------------------------------------------------------------
+!+
+!  radius of the smallest sphere about the origin enclosing a shape
+!+
+!-----------------------------------------------------------------------
+real function shape_extent(ishape,dims,ierr,meshfile) result(rext)
+ integer,          intent(in)  :: ishape
+ real,             intent(in)  :: dims(3)
+ integer,          intent(out) :: ierr
+ character(len=*), intent(in), optional :: meshfile
+ real,    allocatable :: vertices(:,:)
+ integer, allocatable :: faces(:,:)
+
+ ierr = 0
+ select case(ishape)
+ case(ishape_cylinder)
+    rext = sqrt(dims(1)**2 + (0.5*dims(2))**2)
+ case(ishape_ellipsoid)
+    rext = maxval(dims)
+ case(ishape_box)
+    rext = 0.5*norm2(dims)
+ case(ishape_mesh)
+    rext = 0.
+    call read_scaled_mesh(ishape,dims,vertices,faces,ierr,meshfile)
+    if (ierr /= 0) return
+    rext = sqrt(maxval(sum(vertices**2,dim=1)))
+ case default
+    rext = dims(1)
+ end select
+
+end function shape_extent
 
 !-----------------------------------------------------------------------
 !+
@@ -373,8 +454,7 @@ subroutine read_obj_mesh(filename,vertices,faces,ierr)
  real,    allocatable, intent(out) :: vertices(:,:)
  integer, allocatable, intent(out) :: faces(:,:)
  integer,              intent(out) :: ierr
- integer :: iu,ios,iosv,nv,nf,iread,iface(4)
- character(len=512) :: line
+ integer :: iu,nv,nf
 
  open(newunit=iu,file=trim(filename),status='old',action='read',iostat=ierr)
  if (ierr /= 0) then
@@ -382,39 +462,81 @@ subroutine read_obj_mesh(filename,vertices,faces,ierr)
     return
  endif
  ! first pass counts the vertices and triangles, second pass reads them
- do iread=1,2
-    nv = 0
-    nf = 0
-    read(iu,"(a)",iostat=ios) line
-    do while (ios == 0)
-       line = adjustl(line)
-       if (line(1:2)=='v ') then
-          nv = nv + 1
-          if (iread==2) then
-             read(line(2:),*,iostat=iosv) vertices(:,nv)
-             if (iosv /= 0) ierr = ierr_shape_file
-          endif
-       elseif (line(1:2)=='f ') then
-          call parse_face(line(2:),iface)
-          if (any(iface(1:3) < 0)) iface = iface + merge(nv+1,0,iface < 0)  ! relative indices
-          nf = nf + 1
-          if (iread==2) faces(:,nf) = iface(1:3)
-          if (iface(4) /= 0) then
-             nf = nf + 1
-             if (iread==2) faces(:,nf) = (/iface(1),iface(3),iface(4)/)
-          endif
-       endif
-       read(iu,"(a)",iostat=ios) line
-    enddo
-    if (iread==1) then
-       allocate(vertices(3,nv),faces(3,nf))
-       rewind(iu)
-    endif
- enddo
+ call read_obj_lines(iu,nv,nf,ierr)
+ allocate(vertices(3,nv),faces(3,nf))
+ rewind(iu)
+ call read_obj_lines(iu,nv,nf,ierr,vertices,faces)
  close(iu)
- if (nv < 4 .or. nf < 4 .or. any(faces < 1) .or. any(faces > nv)) ierr = ierr_shape_file
+ if (nv < 4 .or. nf < 4) then
+    ierr = ierr_shape_file
+ elseif (minval(faces) < 1 .or. maxval(faces) > nv) then
+    ierr = ierr_shape_file
+ endif
 
 end subroutine read_obj_mesh
+
+!-----------------------------------------------------------------------
+!+
+!  read a mesh from an .obj file, centred on its centroid and scaled to
+!  the volume of the shape
+!+
+!-----------------------------------------------------------------------
+subroutine read_scaled_mesh(ishape,dims,vertices,faces,ierr,meshfile)
+ integer,              intent(in)  :: ishape
+ real,                 intent(in)  :: dims(3)
+ real,    allocatable, intent(out) :: vertices(:,:)
+ integer, allocatable, intent(out) :: faces(:,:)
+ integer,              intent(out) :: ierr
+ character(len=*),     intent(in), optional :: meshfile
+
+ ierr = ierr_shape_file
+ if (.not.present(meshfile)) return
+ call read_obj_mesh(meshfile,vertices,faces,ierr)
+ if (ierr /= 0) return
+ call scale_mesh(vertices,faces,shape_volume(ishape,dims))
+
+end subroutine read_scaled_mesh
+
+!-----------------------------------------------------------------------
+!+
+!  count, and if the arrays are given read, the vertices and
+!  triangles in an .obj file
+!+
+!-----------------------------------------------------------------------
+subroutine read_obj_lines(iu,nv,nf,ierr,vertices,faces)
+ integer, intent(in)    :: iu
+ integer, intent(out)   :: nv,nf
+ integer, intent(inout) :: ierr
+ real,    intent(out), optional :: vertices(:,:)
+ integer, intent(out), optional :: faces(:,:)
+ integer :: ios,iosv,iface(4)
+ character(len=512) :: line
+
+ nv = 0
+ nf = 0
+ read(iu,"(a)",iostat=ios) line
+ do while (ios == 0)
+    line = adjustl(line)
+    if (line(1:2)=='v ') then
+       nv = nv + 1
+       if (present(vertices)) then
+          read(line(2:),*,iostat=iosv) vertices(:,nv)
+          if (iosv /= 0) ierr = ierr_shape_file
+       endif
+    elseif (line(1:2)=='f ') then
+       call parse_face(line(2:),iface)
+       if (any(iface(1:3) < 0)) iface = iface + merge(nv+1,0,iface < 0)  ! relative indices
+       nf = nf + 1
+       if (present(faces)) faces(:,nf) = iface(1:3)
+       if (iface(4) /= 0) then
+          nf = nf + 1
+          if (present(faces)) faces(:,nf) = (/iface(1),iface(3),iface(4)/)
+       endif
+    endif
+    read(iu,"(a)",iostat=ios) line
+ enddo
+
+end subroutine read_obj_lines
 
 !-----------------------------------------------------------------------
 !+
@@ -535,5 +657,21 @@ logical function ray_hits_triangle(orig,dir,v0,v1,v2) result(hit)
  hit = (dot_product(edge2,q)/a > 0.)
 
 end function ray_hits_triangle
+
+!-----------------------------------------------------------------------
+!+
+!  path to the mesh file of a shape: in the current directory, or in
+!  data/shape_models, downloading it if necessary
+!+
+!-----------------------------------------------------------------------
+function get_shape_file(shape) result(meshfile)
+ use datafiles, only:find_phantom_datafile
+ type(shape_t), intent(in)     :: shape
+ character(len=:), allocatable :: meshfile
+
+ meshfile = trim(shape%file)
+ if (shape%ishape==ishape_mesh) meshfile = find_phantom_datafile(shape%file,'shape_models')
+
+end function get_shape_file
 
 end module setshape

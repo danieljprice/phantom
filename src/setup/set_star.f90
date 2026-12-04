@@ -28,10 +28,10 @@ module setstar
 !   - use_var_comp      : *Use variable composition (X, Z, mu)*
 !   - write_rho_to_file : *write density profile(s) to file*
 !
-! :Dependencies: centreofmass, dim, eos, eos_piecewise, extern_densprofile,
-!   infile_utils, io, kernel, mpiutils, options, part, physcon, prompting,
-!   readwrite_mesa, relaxstar, setshape, setstar_utils, unifdis, units,
-!   vectorutils
+! :Dependencies: centreofmass, dim, eos, eos_piecewise, eos_tillotson,
+!   extern_densprofile, infile_utils, io, kernel, mpiutils, options, part,
+!   physcon, prompting, readwrite_mesa, relaxstar, setshape, setstar_utils,
+!   unifdis, units, vectorutils
 !
  use setstar_utils, only:ikepler,imesa,iaton,ibpwpoly,ipoly,iuniform,ifromfile,ievrard,&
                          need_polyk,need_mu
@@ -207,7 +207,8 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
                     relax,use_var_comp,write_rho_to_file,&
                     rhozero,npart_total,mask,ierr,x0,v0,itype,&
                     write_files,density_error,energy_error)
- use setshape,           only:get_shape_dims
+ use setshape,           only:get_shape_dims,shape_volume,shape_extent,crop_particles,ishape_sphere,&
+                              get_shape_file
  use centreofmass,       only:reset_centreofmass
  use dim,                only:gr,gravity,maxvxyzu,do_radiation
  use io,                 only:fatal,error,warning
@@ -224,6 +225,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  use units,              only:umass,udist,utime,unit_density
  use mpiutils,           only:reduceall_mpi
  use options,            only:iexternalforce
+ use eos_tillotson,      only:rho_0
  type(star_t),    intent(inout) :: star
  integer,         intent(in)    :: id,master
  integer,         intent(inout) :: npart,npartoftype(:),nptmass
@@ -245,13 +247,15 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  procedure(mask_prototype)      :: mask
  integer                        :: npts,ierr_relax,nerr
  integer                        :: ncols_compo,npart_old,i,iptmass_core,nptmass_old,nunstable
+ integer                        :: ishape,np,nsphere  ! shape and number of particles to fill
  real, allocatable              :: r(:),den(:),pres(:),temp(:),en(:),mtab(:),Xfrac(:),Yfrac(:),mu(:)
  real, allocatable              :: composition(:,:)
  real                           :: rmin,rhocentre,rmserr,en_err
- real                           :: mstar,omega,rinner,dims(3)
+ real                           :: mstar,omega,rinner,dims(3),rbody,mbody
  character(len=20), allocatable :: comp_label(:)
  character(len=30)              :: lattice  ! The lattice type if stretchmap is used
- logical                        :: use_exactN,composition_exists,write_dumps
+ character(len=:), allocatable  :: meshfile
+ logical                        :: use_exactN,composition_exists,write_dumps,relax_shape,mass_is_set
 
  use_exactN = .true.
  composition_exists = .false.
@@ -278,7 +282,8 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
     call error('set_star','rotating relaxation requires Newtonian gravity without external forces')
     nerr = nerr + 1
  endif
- call check_shape(star,relax,nerr)
+ meshfile = get_shape_file(star%shape)
+ call check_shape(star,meshfile,nerr)
  if (nerr /= 0) then
     ierr = ierr_part
     return
@@ -302,15 +307,39 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
     return
  endif
  !
+ ! a body of another shape is relaxed as a uniform sphere enclosing
+ ! the shape, then cut to the shape
+ !
+ relax_shape = relax .and. star%iprofile==iuniform .and. star%shape%ishape /= ishape_sphere
+ ishape = star%shape%ishape
+ rbody  = star%r_code
+ mbody  = mstar
+ np     = star%np
+ if (relax_shape) then
+    ishape = ishape_sphere
+    rbody  = shape_extent(star%shape%ishape,dims,ierr,meshfile=meshfile)
+    if (ierr /= 0) then
+       call error('set_star','could not read shape file '//trim(star%shape%file))
+       return
+    endif
+    mbody  = mstar*(4./3.*pi*rbody**3)/shape_volume(star%shape%ishape,dims)
+    np     = nint(star%np*mbody/mstar)
+ endif
+ !
  ! get the desired tables of density, pressure, temperature and composition
  ! as a function of radius / mass fraction
  !
  call read_star_profile(star%iprofile,ieos,star%input_profile,gamma,star%polyk,&
                         star%ui_coef,r,den,pres,temp,en,mtab,X_in,Z_in,Xfrac,Yfrac,mu,&
-                        npts,rmin,star%r_code,mstar,rhocentre,&
+                        npts,rmin,rbody,mbody,rhocentre,&
                         star%isoftcore,star%isofteningopt,star%rcore_code,star%mcore_code,&
                         star%hsoft_code,star%outputfilename,composition,&
                         comp_label,ncols_compo,star%np,hfact)
+ ! the profile can set the radius and mass, e.g. from a file
+ if (.not.relax_shape) then
+    star%r_code = rbody
+    mstar = mbody
+ endif
 
  star%m_code = mstar + star%mcore_code
  !
@@ -328,9 +357,18 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
     ierr = ierr_part
     return
  endif
- call set_star_density(lattice,id,master,rmin,star%r_code,mstar,hfact,&
+ mass_is_set = (massoftype(igas) > tiny(0.))
+ call set_star_density(lattice,id,master,rmin,rbody,mbody,hfact,&
                        npts,den,r,npart,npartoftype,massoftype,xyzh,use_exactN,&
-                       star%np,rhozero,npart_total,mask,star%shape%ishape,dims,star%shape%file)
+                       np,rhozero,npart_total,mask,ishape,dims,meshfile)
+ !
+ ! a uniform body with the Tillotson equation of state starts at zero
+ ! pressure, neither in tension nor compressed
+ !
+ if (star%iprofile==iuniform .and. ieos==23) then
+    rho_0 = real(rhozero*unit_density)
+    if (id==master) print "(1x,a,1pg10.3,a)",'setting Tillotson rho_0 = ',rho_0,' g/cm^3, the density of the body'
+ endif
  !
  ! die if stupid things done with GR
  !
@@ -389,6 +427,17 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
     else
        call error('setup_star','cannot run relaxation with MPI setup, please run setup on ONE MPI thread')
     endif
+ endif
+ !
+ ! cut the relaxed sphere to the shape, keeping the mass of the body
+ !
+ if (relax_shape) then
+    nsphere = npart
+    call crop_particles(star%shape%ishape,dims,npart_old,npart,xyzh,ierr,meshfile=meshfile)
+    if (ierr /= 0) return
+    npartoftype(igas) = npartoftype(igas) - (nsphere - npart)
+    npart_total = reduceall_mpi('+',int(npart,kind=8))
+    if (.not.mass_is_set) massoftype(igas) = mstar/real(npart - npart_old)
  endif
  !
  ! Reset centre of mass (again)
@@ -500,15 +549,15 @@ end subroutine set_star
 !--------------------------------------------------------------------------
 !+
 !  check the shape options: shapes other than a sphere are only for
-!  uniform-density bodies, and are not relaxed
+!  uniform-density bodies
 !+
 !--------------------------------------------------------------------------
-subroutine check_shape(star,relax,nerr)
+subroutine check_shape(star,meshfile,nerr)
  use io,       only:error
  use setshape, only:ishape_sphere,ishape_mesh,nshape_opts
- type(star_t), intent(in)    :: star
- logical,      intent(in)    :: relax
- integer,      intent(inout) :: nerr
+ type(star_t),     intent(in)    :: star
+ character(len=*), intent(in)    :: meshfile
+ integer,          intent(inout) :: nerr
  logical :: iexist
 
  if (star%shape%ishape==ishape_sphere) return
@@ -520,12 +569,8 @@ subroutine check_shape(star,relax,nerr)
     call error('set_star','a non-spherical shape requires a uniform density profile')
     nerr = nerr + 1
  endif
- if (relax) then
-    call error('set_star','relaxation of non-spherical bodies is not supported, use relax=F')
-    nerr = nerr + 1
- endif
  if (star%shape%ishape==ishape_mesh) then
-    inquire(file=trim(star%shape%file),exist=iexist)
+    inquire(file=meshfile,exist=iexist)
     if (.not.iexist) then
        call error('set_star','shape file '//trim(star%shape%file)//' not found')
        nerr = nerr + 1
