@@ -1165,13 +1165,9 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  endif
 
  iamtypei = iamtype(iphasei)
- if (iamtypei == isink) then
-    rho1i = 0.
-    iamsinki = .true.
- else
-    rho1i = 1./rhoi
-    iamsinki = .false.
- endif
+ iamsinki = (iamtypei == isink)
+ rho1i = 0.
+ if (.not.iamsinki .and. rhoi > 0.) rho1i = 1./rhoi  ! no density for sinks or dem grains
 
  fsum(:) = 0.
  vsigmax = 0.
@@ -1536,7 +1532,8 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
        !--get terms required for particle j
        if (usej) then
           hj       = 1./hj1
-          rho1j    = 1./rhoj
+          rho1j    = 0.
+          if (rhoj > 0.) rho1j = 1./rhoj  ! no density for dem grains
           rho21j   = rho1j*rho1j
 
           if (maxdvdx==maxp) dvdxj(:) = dvdx(:,j)
@@ -2373,7 +2370,8 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
 
        hi1  = 1./abs(hi)
        rhoi = rho(i)
-       rho1i = 1./rhoi
+       rho1i = 0.
+       if (rhoi > 0.) rho1i = 1./rhoi  ! no density for dem grains
        !
        !--velocity gradients, used for reconstruction and physical viscosity
        !
