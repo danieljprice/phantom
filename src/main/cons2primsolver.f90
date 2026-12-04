@@ -149,7 +149,7 @@ subroutine conservative2primitive(x,metrici,v,dens,u,P,temp,gamma,rho,pmom,en,ie
  integer, intent(in)    :: ien_type
  real :: gammaijUP(1:3,1:3)
  real :: sqrtg,sqrtg_inv,lorentz_LEO,pmom2,alpha,betadown(1:3),betaUP(1:3),enth_old,v3d(1:3)
- real :: f,df,term,lorentz_LEO2,gamfac,pm_dot_b,sqrt_gamma_inv,enth,sqrt_gamma,pondens,spsound
+ real :: f,df,term,lorentz_LEO2,gamfac,pm_dot_b,sqrt_gamma_inv,enth,sqrt_gamma,pondens,spsound,tempi
  real :: dens_eos,p_eos,temp_eos
  real(kind=8) :: cgsdens,cgsu
  integer :: niter, i
@@ -286,7 +286,9 @@ subroutine conservative2primitive(x,metrici,v,dens,u,P,temp,gamma,rho,pmom,en,ie
     case (20)
        u = get_u_from_rhoT(dens,temp,gmw,ieos)
        ! gamma is the adiabatic index from the eos, such that cs^2 = gamma*P/dens = dP/ddens at constant entropy
-       call equationofstate(ieos,pondens,spsound,dens,x(1),x(2),x(3),temp,u,gamma_local=gamma)
+       ! (using a copy of the temperature, so that the one found from the entropy is returned)
+       tempi = temp
+       call equationofstate(ieos,pondens,spsound,dens,x(1),x(2),x(3),tempi,u,gamma_local=gamma)
     case (2)
        call get_u(u,P,dens,gamma)
     end select

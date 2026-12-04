@@ -482,15 +482,13 @@ subroutine test_degeneracy(ntests, npass)
  enddo
  ! the entropy should be consistent with the pressure and energy where the gas is fully ionised,
  ! including with degenerate electrons and Coulomb interactions, and where it is molecular or neutral
- ! (the cold points are tested without degeneracy, which imposes a minimum temperature)
+ ! (this also checks that the temperature of cold gas is recovered with degeneracy switched on)
  do i=1,size(rhos)
-    degeneracy = (temps(i) > 1.e3)
     call get_entropy_errors(20,rhos(i)/real(unit_density),temps(i),errs)
     call checkval(errs(1),0.,1.e-8,nfailse(1),'P recovered from density and entropy')
     call checkval(errs(2),0.,1.e-5,nfailse(2),'T ds/dT = du/dT')
     call checkval(errs(3),0.,1.e-5,nfailse(3),'T ds/drho = du/drho - P/rho^2')
  enddo
- degeneracy = .true.
  call update_test_scores(ntests,nfailse,npass)
 
  ! Sackur-Tetrode entropy of non-degenerate, non-relativistic electrons

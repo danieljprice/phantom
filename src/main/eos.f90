@@ -1150,6 +1150,7 @@ end function entropy
 real function get_entropy(rho,pres,mu_in,ieos)
  use units,         only:unit_density,unit_pressure,unit_ergg
  use physcon,       only:kboltz
+ use io,            only:fatal
  use eos_gasradrec, only:calc_uT_from_rhoP_gasradrec,get_entropy_gasradrec
  integer, intent(in) :: ieos
  real,    intent(in) :: rho,pres,mu_in
@@ -1164,6 +1165,7 @@ real function get_entropy(rho,pres,mu_in,ieos)
  case (20)
     temp = 0.  ! use the default initial guess
     call calc_uT_from_rhoP_gasradrec(cgsrho,cgspres,X_in,1.-X_in-Z_in,temp,cgsu,ierr=ierr,do_radiation=do_radiation)
+    if (ierr /= 0) call fatal('eos','[get_entropy] could not solve for temperature from pressure')
     cgss = get_entropy_gasradrec(cgsrho,temp,X_in,1.-X_in-Z_in,do_radiation)
  case (10)
     cgss = entropy(cgsrho,cgspres,mu_in,3)

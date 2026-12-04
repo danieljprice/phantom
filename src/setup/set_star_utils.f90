@@ -575,8 +575,8 @@ end subroutine set_star_composition
 subroutine set_star_thermalenergy(ieos,den,pres,temp,r,npts,npart,xyzh,vxyzu,rad,eos_vars,&
                                   relaxed,use_var_comp,initialtemp,polyk_in,npin,x0)
  use part,            only:rho,itemp,igasP,iX,iZ,imu,iradxi,icv,radprop
- use eos,             only:equationofstate,calc_temp_and_ene,eos_outputs_mu,get_cv,gmw
- use eos_gasradrec,   only:calc_uP_from_rhoT_gasradrec,Tmin_degen
+ use eos,             only:equationofstate,calc_temp_and_ene,eos_outputs_mu,get_cv,gmw,X_in,Z_in
+ use eos_gasradrec,   only:calc_uP_from_rhoT_gasradrec,Tmin_degen,degeneracy
  use radiation_utils, only:radxi_from_Trad
  use table_utils,     only:yinterp
  use units,           only:unit_density,unit_ergg,unit_pressure
@@ -593,7 +593,7 @@ subroutine set_star_thermalenergy(ieos,den,pres,temp,r,npts,npart,xyzh,vxyzu,rad
  real,    intent(in), optional :: x0(3)
  integer :: eos_type,cv_type,i,ierr
  real    :: presi,densi,tempi,eni,ri,egasrad,eint,mu
- real    :: rho_cgs,p_cgs,u_gasrec,xorigin(3),dum
+ real    :: rho_cgs,p_cgs,u_gasrec,xorigin(3),dum,Xi,Zi
  logical :: do_radiation_local
  integer :: i1
 
@@ -609,9 +609,9 @@ subroutine set_star_thermalenergy(ieos,den,pres,temp,r,npts,npart,xyzh,vxyzu,rad
  !$omp shared(i1,npart,xyzh,vxyzu,rad,eos_vars,den,pres,temp,r,npts) &
  !$omp shared(relaxed,use_var_comp,ieos,initialtemp,polyk_in,rho) &
  !$omp shared(xorigin,unit_density,unit_ergg,unit_pressure) &
- !$omp shared(radprop,gmw) &
+ !$omp shared(radprop,gmw,degeneracy,X_in,Z_in) &
  !$omp private(i,densi,presi,ri,tempi,eni,rho_cgs,p_cgs) &
- !$omp private(egasrad,eint,mu,u_gasrec) &
+ !$omp private(egasrad,eint,mu,u_gasrec,Xi,Zi) &
  !$omp private(dum,eos_type,cv_type,ierr,do_radiation_local)
  do i = i1+1,npart
     ri = sqrt(dot_product(xyzh(1:3,i)-xorigin,xyzh(1:3,i)-xorigin))
@@ -657,12 +657,16 @@ subroutine set_star_thermalenergy(ieos,den,pres,temp,r,npts,npart,xyzh,vxyzu,rad
           else
              call calc_temp_and_ene(ieos,rho_cgs,p_cgs,eint,tempi,ierr,mu_local=eos_vars(imu,i),radhydro=do_radiation_local)
           endif
-          if (tempi <= Tmin_degen .and. temp(1) > 0.) then
+          if (degeneracy .and. tempi <= Tmin_degen .and. temp(1) > 0.) then
              ! no temperature gives this pressure, as it is less than the pressure of cold
              ! degenerate matter at this density: use the temperature of the profile instead
              tempi = yinterp(temp(1:npts),r(1:npts),ri)
-             call calc_uP_from_rhoT_gasradrec(rho_cgs,tempi,eos_vars(iX,i),1.-eos_vars(iX,i)-eos_vars(iZ,i),&
-                                              eint,dum,mu,do_radiation=do_radiation_local)
+             if (use_var_comp) then
+                Xi = eos_vars(iX,i); Zi = eos_vars(iZ,i)
+             else
+                Xi = X_in; Zi = Z_in
+             endif
+             call calc_uP_from_rhoT_gasradrec(rho_cgs,tempi,Xi,1.-Xi-Zi,eint,dum,mu,do_radiation=do_radiation_local)
           endif
           u_gasrec = (eint-radconst*tempi**4/rho_cgs)/unit_ergg
           radprop(icv,i) = u_gasrec/tempi

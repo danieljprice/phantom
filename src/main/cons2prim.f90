@@ -46,7 +46,7 @@ contains
 !----------------------------------------------------------------------
 subroutine prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,dens,use_sink)
  use io,              only:fatal
- use part, only:isdead_or_accreted,ien_type,eos_vars,igasP,igamma,itemp,rho
+ use part, only:isdead_or_accreted,ien_type,ien_entropy_s,eos_vars,igasP,igamma,itemp,rho
  use eos,  only:gamma,ieos,gmw
  use eos_idealplusrad, only:get_idealplusrad_gamma1
  use units, only:unit_density,unit_pressure
@@ -85,9 +85,12 @@ subroutine prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,dens,use_sink)
           ! save eos vars for later use
           eos_vars(igasP,i)  = pri
           eos_vars(itemp,i)  = tempi
-          if (pri > 0. .and. ieos == 12) then
+          if (pri > 0. .and. ieos == 12 .and. ien_type == ien_entropy_s) then
              ! adiabatic index for gas plus radiation
              eos_vars(igamma,i) = get_idealplusrad_gamma1(real(dens(i)*unit_density),real(pri*unit_pressure),tempi,gmw)
+          elseif (vxyzu(4,i) > 0. .and. ieos == 12) then
+             ! exponent used in the entropy variable K = P/dens**gamma
+             eos_vars(igamma,i) = 1. + pri/(dens(i)*vxyzu(4,i))
           else
              eos_vars(igamma,i) = gamma
           endif

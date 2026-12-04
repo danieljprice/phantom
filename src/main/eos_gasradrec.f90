@@ -60,7 +60,7 @@ module eos_gasradrec
     /),shape(cfit))
  real, parameter :: residerr = 1.e-10   ! tolerance on energy or pressure when electrons are degenerate
  real, parameter :: rho_coulomb_min = 1.  ! Coulomb terms switched on between this density and 10 times it [g/cm^3]
- real, parameter, public :: Tmin_degen = 1.e3  ! floor on T when the pressure is less than that of cold degenerate electrons
+ real, parameter, public :: Tmin_degen = 1.  ! floor on T when the pressure is less than that of cold degenerate electrons
 
 contains
 !-----------------------------------------------------------------------
@@ -387,7 +387,9 @@ end subroutine calc_uPT_from_rhoS_gasradrec
 !  are nearly independent of it when the electrons are degenerate, so
 !  the root is bracketed and found by the Illinois variant of the false
 !  position method in ln T. If the target is less than the value for
-!  cold matter (or at 1 K for the entropy) the minimum temperature is returned.
+!  cold matter (at Tmin_degen) the minimum temperature is returned.
+!  Returns ierr /= 0 if the root cannot be bracketed or the iterations
+!  do not converge.
 !  All in cgs units. T on input is used as the initial guess
 !+
 !-----------------------------------------------------------------------
@@ -405,10 +407,7 @@ subroutine solve_temperature(itype,d,X,Y,do_radiation,targetval,T,ierr)
  ierr = 0
  Tmin = Tmin_degen
  tol  = residerr
- if (itype==3) then
-    Tmin = 1.
-    tol  = 1.e-14  ! entropy depends on temperature even when the electrons are degenerate
- endif
+ if (itype==3) tol = 1.e-14  ! entropy depends on temperature even when the electrons are degenerate
  !
  ! bracket the root, starting close to the initial guess as the temperature
  ! usually changes little between calls, and widening the search each time
@@ -467,6 +466,7 @@ subroutine solve_temperature(itype,d,X,Y,do_radiation,targetval,T,ierr)
     endif
  enddo
  T = exp(xnew)
+ if (its > maxits) ierr = 2
 
 end subroutine solve_temperature
 
