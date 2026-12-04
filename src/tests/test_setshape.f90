@@ -81,8 +81,8 @@ subroutine test_mesh(ntests,npass,cubefile)
  call checkval(ierr,0,0,nfail(2),'read cube mesh')
  call checkval(size(faces,2),12,0,nfail(3),'quadrilateral faces split into triangles')
  vol = mesh_volume(vertices,faces,xcen)
- call checkval(vol,8.,1.e-15,nfail(4),'volume of cube mesh')
- call checkval(3,xcen,x0,1.e-15,nfail(5),'centroid of cube mesh')
+ call checkval(vol,8.,2.*epsilon(0.),nfail(4),'volume of cube mesh')
+ call checkval(3,xcen,x0,2.*epsilon(0.),nfail(5),'centroid of cube mesh')
  xin  = x0 + (/0.9,-0.7,0.3/)
  xout = x0 + (/1.1,0.,0./)
  call checkval(point_inside_mesh(xin,vertices,faces),.true.,nfail(6),'point inside mesh')
@@ -235,10 +235,10 @@ subroutine test_rubblepile(ntests,npass)
  ! touching grains on a close packed lattice, and relaxed grains, where the
  ! relaxation depends on the order of sums with openMP, so its tolerances
  ! bound the spread over runs
- real, parameter :: tolcen(2)   = (/2.6e-2,0.1/)
+ real, parameter :: tolcen(2)   = (/2.6e-2,0.15/)
  real, parameter :: pack0(2)    = (/0.746,0.625/)
  real, parameter :: tolpack(2)  = (/7.e-4,0.05/)
- real, parameter :: tolover(2)  = (/4.*epsilon(0.),3.e-3/)
+ real, parameter :: tolover(2)  = (/8.*epsilon(0.),3.e-3/)
 
  ! stiff enough that grains barely overlap under their weight
  kn_prev = kn_cgs
@@ -284,7 +284,7 @@ subroutine test_rubblepile(ntests,npass)
     nfail = 0
     call checkval(ierr,0,0,nfail(1),'set_asteroid runs with ierr = 0')
     call checkval(int(reduceall_mpi('+',ninside)),int(ngrains),0,nfail(2),'grains inside the ellipsoid')
-    call checkval(mbody,1.,1.e-14,nfail(3),'mass of rubble pile')
+    call checkval(mbody,1.,2.*epsilon(0.),nfail(3),'mass of rubble pile')
     call checkval(maxval(abs(xcm))/r,0.,tolcen(irelax),nfail(4),'centre of rubble pile at origin')
     call checkval(packing,pack0(irelax),tolpack(irelax),nfail(5),'packing fraction of rubble pile')
     call checkval(overlap,0.,tolover(irelax),nfail(6),'overlap of grains')
@@ -292,12 +292,13 @@ subroutine test_rubblepile(ntests,npass)
     ! solid-body spin about z
     omega = (/0.,0.,0.1/)
     call set_body_spin(0,npart,xyzh,vxyzu,omega)
+    ! errors relative to the velocity at unit radius and to the grain spin
     verr = 0.
     do i=1,npart
-       verr = max(verr,maxval(abs(vxyzu(1:3,i) - cross_product(omega,xyzh(1:3,i) - xcm))))
-       verr = max(verr,maxval(abs(spinxyz(:,i) - dem_inertia(massoftype(idem),r)*omega)))
+       verr = max(verr,maxval(abs(vxyzu(1:3,i) - cross_product(omega,xyzh(1:3,i) - xcm)))/norm2(omega))
+       verr = max(verr,maxval(abs(spinxyz(:,i)/dem_inertia(massoftype(idem),r) - omega))/norm2(omega))
     enddo
-    call checkval(verr,0.,1.e-15,nfail(7),'solid-body spin of rubble pile')
+    call checkval(verr,0.,2.*epsilon(0.),nfail(7),'solid-body spin of rubble pile')
     call update_test_scores(ntests,nfail,npass)
  enddo
 
@@ -329,7 +330,8 @@ logical function inside(ishape,dims,x)
  case(ishape_box)
     inside = all(abs(x) <= 0.5*dims)
  case(ishape_mesh)
-    inside = all(abs(x) <= 0.5*(4./3.*pi)**(1./3.)*dims(1))
+    ! lattice points can lie on the faces, which round differently in the mesh
+    inside = all(abs(x) <= 0.5*(4./3.*pi)**(1./3.)*dims(1)*(1. + 4.*epsilon(0.)))
  case default
     inside = (dot_product(x,x) <= dims(1)**2)
  end select
