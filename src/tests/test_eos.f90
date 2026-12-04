@@ -387,11 +387,11 @@ subroutine test_degeneracy(ntests, npass)
  use testutils,     only:checkval,update_test_scores
  use physcon,       only:kboltz,avogadro,qe,pi,mass_electron_cgs,planckh
  use units,         only:unit_density
+ use ionization_mod, only:get_imurec
  integer, intent(inout) :: ntests,npass
  integer :: nfail(6),nfailfd(11),nfailc(5),nfails(5),ierr,i
  real :: s1,s2,errs(3)
  integer :: nfailse(3)
- ! (the last is just below the temperature where the degeneracy and Coulomb terms are held fixed)
  real, parameter :: rhos(11)  = (/2.113e6,1.e5,1.4e4,1.e2,3.,1.e-6,1.e-9,1.e-9,1.e-6,1.e-12,1.e-2/)
  real, parameter :: temps(11) = (/8.493e7,1.e8,1.43e8,1.e7,1.e7,1.e6,1.e6,1.e3,1.e3,3.e2,2.5e5/)
  real :: pc,ec,dpcdT,decdT,dpcdlnd,pc2,ec2,kappa,nion,gamc
@@ -415,27 +415,27 @@ subroutine test_degeneracy(ntests, npass)
 
  ! no change when switched off
  degeneracy = .false.
- call get_degeneracy_terms(1.e6,1.e7,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call get_degeneracy_terms(1.e6,1.e7,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
  call checkval(pdeg,0.,tiny(0.),nfail(1),'no degeneracy pressure when switched off')
  call calc_uP_from_rhoT_gasradrec(2.113e6,8.493e7,X,0.292,eni,p_ideal,imu,do_radiation=.false.)
 
  degeneracy = .true.
  ! negligible at low density
  rho = 1.e-6; temp = 1.e6
- call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
  p_nd = rho/mue*real(avogadro*kboltz)*temp
  call checkval(pdeg/p_nd,0.,1.e-7,nfail(2),'degeneracy negligible at low density')
 
  ! cold, non-relativistic
  rho = 1.; temp = 1.
- call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
  p_nd = rho/mue*real(avogadro*kboltz)*temp
  call checkval(pdeg + p_nd,1.0036e13*(rho/mue)**(5./3.),2.e-3,nfail(3),'P of cold non-relativistic electrons')
  call checkval(edeg*rho/(pdeg + p_nd),1.5,2.e-3,nfail(4),'u = 3/2 P/rho for non-relativistic electrons')
 
  ! cold, relativistic
  rho = 1.e12
- call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
  call checkval(pdeg,1.2435e15*(rho/mue)**(4./3.),2.e-3,nfail(5),'P of cold relativistic electrons')
 
  ! arbitrary degeneracy: compare with numerical integration and check the derivatives
@@ -444,13 +444,13 @@ subroutine test_degeneracy(ntests, npass)
     rho = rhoref(i); temp = tempref(i)
     call get_electron_gas_from_integrals(rho,temp,mue,peref(i),ueref(i),seref(i))
     p_nd = rho/mue*real(avogadro*kboltz)*temp
-    call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+    call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
     call checkval(pdeg + p_nd,peref(i),2.e-3,nfailfd(1),'electron pressure for partial degeneracy')
     call checkval(edeg + 1.5*p_nd/rho,ueref(i),2.e-3,nfailfd(2),'electron energy for partial degeneracy')
-    call get_degeneracy_terms(rho,temp*(1. + eps),X,pdeg2,edeg2,dum(1),dum(2),dum(3))
+    call get_degeneracy_terms(rho,temp*(1. + eps),1./mue,pdeg2,edeg2,dum(1),dum(2),dum(3))
     call checkval(dpdegdT,(pdeg2 - pdeg)/(eps*temp),1.e-4,nfailfd(3),'dP/dT')
     call checkval(dedegdT,(edeg2 - edeg)/(eps*temp),1.e-4,nfailfd(4),'du/dT')
-    call get_degeneracy_terms(rho*(1. + eps),temp,X,pdeg2,edeg2,dum(1),dum(2),dum(3))
+    call get_degeneracy_terms(rho*(1. + eps),temp,1./mue,pdeg2,edeg2,dum(1),dum(2),dum(3))
     call checkval(dpdegdlnd,(pdeg2 - pdeg)/eps,1.e-4,nfailfd(5),'dP/dlnrho')
  enddo
  call update_test_scores(ntests,nfailfd,npass)
@@ -460,19 +460,18 @@ subroutine test_degeneracy(ntests, npass)
  nfailse = 0
  do i=1,4
     rho = rhoref(i); temp = tempref(i)
-    s1 = get_electron_entropy(rho,temp,X)
+    s1 = get_electron_entropy(rho,temp,1./mue)
     call checkval(s1,seref(i),1.e-2,nfails(1),'electron entropy for partial degeneracy')
  enddo
  rho = 1.e9; temp = 1.e7  ! strongly degenerate (degeneracy parameter 4190)
- call get_degeneracy_terms(rho,temp,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
- s1 = get_electron_entropy(rho,temp,X)
- s2 = get_electron_entropy(rho,temp*(1. + eps),X)
+ call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ s1 = get_electron_entropy(rho,temp,1./mue)
+ s2 = get_electron_entropy(rho,temp*(1. + eps),1./mue)
  call checkval((s2 - s1)/eps,dedegdT + 1.5*rho/mue*real(avogadro*kboltz)/rho,1.e-4,nfails(2),&
                'T ds/dT = du/dT for degenerate electrons')
  call get_electron_gas_from_integrals(rho,temp,mue,dum(1),dum(2),sref)
  call checkval(s1,sref,2.e-2,nfails(3),'entropy of degenerate electrons')
- ! pressure and energy with degeneracy and Coulomb terms should satisfy the Maxwell relation,
- ! including where the Coulomb terms are being switched on (3 g/cm^3)
+ ! pressure and energy with degeneracy and Coulomb terms should satisfy the Maxwell relation
  do i=1,5
     if (i <= 4) then
        rho = rhoref(i); temp = tempref(i)
@@ -482,19 +481,20 @@ subroutine test_degeneracy(ntests, npass)
     call checkval(thermodynamic_residual(20,rho/real(unit_density),temp),0.,1.e-5,nfails(5),&
                   'thermodynamic consistency with degeneracy')
  enddo
- ! the terms are continued to low temperature, where the gas is not fully ionised, by holding
- ! the energy fixed: check that P = rho^2 du/drho + T dP/dT still holds for cold degenerate matter
+ ! dense gas is pressure ionised whatever its temperature: check that it is fully ionised and
+ ! that P = rho^2 du/drho + T dP/dT holds for the dense matter terms in cold degenerate matter
  do i=1,2
     rho = 1.e4; temp = 1.e3
     if (i==2) then
-       rho = 4.; temp = 1.e5
+       rho = 1.e3; temp = 1.e5
     endif
+    call get_imurec(log10(rho),temp,X,Y,imu)
+    call checkval(imu,2.*X + 0.75*Y + 0.5*(1. - X - Y),1.e-12,nfails(5),'cold dense gas is pressure ionised')
     call get_dense_matter_terms(rho,temp,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
     call get_dense_matter_terms(rho*(1. + epscs),temp,X,Y,pdeg2,edeg2,dum(1),dum(2),dum(3))
     call get_dense_matter_terms(rho*(1. - epscs),temp,X,Y,pplus,pminus,dum(1),dum(2),dum(3))
     call checkval(rho*(edeg2 - pminus)/(2.*epscs) + temp*dpdegdT,pdeg,1.e-5,nfails(5),&
                   'thermodynamic consistency of cold degenerate matter')
-    call checkval(dedegdT,0.,tiny(0.),nfails(5),'energy of dense matter terms fixed at low temperature')
     call checkval(dpdegdlnd,(pdeg2 - pplus)/(2.*epscs),1.e-4,nfails(5),'dP/dlnrho of cold degenerate matter')
  enddo
  ! the entropy should be consistent with the pressure and energy where the gas is fully ionised,
@@ -510,7 +510,7 @@ subroutine test_degeneracy(ntests, npass)
 
  ! Sackur-Tetrode entropy of non-degenerate, non-relativistic electrons
  rho = 1.e-6; temp = 1.e4
- s1 = get_electron_entropy(rho,temp,X)
+ s1 = get_electron_entropy(rho,temp,1./mue)
  nion = rho/mue*real(avogadro)
  s2 = nion*real(kboltz)/rho*(2.5 + log(2.*real(2.*pi*mass_electron_cgs*kboltz*temp/planckh**2)**1.5/nion))
  call checkval(s1,s2,1.e-3,nfails(4),'Sackur-Tetrode entropy for non-degenerate electrons')

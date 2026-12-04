@@ -11,8 +11,8 @@ module eos_gasradrec
 !
 ! Optionally includes the pressure and energy of degenerate electrons,
 ! using the fits to the Fermi-Dirac integrals for arbitrary degeneracy
-! by Eggleton, Faulkner & Flannery (1973), and of Coulomb interactions
-! in fully ionised gas using the fit by Pols et al. (1995)
+! by Eggleton, Faulkner & Flannery (1973), Coulomb interactions using
+! the fit by Pols et al. (1995), and pressure ionisation
 !
 ! :References: Appendix C, https://ui.adsabs.harvard.edu/abs/2020MNRAS.499.1154H/abstract
 !   Eggleton, Faulkner & Flannery (1973), A&A 23, 325
@@ -26,9 +26,10 @@ module eos_gasradrec
 !
 ! :Dependencies: infile_utils, io, ionization_mod, physcon
 !
+ use ionization_mod, only:degeneracy=>pressure_ionisation  ! degenerate electrons, Coulomb interactions and pressure ionisation
  implicit none
  integer, public :: irecomb = 0 ! types of recombination energy to include for ieos=20
- logical, public :: degeneracy = .false. ! include degenerate electrons and Coulomb interactions
+ public :: degeneracy
  public :: equationofstate_gasradrec,calc_uT_from_rhoP_gasradrec,calc_uP_from_rhoT_gasradrec,&
            read_options_eos_gasradrec,write_options_eos_gasradrec,eos_info_gasradrec,init_eos_gasradrec
  public :: get_degeneracy_terms,get_coulomb_terms,get_dense_matter_terms,get_electron_entropy
@@ -60,8 +61,7 @@ module eos_gasradrec
     11.079840, 26.579604, 19.502136,  4.002372 &
     /),shape(cfit))
  real, parameter :: residerr = 1.e-10   ! tolerance on energy or pressure when electrons are degenerate
- real, parameter :: rho_coulomb_min = 1.  ! Coulomb terms switched on between this density and 10 times it [g/cm^3]
- real, parameter :: Tmin_dense = 3.e5   ! degeneracy and Coulomb terms held fixed below this temperature [K]
+ real, parameter :: logrho_coulomb(2) = (/-0.7,0.1/)  ! Coulomb terms switched on between these log10(rho) [g/cm^3]
  real, parameter, public :: Tmin_degen = 1.  ! floor on T when the pressure is less than that of cold degenerate electrons
 
 contains
@@ -140,7 +140,7 @@ subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,d
     print*,'n = ',n,' nmax = ',n,' correction is ',abs(corr),' needs to be < ',eoserr*T
     call fatal('eos_gasradrec','Failed to converge on temperature in equationofstate_gasradrec')
  endif
- call get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,need_derivs=.false.)
  if (do_radiation_local) then
     p = Rg*imu*d*T + pdeg
  else
@@ -510,15 +510,15 @@ end function temperature_residual
 !  the degeneracy parameter psi by psi = ln f + 2(sqrt(1+f) - ln(1+sqrt(1+f))),
 !  so f is found by iteration for the given electron density.
 !
-!  Electrons are assumed to come from fully ionised gas, which is the
-!  case wherever they are degenerate. Where the gas is not degenerate the
+!  ye is the number of free electrons per baryon, 1/mu_e, which is
+!  (1 + X)/2 for fully ionised gas. Where the gas is not degenerate the
 !  terms returned here tend to zero, so the ionisation state of the
 !  gas is as computed by the rest of the equation of state
 !+
 !-----------------------------------------------------------------------
-pure subroutine get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,theta,dthetadlnd,dthetadlnT,sdeg)
+pure subroutine get_degeneracy_terms(d,T,ye,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,theta,dthetadlnd,dthetadlnT,sdeg)
  use physcon, only:pi,planckh,mass_electron_cgs,c,avogadro,kboltz
- real, intent(in)  :: d,T,X
+ real, intent(in)  :: d,T,ye
  real, intent(out) :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd
  real, intent(out), optional :: theta,dthetadlnd,dthetadlnT  ! dln(n_e)/dpsi and its derivatives
  real, intent(out), optional :: sdeg                         ! entropy per unit mass
@@ -534,7 +534,7 @@ pure subroutine get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,t
  if (present(sdeg)) sdeg = 0.
  if (.not.degeneracy) return
 
- ne   = d*real(avogadro)*0.5*(1. + X)                ! electrons per unit volume
+ ne   = d*real(avogadro)*ye                          ! electrons per unit volume
  nkt  = ne*real(kboltz)*T
  crho = 8.*pi*real(mass_electron_cgs*c/planckh)**3   ! 8 pi / (Compton wavelength)^3
  ct   = real(kboltz/(mass_electron_cgs*c**2))
@@ -580,7 +580,7 @@ pure subroutine get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,t
  dpdegdlnd = nkt*(xe*pef/ref - 1.)
  edeg      = nkt/d*(ue - 1.5)
  ! as for the entropy, where we subtract the Sackur-Tetrode entropy of an ideal gas of electrons
- if (present(sdeg)) sdeg = get_electron_entropy(d,T,X) - ne*real(kboltz)/d* &
+ if (present(sdeg)) sdeg = get_electron_entropy(d,T,ye) - ne*real(kboltz)/d* &
                            (2.5 + log(2.*real(2.*pi*mass_electron_cgs*kboltz/planckh**2*T)**1.5/ne))
  dedegdT   = nkt/(d*T)*(ue + duedlnT + duedlnf*dlnfdlnT - 1.5)
  !
@@ -630,7 +630,7 @@ end subroutine solve_for_lnf
 !+
 !  Entropy per unit mass of the electrons [erg/g/K] for arbitrary
 !  degeneracy and relativity, from the fits of Eggleton, Faulkner &
-!  Flannery (1973), assuming fully ionised gas. Input in cgs units.
+!  Flannery (1973), for ye free electrons per baryon. Input in cgs units.
 !
 !  The entropy per electron is s/k = (U + P)/(n_e kT) - psi. Both terms
 !  are of order psi when the electrons are degenerate, while s/k is of
@@ -644,14 +644,14 @@ end subroutine solve_for_lnf
 !  for completely degenerate electrons
 !+
 !-----------------------------------------------------------------------
-pure real function get_electron_entropy(d,T,X) result(s)
+pure real function get_electron_entropy(d,T,ye) result(s)
  use physcon, only:pi,planckh,mass_electron_cgs,c,avogadro,kboltz
- real, intent(in) :: d,T,X
+ real, intent(in) :: d,T,ye
  integer, parameter :: nc = 4
  real    :: ne,crho,ct,lnf,f,wf,g,gp,term,sr,sq
  integer :: j,k
 
- ne   = d*real(avogadro)*0.5*(1. + X)                ! electrons per unit volume
+ ne   = d*real(avogadro)*ye                          ! electrons per unit volume
  crho = 8.*pi*real(mass_electron_cgs*c/planckh)**3   ! 8 pi / (Compton wavelength)^3
  ct   = real(kboltz/(mass_electron_cgs*c**2))
 
@@ -692,13 +692,7 @@ end function get_electron_entropy
 !  degenerate (via theta, see get_degeneracy_terms). The ions are treated
 !  as a single species with the mean charge of the mixture. Derivatives
 !  neglect the variation of the logarithmic derivatives of Gamma.
-!
-!  Assumes the gas is fully ionised, so is switched on smoothly with density
-!  between 1 and 10 g/cm^3, below which the corrections are small in stellar
-!  interiors. The switch does not depend on temperature, so that the energy
-!  increases monotonically with temperature at a given density. The switch
-!  multiplies the free energy, so its derivative with density contributes
-!  to the pressure, as required for thermodynamic consistency
+!  Assumes the gas is fully ionised (see get_dense_matter_terms)
 !+
 !-----------------------------------------------------------------------
 pure subroutine get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd,sc)
@@ -708,19 +702,10 @@ pure subroutine get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcd
  real, intent(out), optional :: sc  ! entropy per unit mass
  real, parameter :: a1 = 0.89752, a2 = 0.768, a3 = 0.208
  real :: ne_on_ni,ni,nikt,thc,gam,bb,ee,be,eeg,beg,begg,phi,geg,phig,phigg,gamr,gamt
- real :: xc,wion,dwdlnd,d2wdlnd2,p0,a0
 
  pc = 0.; ec = 0.; dpcdT = 0.; decdT = 0.; dpcdlnd = 0.
  if (present(sc)) sc = 0.
- !
- ! switch on smoothly with density
- !
- xc   = min(max(log10(d/rho_coulomb_min),0.),1.)
- wion = smoothstep(xc)
- if (.not.degeneracy .or. wion <= 0.) return
- dwdlnd   = 6.*xc*(1. - xc)/log(10.)
- d2wdlnd2 = 0.
- if (xc < 1.) d2wdlnd2 = 6.*(1. - 2.*xc)/log(10.)**2
+ if (.not.degeneracy) return
  !
  ! number of ions, and of electrons per ion, for fully ionised gas
  ! with 1/mu = 2X + 3/4 Y + 1/2 Z, of which (1 + X)/2 are electrons
@@ -753,30 +738,14 @@ pure subroutine get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcd
  !
  ! pressure and energy from the derivatives of the free energy with density and temperature
  !
- a0      = -nikt*phi        ! free energy per unit volume
- p0      = -nikt*phig*gamr  ! pressure without the switch
- pc      =  wion*p0 + dwdlnd*a0
- ec      =  wion*nikt/d*phig*gamt
- dpcdT   = (wion*p0*(1. + phigg/phig*gamt) + dwdlnd*a0*(1. + phig/phi*gamt))/T
+ pc      = -nikt*phig*gamr
+ ec      =  nikt/d*phig*gamt
+ dpcdT   = pc/T*(1. + phigg/phig*gamt)
  decdT   = ec/T*(1. + phigg/phig*gamt)
- dpcdlnd = wion*p0*(1. + phigg/phig*gamr) + dwdlnd*(a0 + 2.*p0) + d2wdlnd2*a0
- if (present(sc)) sc = wion*nikt/(d*T)*(phi + phig*gamt)  ! minus the derivative of the free energy with T
+ dpcdlnd = pc*(1. + phigg/phig*gamr)
+ if (present(sc)) sc = nikt/(d*T)*(phi + phig*gamt)  ! minus the derivative of the free energy with T
 
 end subroutine get_coulomb_terms
-
-!-----------------------------------------------------------------------
-!+
-!  smooth step function from 0 at x <= 0 to 1 at x >= 1
-!+
-!-----------------------------------------------------------------------
-pure real function smoothstep(x)
- real, intent(in) :: x
- real :: xc
-
- xc = min(max(x,0.),1.)
- smoothstep = xc*xc*(3. - 2.*xc)
-
-end function smoothstep
 
 !-----------------------------------------------------------------------
 !+
@@ -785,23 +754,26 @@ end function smoothstep
 !  and Coulomb interactions, with derivatives with respect to
 !  temperature and ln(density). All in cgs units.
 !
-!  The corrections assume fully ionised gas, so they are only computed
-!  above the temperature Tmin_dense at which hydrogen and helium are
-!  fully ionised. Below this the free energy is continued linearly in
-!  temperature, F(rho,T) = F(rho,T0) - s(rho,T0) (T - T0), meaning that
-!  the energy and entropy are held at their values at T0 and the pressure
-!  is P(rho,T0) + dP/dT (T - T0). This keeps the pressure, energy and
-!  entropy continuous and thermodynamically consistent, and matter that
-!  is already degenerate keeps its pressure as it cools
+!  The degeneracy terms use the free electrons given by the ionisation
+!  state of the gas, which includes pressure ionisation (see get_xion).
+!  The Coulomb terms for fully ionised gas are switched on with density,
+!  over the range where hydrogen is pressure ionised, and not with the
+!  ionisation fractions, which depend on temperature: the Coulomb energy
+!  is negative and large in dense gas, so the energy would otherwise
+!  decrease with temperature where the gas is being ionised. At lower
+!  densities the Coulomb terms are small in hot gas. The derivatives
+!  of the ionisation fractions are neglected, so as for the rest of the
+!  equation of state the terms are thermodynamically consistent where
+!  the gas is neutral or fully ionised, and only approximately so in between
 !+
 !-----------------------------------------------------------------------
-pure subroutine get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg,need_derivs)
+subroutine get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg,need_derivs)
+ use ionization_mod, only:get_xion,smoothstep
  real, intent(in)  :: d,T,X,Y
  real, intent(out) :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd
  real,    intent(out), optional :: sdeg         ! correction to the entropy per unit mass
  logical, intent(in),  optional :: need_derivs  ! false if only the pressure, energy and entropy are needed
- real, parameter :: eps = 1.e-3
- real :: p2,e2,dpdT2,dpdT3,dedT2,dpdlnd2
+ real    :: xion(4),ye,fion
  logical :: derivs
 
  if (.not.degeneracy) then
@@ -812,31 +784,26 @@ pure subroutine get_dense_matter_terms(d,T,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdl
 
  derivs = .true.
  if (present(need_derivs)) derivs = need_derivs
-
- ! the pressure below Tmin_dense needs dP/dT at Tmin_dense
- call get_dense_matter_terms_hot(d,max(T,Tmin_dense),X,Y,(derivs .or. T < Tmin_dense),&
-                                 pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
- if (T < Tmin_dense) then
-    pdeg    = pdeg + dpdegdT*(T - Tmin_dense)
-    dedegdT = 0.
-    if (derivs) then
-       ! derivative of dP/dT with respect to ln(density) by central difference
-       call get_dense_matter_terms_hot(d*(1. + eps),Tmin_dense,X,Y,.true.,p2,e2,dpdT2,dedT2,dpdlnd2)
-       call get_dense_matter_terms_hot(d*(1. - eps),Tmin_dense,X,Y,.true.,p2,e2,dpdT3,dedT2,dpdlnd2)
-       dpdegdlnd = dpdegdlnd + (dpdT2 - dpdT3)/(2.*eps)*(T - Tmin_dense)
-    endif
- endif
+ !
+ ! free electrons per baryon, counted as for the mean molecular weight
+ ! (in which metals always contribute 1/2 per unit mass)
+ !
+ call get_xion(log10(d),T,Y,xion)
+ ye   = X*xion(2) + 0.25*Y*(xion(3) + xion(4)) + 0.5*(1. - X - Y)
+ fion = smoothstep((log10(d) - logrho_coulomb(1))/(logrho_coulomb(2) - logrho_coulomb(1)))
+ call get_dense_matter_terms_ionised(d,T,X,Y,ye,fion,derivs,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
 
 end subroutine get_dense_matter_terms
 
 !-----------------------------------------------------------------------
 !+
-!  as above, but for fully ionised gas (T > Tmin_dense). The derivatives
-!  of the Coulomb terms are only accurate if derivs is true
+!  as above, for a given number of free electrons per baryon ye and
+!  with the Coulomb terms for fully ionised gas multiplied by fion.
+!  The derivatives of the Coulomb terms are only accurate if derivs is true
 !+
 !-----------------------------------------------------------------------
-pure subroutine get_dense_matter_terms_hot(d,T,X,Y,derivs,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
- real,    intent(in)  :: d,T,X,Y
+pure subroutine get_dense_matter_terms_ionised(d,T,X,Y,ye,fion,derivs,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg)
+ real,    intent(in)  :: d,T,X,Y,ye,fion
  logical, intent(in)  :: derivs
  real, intent(out) :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd
  real, intent(out), optional :: sdeg  ! correction to the entropy per unit mass
@@ -844,37 +811,33 @@ pure subroutine get_dense_matter_terms_hot(d,T,X,Y,derivs,pdeg,edeg,dpdegdT,dede
  real :: theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd,sc
  real :: theta2,dtheta2dlnd,dtheta2dlnT,pc2,ec2,pc3,ec3,dum(5)
 
- if (d <= rho_coulomb_min) then  ! Coulomb terms are switched off
-    call get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,sdeg=sdeg)
-    return
- endif
- call get_degeneracy_terms(d,T,X,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,theta,dthetadlnd,dthetadlnT,sdeg)
+ call get_degeneracy_terms(d,T,ye,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,theta,dthetadlnd,dthetadlnT,sdeg)
  call get_coulomb_terms(d,T,X,Y,theta,dthetadlnd,dthetadlnT,pc,ec,dpcdT,decdT,dpcdlnd,sc)
  !
  ! derivatives of the Coulomb terms by central differences, since those returned above
  ! neglect the second derivatives of theta, which matter for partially degenerate electrons
  !
  if (derivs) then
-    call get_degeneracy_terms(d,T*(1. + eps),X,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
+    call get_degeneracy_terms(d,T*(1. + eps),ye,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
     call get_coulomb_terms(d,T*(1. + eps),X,Y,theta2,dtheta2dlnd,dtheta2dlnT,pc2,ec2,dum(1),dum(2),dum(3))
-    call get_degeneracy_terms(d,T*(1. - eps),X,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
+    call get_degeneracy_terms(d,T*(1. - eps),ye,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
     call get_coulomb_terms(d,T*(1. - eps),X,Y,theta2,dtheta2dlnd,dtheta2dlnT,pc3,ec3,dum(1),dum(2),dum(3))
     dpcdT = (pc2 - pc3)/(2.*eps*T)
     decdT = (ec2 - ec3)/(2.*eps*T)
-    call get_degeneracy_terms(d*(1. + eps),T,X,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
+    call get_degeneracy_terms(d*(1. + eps),T,ye,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
     call get_coulomb_terms(d*(1. + eps),T,X,Y,theta2,dtheta2dlnd,dtheta2dlnT,pc2,ec2,dum(1),dum(2),dum(3))
-    call get_degeneracy_terms(d*(1. - eps),T,X,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
+    call get_degeneracy_terms(d*(1. - eps),T,ye,dum(1),dum(2),dum(3),dum(4),dum(5),theta2,dtheta2dlnd,dtheta2dlnT)
     call get_coulomb_terms(d*(1. - eps),T,X,Y,theta2,dtheta2dlnd,dtheta2dlnT,pc3,ec3,dum(1),dum(2),dum(3))
     dpcdlnd = (pc2 - pc3)/(2.*eps)
  endif
- if (present(sdeg)) sdeg = sdeg + sc
- pdeg      = pdeg + pc
- edeg      = edeg + ec
- dpdegdT   = dpdegdT + dpcdT
- dedegdT   = dedegdT + decdT
- dpdegdlnd = dpdegdlnd + dpcdlnd
+ if (present(sdeg)) sdeg = sdeg + fion*sc
+ pdeg      = pdeg + fion*pc
+ edeg      = edeg + fion*ec
+ dpdegdT   = dpdegdT + fion*dpcdT
+ dedegdT   = dedegdT + fion*decdT
+ dpdegdlnd = dpdegdlnd + fion*dpcdlnd
 
-end subroutine get_dense_matter_terms_hot
+end subroutine get_dense_matter_terms_ionised
 
 !-----------------------------------------------------------------------
 !+
