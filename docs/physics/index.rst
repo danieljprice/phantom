@@ -16,6 +16,7 @@ are described in the `code paper <http://ui.adsabs.harvard.edu/abs/2018PASA...35
    dust
    composition
    radiation
+   nuclear-burning
    mhd
    params-conserved
    

@@ -39,7 +39,7 @@ module setstar
 !   relaxstar, setstar_utils, unifdis, units, vectorutils, wind
 !
  use setstar_utils, only:ikepler,imesa,iaton,ibpwpoly,ipoly,iuniform,ifromfile,ievrard,&
-                         need_polyk,need_mu
+                         need_polyk,need_mu,has_var_comp
  implicit none
 
  !
@@ -247,7 +247,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  use eos,                only:eos_works_with_radiation,eos_outputs_mu,polyk_eos=>polyk,gmw,&
                               X_eos=>X_in,Z_eos=>Z_in
  use setstar_utils,      only:set_stellar_core,read_star_profile,set_star_density, &
-                              set_star_composition,set_star_thermalenergy,&
+                              set_star_composition,set_star_thermalenergy,set_star_species,&
                               write_kepler_comp,check_convective_stability
  use relaxstar,          only:relax_star
  use part,               only:ihsoft,igas,imu,set_particle_type,ilum
@@ -276,10 +276,10 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  logical,         intent(in),  optional :: write_files
  real,            intent(out), optional :: density_error,energy_error
  procedure(mask_prototype)      :: mask
- integer                        :: npts,ierr_relax,nerr
+ integer                        :: npts,ierr_relax,nerr,ierr_species
  integer                        :: ncols_compo,npart_old,i,iptmass_core,nptmass_old,nunstable
  real, allocatable              :: r(:),den(:),pres(:),temp(:),en(:),mtab(:),Xfrac(:),Yfrac(:),mu(:)
- real, allocatable              :: composition(:,:)
+ real, allocatable              :: composition(:,:),m_compo(:)
  real                           :: rmin,rhocentre,rmserr,en_err
  real                           :: mstar,omega,rinner
  character(len=20), allocatable :: comp_label(:)
@@ -340,7 +340,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
                         npts,rmin,star%r_code,mstar,rhocentre,&
                         star%isoftcore,star%isofteningopt,star%rcore_code,star%mcore_code,&
                         star%hsoft_code,star%outputfilename,composition,&
-                        comp_label,ncols_compo,star%np,hfact)
+                        comp_label,ncols_compo,star%np,hfact,m_compo)
 
  star%m_code = mstar + star%mcore_code
  !
@@ -438,11 +438,25 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  if (use_var_comp .or. eos_outputs_mu(ieos)) then
     call set_star_composition(eos_outputs_mu(ieos),npart,xyzh,Xfrac,Yfrac,&
                               mu,mtab,eos_vars,npin=npart_old)
+    !
+    ! set mass fractions of the species in the nuclear network, if present in the file
+    !
+    if (use_var_comp .and. allocated(composition) .and. allocated(m_compo)) then
+       ! the core is only removed from the profile mass coordinate if the core is softened
+       call set_star_species(composition,comp_label,m_compo,merge(star%mcore_code,0.,star%isoftcore > 0),&
+                             eos_outputs_mu(ieos),npart,xyzh,eos_vars,ierr_species,npin=npart_old)
+       if (ierr_species == 0) then
+          write(*,"(a)") ' set composition of nuclear species from '//trim(star%input_profile)
+       else
+          write(*,"(a)") ' no h1, he4 and metal mass fractions in '//trim(star%input_profile)//&
+                         ': nuclear species will be set from X and Z'
+       endif
+    endif
  endif
  !
  ! Write .comp file containing composition of each particle after interpolation
  !
- if (star%iprofile==iKepler) then
+ if (star%iprofile==iKepler .and. write_dumps) then
     call write_kepler_comp(star%compfile,composition,comp_label,ncols_compo,r,&
                            xyzh,npart,npts,composition_exists,npin=npart_old)
  endif
@@ -913,6 +927,10 @@ subroutine shift_stars(nstar,star,x0,v0,&
        call get_star_properties_in_code_units(star(i),rstar,mstar,rcore,mcore,hsoft,lcore,hacc,nerr)
 
        nptmass = nptmass + 1
+       ! start from an empty record, so no properties (e.g. winds) are kept
+       ! from a sink previously stored in this slot (e.g. in moddump_sink2gas)
+       xyzmh_ptmass(:,nptmass)      = 0.
+       vxyz_ptmass(:,nptmass)       = 0.
        xyzmh_ptmass(1:3,nptmass)    = x0(1:3,i)
        xyzmh_ptmass(4,nptmass)      = mstar
        xyzmh_ptmass(ihsoft,nptmass) = hsoft
@@ -1709,7 +1727,7 @@ subroutine write_options_stars_eos(nstars,star,label,ieos,iunit)
  write(iunit,"(/,a)") '# equation of state used to set the thermal energy profile'
  call write_inopt(ieos,'ieos','1=isothermal,2=idealgas,10=MESA,12=idealplusrad,23=Tillotson',iunit)
 
- if (any(star(:)%iprofile==imesa .or. star(:)%iprofile==iaton)) then
+ if (any(has_var_comp(star(:)%iprofile))) then
     call write_inopt(use_var_comp,'use_var_comp','Use variable composition (X, Z, mu)',iunit)
  endif
 
@@ -1756,8 +1774,7 @@ subroutine read_options_stars_eos(nstars,star,label,ieos,db,nerr)
 
  ! equation of state
  call read_inopt(ieos,'ieos',db,errcount=nerr)
- if (any(star(:)%iprofile==imesa .or. &
-         star(:)%iprofile==iaton)) then
+ if (any(has_var_comp(star(:)%iprofile))) then
     call read_inopt(use_var_comp,'use_var_comp',db,errcount=nerr)
  endif
 
@@ -1800,8 +1817,7 @@ subroutine set_star_eos_interactive(ieos,star)
 
  ! equation of state
  call prompt('Enter the desired EoS (1=isothermal,2=idealgas,10=MESA,12=idealplusrad)',ieos)
- if (any(star(:)%iprofile==imesa .or. &
-         star(:)%iprofile==iaton)) then
+ if (any(has_var_comp(star(:)%iprofile))) then
     call prompt('Use variable composition?',use_var_comp)
  endif
 

@@ -35,7 +35,7 @@ subroutine read_kepler_file(filepath,ng_max,n_rows,rtab,rhotab,ptab,mtab,tempera
                             ierr,mcut,rcut,cgsunits)
  use units,     only:udist,umass,unit_density,unit_pressure,unit_ergg
  use datafiles, only:find_phantom_datafile
- use fileutils, only:get_ncolumns,get_nlines,skip_header,get_column_labels
+ use fileutils, only:get_nlines,skip_header,lcase
 
  integer,                        intent(in)  :: ng_max
  integer,                        intent(out) :: ierr,n_rows
@@ -53,10 +53,11 @@ subroutine read_kepler_file(filepath,ng_max,n_rows,rtab,rhotab,ptab,mtab,tempera
  character(len=120)                       :: fullfilepath
  character(len=10000)                     :: line
 
- integer                                  :: k,aloc,i,column_no,n_cols,n_labels,iu
+ integer                                  :: k,aloc,i,column_no,n_cols,iu
  integer                                  :: nheaderlines,skip_no
  real, allocatable                         :: stardata(:,:)
  logical                                  :: iexist,n_too_big,composition_available,usecgs
+ logical                                  :: found_h1,found_he4
 
  usecgs = .false.
  if (present(cgsunits)) usecgs = cgsunits
@@ -111,12 +112,17 @@ subroutine read_kepler_file(filepath,ng_max,n_rows,rtab,rhotab,ptab,mtab,tempera
  read(iu, '(a)',iostat=ierr) line
 
  !read the column labels and store them in an array.
+ ! KEPLER files have fixed width columns: 6 characters for the grid index and 25 for each
+ ! of the others. Labels can contain spaces, so cannot be found by splitting the header
  allocate(all_label(n_cols))
- call get_column_labels(line,n_labels,all_label)
+ all_label(1) = 'grid'
+ do i = 2,n_cols
+    all_label(i) = adjustl(line(7+(i-2)*25:6+(i-1)*25))
+ enddo
  close(iu)
 
  !check which label gives nt1.
- do i = 1,len(all_label)
+ do i = 1,size(all_label)
     if (all_label(i) == 'nt1') then
        skip_no = i - 1
        composition_available = .true.
@@ -194,8 +200,24 @@ subroutine read_kepler_file(filepath,ng_max,n_rows,rtab,rhotab,ptab,mtab,tempera
     allocate(comp_label(0))
  endif
 
- Xfrac = composition(:,2) ! save H1 fraction
- Yfrac = composition(:,4) ! save He4 fraction
+ ! save h1 and he4 fractions, finding the columns by their labels
+ ! since not all files contain the same species
+ Xfrac = 0.
+ Yfrac = 0.
+ found_h1  = .false.
+ found_he4 = .false.
+ do i = 1,size(comp_label)
+    select case(trim(lcase(adjustl(comp_label(i)))))
+    case('h1')
+       Xfrac = composition(:,i)
+       found_h1 = .true.
+    case('he4')
+       Yfrac = composition(:,i)
+       found_he4 = .true.
+    end select
+ enddo
+ if (.not.found_h1)  print "(a)",' WARNING: no h1 column in KEPLER file, setting X = 0'
+ if (.not.found_he4) print "(a)",' WARNING: no he4 column in KEPLER file, setting Y = 0'
 
  print*, shape(composition),'shape of composition array'
 

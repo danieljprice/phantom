@@ -20,9 +20,9 @@ module test
 !   testdivbproj, testdust, testeos, testexternf, testgeometry,
 !   testgnewton, testgr, testgravity, testgrowth, testindtstep, testinfile,
 !   testiorig, testkdtree, testkernel, testlinalg, testlum, testmpi,
-!   testneigh, testnimhd, testorbits, testpart, testpoly, testptmass,
-!   testradiation, testrwdump, testsedov, testsetdisc, testsethier,
-!   testsetstar, teststep, testunits, testwind, timing
+!   testneigh, testnimhd, testnuclear, testorbits, testpart, testpoly,
+!   testptmass, testradiation, testrwdump, testsedov, testsetdisc,
+!   testsethier, testsetstar, teststep, testunits, testwind, timing
 !
  implicit none
  public :: testsuite
@@ -60,6 +60,7 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  use testsethier,  only:test_sethier
  use testeos,      only:test_eos
  use testcooling,  only:test_cooling
+ use testnuclear,  only:test_nuclear
  use testgeometry, only:test_geometry
  use testwind,     only:test_wind
  use testiorig,    only:test_iorig
@@ -83,7 +84,7 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  logical :: doptmass,dognewton,dosedov,doexternf,doindtstep,dogravity,dogeom
  logical :: dosetdisc,dosetstar,doeos,docooling,dodust,donimhd,docorotate,doany,dogrowth
  logical :: dogr,doradiation,dopart,dopoly,dompi,dohier,dodamp,dowind
- logical :: doiorig,doapr,dounits,dolum,dosinktree,doorbits,dolinalg,dodivb,doinfile
+ logical :: doiorig,doapr,dounits,dolum,dosinktree,doorbits,dolinalg,dodivb,doinfile,donuclear
  real(kind=4) :: twall1,tcpu1,twall2,tcpu2
 
  call summary_initialise
@@ -127,6 +128,7 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  dogrowth    = .false.
  donimhd     = .false.
  docooling   = .false.
+ donuclear   = .false.
  dogeom      = .false.
  dogr        = .false.
  docoala     = .false.
@@ -157,6 +159,7 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  if (index(string,'dump')      /= 0) dorwdump    = .true.
  if (index(string,'ptmass')    /= 0) doptmass    = .true.
  if (index(string,'cool')      /= 0) docooling   = .true.
+ if (index(string,'nuclear')   /= 0) donuclear   = .true.
  if (index(string,'geom')      /= 0) dogeom      = .true.
  if (index(string,'gr')        /= 0) dogr        = .true.
  if (index(string,'coala')     /= 0) docoala      = .true.
@@ -177,7 +180,8 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
 
  doany = any((/doderivs,dogravity,dodust,dogrowth,donimhd,dorwdump,&
                doptmass,docooling,dogeom,dogr,docoala,doradiation,&
-               dopart,dopoly,dohier,dodamp,dowind,doiorig,doapr,dounits,dolum,doorbits,dodivb,doinfile/))
+               dopart,dopoly,dohier,dodamp,dowind,doiorig,doapr,dounits,dolum,doorbits,dodivb,doinfile,&
+               donuclear/))
 
  select case(trim(string))
  case('kernel','kern')
@@ -290,6 +294,13 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
 !
  if (docooling.or.testall) then
     call test_cooling(ntests,npass)
+    call set_default_options_testsuite(iverbose) ! restore defaults
+ endif
+!
+!--test of nuclear burning module
+!
+ if (donuclear.or.testall) then
+    call test_nuclear(ntests,npass)
     call set_default_options_testsuite(iverbose) ! restore defaults
  endif
 !

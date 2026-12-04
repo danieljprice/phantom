@@ -122,7 +122,7 @@ subroutine unfill_header(hdr,phantomdump,got_tags,nparttot, &
  use io,         only:master,iverbose ! check this
  use eos,        only:isink
  use part,       only:maxtypes,igas,idust,ndustsmall,ndustlarge,ndusttypes,&
-                      npartoftypetot
+                      npartoftypetot,nspecies_file
  use units,      only:udist,umass,utime,set_units_extra,set_units
  use dump_utils, only:extract,dump_h
  use fileutils,  only:make_tags_unique
@@ -231,6 +231,10 @@ subroutine unfill_header(hdr,phantomdump,got_tags,nparttot, &
     ndusttypes = ndustsmall + ndustlarge
  endif
 !
+!--number of nuclear species
+!
+ call extract('nspecies',nspecies_file,hdr,ierrs(1),default=0)
+!
 !--units
 !
  call extract('udist',udist,hdr,ierrs(1))
@@ -262,6 +266,7 @@ subroutine fill_header(sphNGdump,t,nparttot,npartoftypetot,nblocks,nptmass,hdr,i
  use eos,            only:write_headeropts_eos,polyk2
  use options,        only:tolh,alpha,alphau,alphaB,iexternalforce,ieos
  use part,           only:massoftype,hfact,Bextx,Bexty,Bextz,ndustsmall,ndustlarge,&
+                          xspecies,&
                           idust,grainsize,graindens,ndusttypes
  use checkconserved, only:get_conserv,etot_in,angtot_in,totmom_in,mdust_in,mtot_in
  use setup_params,   only:rhozero
@@ -294,6 +299,7 @@ subroutine fill_header(sphNGdump,t,nparttot,npartoftypetot,nblocks,nptmass,hdr,i
  call add_to_iheader(ndustlarge,'ndustlarge',hdr,ierr)
  call add_to_iheader(ndustsmall,'ndustsmall',hdr,ierr)
  call add_to_iheader(idust,'idust',hdr,ierr)
+ if (allocated(xspecies)) call add_to_iheader(size(xspecies,1),'nspecies',hdr,ierr)
  call add_to_iheader(idtmax_n_next,'idtmax_n',hdr,ierr)
  call add_to_iheader(idtmax_frac_next,'idtmax_frac',hdr,ierr)
  call add_to_iheader(idumpfile,'idumpfile',hdr,ierr)

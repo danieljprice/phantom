@@ -222,7 +222,6 @@ subroutine startrun(infile,logfile,evfile,dumpfile,noread)
 
  ! calculate current centre of mass
  call get_centreofmass(xyzcom,dummy,npart,xyzh,vxyzu,nptmass,xyzmh_ptmass,vxyz_ptmass)
-
  ! write second header to logfile/screen
  if (id==master .and. read_files) call write_header(2,infile,evfile,logfile,dumpfile,ntot)
 
@@ -321,6 +320,7 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  use io,             only:id,master,iprint,error,fatal
  use apr,            only:init_apr
  use cooling,        only:init_cooling
+ use nuclear_burning,only:inuclear,init_nuclear
  use dust,           only:init_drag
  use forcing,        only:init_forcing
  use growth,         only:init_growth
@@ -337,7 +337,8 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  character(len=*), intent(in)  :: dumpfile,infile
  real,             intent(in)  :: time
  integer,          intent(out) :: ierr
- real :: gmw_nicil
+ real    :: gmw_nicil
+ integer :: ierr_nuc
 
  ierr = 0
  ! initialise apr if it is being used
@@ -391,6 +392,13 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  ! this will initialise all cooling variables, including if h2chemistry = true
  !
  if (icooling > 0) call init_cooling(id,master,iprint,ierr)
+ !
+ ! initialise nuclear burning
+ !
+ if (inuclear > 0) then
+    call init_nuclear(npart,ierr_nuc)
+    if (ierr_nuc /= 0) call fatal('initial','error initialising nuclear burning')
+ endif
 
  if (idamp > 0 .and. idamp < 3 .and. any(abs(vxyzu(1:3,:)) > tiny(0.)) .and. abs(time) < tiny(time)) then
     call error('setup','damping on: setting non-zero velocities to zero')

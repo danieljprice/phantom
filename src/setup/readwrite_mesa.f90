@@ -136,7 +136,8 @@ end subroutine read_masstransferrate
 !  the P12 star (phantom/data/star_data_files/P12_Phantom_Profile.data)
 !+
 !-----------------------------------------------------------------------
-subroutine read_mesa(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits)
+subroutine read_mesa(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits,&
+                     species_label,species)
  use physcon,   only:solarm,solarr
  use fileutils, only:get_nlines,get_ncolumns,string_delete,lcase,read_column_labels
  use datafiles, only:find_phantom_datafile
@@ -147,7 +148,9 @@ subroutine read_mesa(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mst
  real, allocatable, intent(out) :: rho(:),r(:),pres(:),m(:),ene(:),temp(:),Xfrac(:),Yfrac(:),mu(:)
  real,              intent(out) :: Mstar
  logical,           intent(in), optional :: cgsunits
- integer                                    :: lines,i,ncols,nheaderlines,nlabels
+ character(len=*),  intent(in),  optional :: species_label(:)
+ real, allocatable, intent(out), optional :: species(:,:)
+ integer                                    :: lines,i,k,ncols,nheaderlines,nlabels
  integer                                    :: idir,iu
  character(len=120)                         :: fullfilepath
  character(len=24), allocatable              :: header(:)
@@ -232,6 +235,24 @@ subroutine read_mesa(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mst
     Xfrac = X_in
     Yfrac = 1. - X_in - Z_in
     mu = 0.
+    ! mass fractions of individual species, if requested
+    if (present(species) .and. present(species_label)) then
+       if (allocated(species)) deallocate(species)
+       allocate(species(lines,size(species_label)))
+       species = 0.
+       do i = 1,ncols
+          do k = 1,size(species_label)
+             if (trim(lcase(header(i)))==trim(species_label(k))) species(:,k) = dat(1:lines,i)
+             ! hydrogen and helium can also be given under the names used for X and Y
+             select case(trim(species_label(k))//':'//trim(lcase(header(i))))
+             case('h1:x_mass_fraction_h','h1:x','h1:xfrac','h1:hydrogen','he4:y_mass_fraction_he','he4:y','he4:yfrac','he4:helium')
+                species(:,k) = dat(1:lines,i)
+             case('h1:log_x','he4:log_y')
+                species(:,k) = 10**dat(1:lines,i)
+             end select
+          enddo
+       enddo
+    endif
     do i = 1,ncols
        if (header(i)(1:1) == '#' .and. .not. trim(lcase(header(i)))=='#mass') then
           print '("Detected wrong header entry : ",a," in file ",a)',trim(lcase(header(i))),trim(fullfilepath)
