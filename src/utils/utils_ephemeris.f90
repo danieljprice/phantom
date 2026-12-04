@@ -18,10 +18,15 @@ module ephemeris
 ! :Dependencies: datautils, fileutils
 !
  implicit none
- integer, parameter :: nelem = 9
+ integer, parameter :: nelem = 13
  integer, parameter :: nstate = 6
+ ! optional quantities, given for some bodies only
+ integer, parameter :: irotper  = 10  ! rotation period in hours (small bodies)
+ integer, parameter :: iJ2el    = 11  ! J2 gravitational moment
+ integer, parameter :: imoi     = 12  ! moment of inertia factor C/(MR^2)
+ integer, parameter :: irotrate = 13  ! sidereal rotation rate in rad/s (planets)
 
- public :: get_ephemeris,get_ephemeris_vectors,nelem,nstate
+ public :: get_ephemeris,get_ephemeris_vectors,nelem,nstate,irotper,iJ2el,imoi,irotrate
 
  private
 
@@ -40,13 +45,13 @@ function get_ephemeris(object,got_elems,ierr,epoch) result(elems)
  character(len=*), intent(in), optional :: epoch
  real :: elems(nelem)
  character(len=512) :: url
- character(len=30)  :: localfile
+ character(len=60)  :: localfile
  character(len=:), allocatable :: filepath
  logical :: iexist
  integer :: ierr2
 
  ierr = 0
- localfile = trim(object)//'.txt'
+ localfile = trim(object)//trim(epoch_label(epoch))//'.txt'
  inquire(file=localfile,exist=iexist)
  if (.not.iexist) then
     if (present(epoch)) then
@@ -82,13 +87,13 @@ function get_ephemeris_vectors(object,center,got_state,ierr,epoch) result(state)
  character(len=*), intent(in), optional :: epoch
  real :: state(nstate)
  character(len=512) :: url
- character(len=40)  :: localfile
+ character(len=70)  :: localfile
  character(len=:), allocatable :: filepath
  logical :: iexist
  integer :: ierr2
 
  ierr = 0
- localfile = trim(object)//'_c'//trim(center)//'.txt'
+ localfile = trim(object)//'_c'//trim(center)//trim(epoch_label(epoch))//'.txt'
  inquire(file=localfile,exist=iexist)
  if (.not.iexist) then
     if (present(epoch)) then
@@ -164,6 +169,108 @@ end subroutine horizons_command
 
 !-----------------------------------------------------------------------
 !+
+!  start and end of a one day query: the epoch if given as
+!  YYYY-MM-DD[ HH:MM...], otherwise today. The start is URL-escaped
+!+
+!-----------------------------------------------------------------------
+subroutine get_epoch_range(start_epoch,end_epoch,epoch)
+ character(len=*), intent(out) :: start_epoch,end_epoch
+ character(len=*), intent(in), optional :: epoch
+ integer :: values(8),year,month,day,ierr
+
+ call date_and_time(values=values)
+ year = values(1); month = values(2); day = values(3)
+ write(start_epoch,"(i4.4,'-',i2.2,'-',i2.2)") year,month,day
+ if (present(epoch)) then
+    if (len_trim(epoch) > 0) then
+       read(epoch(1:min(10,len(epoch))),"(i4.4,1x,i2.2,1x,i2.2)",iostat=ierr) year,month,day
+       if (ierr == 0) then
+          start_epoch = url_escape(trim(adjustl(epoch)))
+       else
+          call date_and_time(values=values)
+          year = values(1); month = values(2); day = values(3)
+          print "(a)",' ERROR parsing epoch '//trim(epoch)//' as YYYY-MM-DD, defaulting to '//trim(start_epoch)
+       endif
+    endif
+ endif
+ call next_day(year,month,day)
+ write(end_epoch,"(i4.4,'-',i2.2,'-',i2.2)") year,month,day
+
+end subroutine get_epoch_range
+
+!-----------------------------------------------------------------------
+!+
+!  advance a calendar date by one day
+!+
+!-----------------------------------------------------------------------
+subroutine next_day(year,month,day)
+ integer, intent(inout) :: year,month,day
+ integer, parameter :: ndays(12) = (/31,28,31,30,31,30,31,31,30,31,30,31/)
+ integer :: nmonth
+ logical :: leap
+
+ leap = (mod(year,4)==0 .and. mod(year,100) /= 0) .or. mod(year,400)==0
+ nmonth = ndays(month)
+ if (month==2 .and. leap) nmonth = 29
+ day = day + 1
+ if (day > nmonth) then
+    day = 1
+    month = month + 1
+    if (month > 12) then
+       month = 1
+       year = year + 1
+    endif
+ endif
+
+end subroutine next_day
+
+!-----------------------------------------------------------------------
+!+
+!  escape characters that are not allowed in a URL query (spaces)
+!+
+!-----------------------------------------------------------------------
+function url_escape(string) result(escaped)
+ character(len=*), intent(in) :: string
+ character(len=3*len(string)) :: escaped
+ integer :: i,j
+
+ escaped = ''
+ j = 0
+ do i=1,len(string)
+    if (string(i:i)==' ') then
+       escaped(j+1:j+3) = '%20'
+       j = j + 3
+    else
+       escaped(j+1:j+1) = string(i:i)
+       j = j + 1
+    endif
+ enddo
+
+end function url_escape
+
+!-----------------------------------------------------------------------
+!+
+!  label for the cached file name: the epoch with spaces and colons
+!  replaced, or blank if no epoch is given
+!+
+!-----------------------------------------------------------------------
+function epoch_label(epoch) result(label)
+ character(len=*), intent(in), optional :: epoch
+ character(len=30) :: label
+ integer :: i
+
+ label = ''
+ if (.not.present(epoch)) return
+ if (len_trim(epoch)==0) return
+ label = '_'//trim(adjustl(epoch))
+ do i=1,len_trim(label)
+    if (label(i:i)==' ' .or. label(i:i)==':') label(i:i) = '-'
+ enddo
+
+end function epoch_label
+
+!-----------------------------------------------------------------------
+!+
 !  construct API call to the JPL Horizons ephemeris server
 !+
 !-----------------------------------------------------------------------
@@ -173,29 +280,11 @@ subroutine construct_horizons_api_url(object,url,ierr,epoch)
  integer,          intent(out) :: ierr
  character(len=*), intent(in), optional :: epoch
  character(len=8)  :: cmd
- character(len=20) :: start_epoch,end_epoch
- integer           :: values(8),year,month,day
+ character(len=60) :: start_epoch,end_epoch
 
  ierr = 0
  call horizons_command(object,cmd)
-
- call date_and_time(values=values)
- year = values(1); month = values(2); day = values(3)
- write(start_epoch,"(i4.4,'-',i2.2,'-',i2.2)") year,month,day
-
- ! take the input epoch but only if it parses into YYYY-MM-DD correctly
- if (present(epoch)) then
-    read(epoch(1:10),"(i4.4,1x,i2.2,1x,i2.2)",iostat=ierr) year,month,day
-    if (ierr == 0) then
-       start_epoch = epoch
-    else
-       print*,year,month,day
-       print "(a)",' ERROR parsing epoch in get_ephemeris routines, defaulting to '//trim(start_epoch)
-    endif
- endif
-
- ! end one day later
- write(end_epoch,"(i4.4,'-',i2.2,'-',i2.2)") year,month,day+1
+ call get_epoch_range(start_epoch,end_epoch,epoch)
  url = "'https://ssd.jpl.nasa.gov/api/horizons.api?format=text&COMMAND='"//trim(cmd)// &
        "'&OBJ_DATA='YES'&MAKE_EPHEM='YES'&EPHEM_TYPE='ELEMENTS'&CENTER='500@10'&START_TIME='"&
         //trim(start_epoch)//"'&STOP_TIME='"//trim(end_epoch)// &
@@ -214,26 +303,11 @@ subroutine construct_horizons_vectors_api_url(object,center,url,ierr,epoch)
  integer,          intent(out) :: ierr
  character(len=*), intent(in), optional :: epoch
  character(len=8)  :: cmd
- character(len=20) :: start_epoch,end_epoch
- integer           :: values(8),year,month,day
+ character(len=60) :: start_epoch,end_epoch
 
  ierr = 0
  call horizons_command(object,cmd)
-
- call date_and_time(values=values)
- year = values(1); month = values(2); day = values(3)
- write(start_epoch,"(i4.4,'-',i2.2,'-',i2.2)") year,month,day
-
- if (present(epoch)) then
-    read(epoch(1:10),"(i4.4,1x,i2.2,1x,i2.2)",iostat=ierr) year,month,day
-    if (ierr == 0) then
-       start_epoch = epoch
-    else
-       print "(a)",' ERROR parsing epoch in get_ephemeris_vectors, defaulting to '//trim(start_epoch)
-    endif
- endif
-
- write(end_epoch,"(i4.4,'-',i2.2,'-',i2.2)") year,month,day+1
+ call get_epoch_range(start_epoch,end_epoch,epoch)
  url = "'https://ssd.jpl.nasa.gov/api/horizons.api?format=text&COMMAND='"//trim(cmd)// &
        "'&OBJ_DATA='NO'&MAKE_EPHEM='YES'&EPHEM_TYPE='VECTORS'&CENTER='500@"//trim(center)// &
        "'&START_TIME='"//trim(start_epoch)//"'&STOP_TIME='"//trim(end_epoch)// &
@@ -327,7 +401,11 @@ subroutine read_ephemeris_file(file,elems,got_elem,ierr)
       'TA                   ',&
       'GM km^3/s^2          ',&
       'Vol. Mean Radius km  ',&
-      'Density g/cm^3       '/)
+      'Density g/cm^3       ',&
+      'ROTPER               ',&
+      'J2                   ',&
+      'Moment of inertia    ',&
+      'Rot. Rate rad/s      '/)
  character(len=len(tag)) :: alt_tag(2)
  logical :: start_elements
 
@@ -357,6 +435,10 @@ subroutine read_ephemeris_file(file,elems,got_elem,ierr)
              alt_tag = ['Density g cm^-3  ','Density R=1195 km']
           case(8)
              alt_tag = ['RAD','   ']
+          case(iJ2el)
+             alt_tag = ['J2 IERS 2010     ','J2 IAU 2015      ']
+          case(imoi)
+             alt_tag = ['Mom. of Inertia  ','                 ']
           end select
           if (j > 6 .or. start_elements) call read_value(line,tag(j),elems(j),got_elem(j),alt_tag=alt_tag)
        endif
@@ -364,7 +446,7 @@ subroutine read_ephemeris_file(file,elems,got_elem,ierr)
  enddo
  print "(a,/)"
  do j=1,nelem
-    if (.not.got_elem(j)) then
+    if (.not.got_elem(j) .and. j < irotper) then
        print*,'WARNING: missing '//trim(tag(j))//' in '//trim(file)
     endif
  enddo

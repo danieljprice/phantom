@@ -18,6 +18,22 @@ module setsolarsystem
 !   setbinary, units
 !
  implicit none
+ !
+ ! bodies added by add_sun_and_planets, in this order
+ !
+ integer,          parameter, public :: nplanets = 10
+ character(len=*), parameter, public :: planet_name(nplanets) = &
+     (/'sun    ',&
+       'mercury', &
+       'venus  ', &
+       'earth  ', &
+       'moon   ', &
+       'mars   ', &
+       'jupiter', &
+       'saturn ', &
+       'uranus ', &
+       'neptune'/)
+
  public :: set_minor_planets
  public :: add_body,add_sun_and_planets,add_dwarf_planets
 
@@ -111,22 +127,10 @@ subroutine add_sun_and_planets(nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch)
  real,             intent(in)    :: mtot
  integer,          intent(out)   :: nerr
  character(len=*), intent(in), optional :: epoch
- integer,          parameter :: nbodies = 10
- character(len=*), parameter :: planet_name(nbodies) = &
-     (/'sun    ',&
-       'mercury', &
-       'venus  ', &
-       'earth  ', &
-       'moon   ', &
-       'mars   ', &
-       'jupiter', &
-       'saturn ', &
-       'uranus ', &
-       'neptune'/)
  integer :: i,ierr
 
  nerr = 0
- do i=1,nbodies
+ do i=1,nplanets
     if (present(epoch)) then
        call add_body(planet_name(i),nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch=epoch)
     else
@@ -176,10 +180,10 @@ end subroutine add_dwarf_planets
 !  from the JPL server
 !+
 !----------------------------------------------------------------
-subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch)
- use ephemeris, only:get_ephemeris,get_ephemeris_vectors,nelem,nstate
+subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,rotper,J2,moi)
+ use ephemeris, only:get_ephemeris,get_ephemeris_vectors,nelem,nstate,irotper,iJ2el,imoi,irotrate
  use units,     only:umass,udist,unit_velocity
- use physcon,   only:gg,km,solarm,solarr,earthm,au
+ use physcon,   only:gg,km,solarm,solarr,earthm,au,pi
  use setbinary, only:set_binary
  use fileutils, only:lcase
  character(len=*), intent(in)    :: body_name
@@ -188,6 +192,9 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch)
  real,             intent(in)    :: mtot
  integer,          intent(out)   :: ierr
  character(len=*), intent(in), optional :: epoch
+ real,             intent(out), optional :: rotper  ! rotation period in hours (0 if unknown, < 0 if retrograde)
+ real,             intent(out), optional :: J2      ! J2 gravitational moment (0 if unknown)
+ real,             intent(out), optional :: moi     ! moment of inertia factor C/(MR^2) (0 if unknown)
  real    :: elems(nelem)
  real    :: state(nstate)
  real    :: xyz_tmp(size(xyzmh_ptmass(:,1)),2),vxyz_tmp(3,2),gm_cgs
@@ -198,6 +205,9 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch)
  logical :: is_satellite
 
  ierr = 0
+ if (present(rotper)) rotper = 0.
+ if (present(J2)) J2 = 0.
+ if (present(moi)) moi = 0.
  obj = trim(adjustl(lcase(body_name)))
  is_satellite = (obj=='phobos' .or. obj=='deimos')
  if (obj=='sun') then
@@ -223,6 +233,15 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch)
     ierr = 1
     return ! skip if error reading ephemeris file
  endif
+ if (present(rotper)) then
+    if (got_elem(irotper)) then
+       rotper = elems(irotper)
+    elseif (got_elem(irotrate) .and. abs(elems(irotrate)) > 0.) then
+       rotper = 2.*pi/elems(irotrate)/3600.  ! negative for retrograde rotation
+    endif
+ endif
+ if (present(J2) .and. got_elem(iJ2el)) J2 = elems(iJ2el)
+ if (present(moi) .and. got_elem(imoi)) moi = elems(imoi)
 
  !
  ! natural satellites: heliocentric osculating elements are not valid
