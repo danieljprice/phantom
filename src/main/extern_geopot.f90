@@ -81,7 +81,7 @@ subroutine get_geopot_force(xi,yi,zi,dr,mdr3,Rp,J2i,si,fxi,fyi,fzi,phi,&
  endif
 
  ! potential is as given in wikipedia except we replace z/r with r_dot_s
- phi = phi + 0.5*J2*(Rp**2)*mdr3*(3.*r_dot_s**2 - 1.)
+ phi = phi + 0.5*J2i*(Rp**2)*mdr3*(3.*r_dot_s**2 - 1.)
 
 end subroutine get_geopot_force
 

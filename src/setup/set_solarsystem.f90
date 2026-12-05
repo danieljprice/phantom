@@ -33,6 +33,44 @@ module setsolarsystem
        'saturn ', &
        'uranus ', &
        'neptune'/)
+ !
+ ! equatorial radius (km), J2 and moment of inertia factor C/(MR^2)
+ ! of the planets and the Moon, from the NASA planetary fact sheets
+ ! (zero for the Sun, which is not made oblate)
+ !
+ real, parameter :: planet_req(nplanets) = &
+    (/0.,      &  ! sun
+      2440.5,  &  ! mercury
+      6051.8,  &  ! venus
+      6378.137,&  ! earth
+      1738.1,  &  ! moon
+      3396.2,  &  ! mars
+      71492.,  &  ! jupiter
+      60268.,  &  ! saturn
+      25559.,  &  ! uranus
+      24764./)    ! neptune
+ real, parameter :: planet_J2(nplanets) = &
+    (/0.,         &  ! sun
+      5.03e-5,    &  ! mercury
+      4.458e-6,   &  ! venus
+      1.08263e-3, &  ! earth
+      2.027e-4,   &  ! moon
+      1.96045e-3, &  ! mars
+      1.4736e-2,  &  ! jupiter
+      1.6298e-2,  &  ! saturn
+      3.34343e-3, &  ! uranus
+      3.411e-3/)     ! neptune
+ real, parameter :: planet_moi(nplanets) = &
+    (/0.,     &  ! sun
+      0.346,  &  ! mercury
+      0.33,   &  ! venus
+      0.3308, &  ! earth
+      0.394,  &  ! moon
+      0.366,  &  ! mars
+      0.254,  &  ! jupiter
+      0.210,  &  ! saturn
+      0.225,  &  ! uranus
+      0.23/)     ! neptune
 
  public :: set_minor_planets
  public :: add_body,add_sun_and_planets,add_dwarf_planets,print_encounter
@@ -122,25 +160,120 @@ end subroutine set_minor_planets
 !  from the JPL server
 !+
 !----------------------------------------------------------------
-subroutine add_sun_and_planets(nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch)
+subroutine add_sun_and_planets(nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch,oblate)
  integer,          intent(inout) :: nptmass
  real,             intent(inout) :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
  real,             intent(in)    :: mtot
  integer,          intent(out)   :: nerr
  character(len=*), intent(in), optional :: epoch
+ logical,          intent(in), optional :: oblate
  integer :: i,ierr
+ real    :: rotper,J2,moi
+ logical :: add_J2
 
+ add_J2 = .false.
+ if (present(oblate)) add_J2 = oblate
  nerr = 0
  do i=1,nplanets
-    if (present(epoch)) then
-       call add_body(planet_name(i),nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch=epoch)
-    else
-       call add_body(planet_name(i),nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr)
-    endif
+    call add_body(planet_name(i),nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch=epoch,&
+                  rotper=rotper,J2=J2,moi=moi)
     nerr = nerr + ierr
+    ! planets (not the Sun) spin about their poles, with their J2 moment
+    if (add_J2 .and. ierr==0 .and. i > 1) call set_planet_spin(i,xyzmh_ptmass(:,nptmass),rotper,J2,moi)
  enddo
 
 end subroutine add_sun_and_planets
+
+!----------------------------------------------------------------
+!+
+!  give planet i its spin angular momentum C*omega about its north
+!  pole, its J2 moment and its equatorial radius (the reference
+!  radius for J2). The rotation period rotper (hours, negative if
+!  retrograde), J2 and C/(MR^2) are from the ephemeris where given,
+!  else from the NASA planetary fact sheets
+!+
+!----------------------------------------------------------------
+subroutine set_planet_spin(i,xyzmh,rotper,J2_in,moi_in)
+ use part,    only:ispinx,ispinz,iReff,iJ2
+ use units,   only:utime,udist
+ use physcon, only:twopi,hours,km
+ integer, intent(in)    :: i
+ real,    intent(inout) :: xyzmh(:)
+ real,    intent(in)    :: rotper,J2_in,moi_in
+ real :: J2,moi,radec(2),omega(3)
+
+ J2  = planet_J2(i)
+ moi = planet_moi(i)
+ if (J2_in > 0.)  J2  = J2_in
+ if (moi_in > 0.) moi = moi_in
+ if (abs(rotper) <= 0. .or. J2 <= 0.) return
+
+ radec = iau_pole(planet_name(i))
+ omega = twopi/(rotper*hours/utime)*radec_to_ecliptic(radec(1),radec(2))
+ xyzmh(iReff) = planet_req(i)*km/udist
+ xyzmh(ispinx:ispinz) = moi*xyzmh(4)*xyzmh(iReff)**2*omega
+ xyzmh(iJ2) = J2
+ print "(1x,a,es10.3,a,f6.3,a,1pg10.3,a)",trim(planet_name(i))//': J2 = ',J2,', C/MR^2 = ',moi,&
+       ', rotation period = ',rotper,' hr'
+
+end subroutine set_planet_spin
+
+!----------------------------------------------------------------
+!+
+!  right ascension and declination (deg, ICRF) of the north pole at
+!  J2000 (Archinal et al. 2018), or the ecliptic north pole for
+!  bodies not listed
+!+
+!----------------------------------------------------------------
+function iau_pole(name) result(radec)
+ character(len=*), intent(in) :: name
+ real :: radec(2)
+
+ select case(trim(name))
+ case('sun')
+    radec = (/286.13,63.87/)
+ case('mercury')
+    radec = (/281.0103,61.4155/)
+ case('venus')
+    radec = (/272.76,67.16/)
+ case('earth')
+    radec = (/0.,90./)
+ case('moon')
+    radec = (/269.9949,66.5392/)
+ case('mars')
+    radec = (/317.269202,54.432516/)
+ case('jupiter')
+    radec = (/268.056595,64.495303/)
+ case('saturn')
+    radec = (/40.589,83.537/)
+ case('uranus')
+    radec = (/257.311,-15.175/)
+ case('neptune')
+    radec = (/299.36,43.46/)
+ case default
+    radec = (/270.,66.560719/)
+ end select
+
+end function iau_pole
+
+!----------------------------------------------------------------
+!+
+!  unit vector in the ecliptic frame of the ephemeris for a direction
+!  given by right ascension and declination in deg (ICRF), using the
+!  IAU76 obliquity of 84381.448 arcsec, as in Horizons
+!+
+!----------------------------------------------------------------
+function radec_to_ecliptic(ra,dec) result(n)
+ use physcon, only:pi
+ real, intent(in) :: ra,dec
+ real :: n(3),neq(3),eps
+ real, parameter :: deg = pi/180.
+
+ eps = 84381.448/3600.*deg
+ neq = (/cos(dec*deg)*cos(ra*deg),cos(dec*deg)*sin(ra*deg),sin(dec*deg)/)
+ n = (/neq(1),cos(eps)*neq(2) + sin(eps)*neq(3),-sin(eps)*neq(2) + cos(eps)*neq(3)/)
+
+end function radec_to_ecliptic
 
 !----------------------------------------------------------------
 !+

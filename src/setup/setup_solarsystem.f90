@@ -16,13 +16,14 @@ module setup
 !   - add_mars_moons      : *add Phobos and Deimos as point masses*
 !   - apophis_only        : *only add apophis*
 !   - apophis_shape_file  : *sphere or .obj file*
-!   - apophis_spin_period : *spin period (auto=from ephemeris; 0=no spin; e.g. 30.56 hr)*
 !   - apophis_spin_lat    : *ecliptic latitude of the spin axis (deg)*
 !   - apophis_spin_long   : *ecliptic longitude of the spin axis (deg)*
+!   - apophis_spin_period : *spin period (auto=from ephemeris; 0=no spin; e.g. 30.56 hr)*
 !   - asteroids           : *add distant minor bodies as km-sized dust particles*
 !   - dtmax_in            : *time between dumps (e.g. 1 hr)*
 !   - epoch               : *epoch to query ephemeris, YYYY-MMM-DD HH:MM:SS.fff, blank = today*
 !   - np_apophis          : *number of particles used to represent apophis (0=none; 1=sink; n=particles)*
+!   - oblate_planets      : *planets spin about their poles with their J2 moment*
 !   - relax               : *relax apophis into equilibrium*
 !   - rho_apophis         : *apophis bulk density in g/cm^3*
 !   - rperi_apophis       : *pericentre distance from the Earth, keeping v_inf (0=ephemeris; e.g. 6 earthr)*
@@ -40,7 +41,7 @@ module setup
 
  integer :: np_apophis
  logical :: add_mars_moons ! new runtime parameter, default .true or .false
- logical :: asteroids,use_dem,apophis_only
+ logical :: asteroids,use_dem,apophis_only,oblate_planets
  character(len=20)  :: epoch,tmax_in,dtmax_in
  character(len=20)  :: rperi_apophis        ! pericentre distance from the Earth (0 = from the ephemeris)
  character(len=20)  :: apophis_spin_period  ! 'auto' = rotation period from the ephemeris
@@ -101,6 +102,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use_dem = .false.
  apophis_only = .false.
  add_mars_moons = .false.
+ oblate_planets = .true.
  !call date_and_time(values=values)
  !year = values(1); month = values(2); day = values(3)
  !write(epoch,"(i4.4,'-',i2.2,'-',i2.2)") year,month,day
@@ -170,7 +172,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  ! add the planets
  !
  ierr = 0
- call add_sun_and_planets(nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch)
+ call add_sun_and_planets(nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch,oblate=oblate_planets)
  if (nerr > 0) ierr = ierr + nerr
 
  if (apophis_only) then
@@ -309,6 +311,7 @@ subroutine write_setupfile(filename)
  if (.not.apophis_only) then
     call write_inopt(asteroids,'asteroids','add distant minor bodies as km-sized dust particles',iunit)
     call write_inopt(add_mars_moons,'add_mars_moons','add Phobos and Deimos as point masses',iunit)
+    call write_inopt(oblate_planets,'oblate_planets','planets spin about their poles with their J2 moment',iunit)
  endif
 
  if (np_apophis > 0) then
@@ -355,6 +358,7 @@ subroutine read_setupfile(filename,ierr)
  if (.not.apophis_only) then
     call read_inopt(asteroids,'asteroids',db,errcount=nerr)
     call read_inopt(add_mars_moons,'add_mars_moons',db,errcount=nerr)
+    call read_inopt(oblate_planets,'oblate_planets',db,default=oblate_planets,errcount=nerr)
  endif
 
  if (np_apophis > 0) then
