@@ -405,12 +405,7 @@ subroutine test_binary(ntests,npass,string)
  binary_tests: do itest = 1,nbinary_tests
     select case(itest)
     case(4)
-       if (use_fourthorder) then
-          if (id==master) write(*,"(/,a)") '--> skipping integration of binary orbit with oblateness with FSI'
-          cycle binary_tests
-       else
-          if (id==master) write(*,"(/,a)") '--> testing integration of binary orbit with oblateness'//trim(string)
-       endif
+       if (id==master) write(*,"(/,a)") '--> testing integration of binary orbit with oblateness'//trim(string)
     case(2,3)
        if (periodic) then
           if (id==master) write(*,"(/,a)") '--> skipping circumbinary disc test (-DPERIODIC is set)'
@@ -423,8 +418,8 @@ subroutine test_binary(ntests,npass,string)
           endif
        endif
     case(5)
-       if (use_fourthorder .or. use_sinktree .or. gr .or. periodic) then
-          if (id==master) write(*,"(/,a)") '--> skipping integration of disc around oblate star (fsi,sinktree,gr,periodic)'
+       if (use_sinktree .or. gr .or. periodic) then
+          if (id==master) write(*,"(/,a)") '--> skipping integration of disc around oblate star (sinktree,gr,periodic)'
           cycle binary_tests
        else
           if (id==master) write(*,"(/,a)") '--> testing integration of disc around oblate star'//trim(string)
@@ -646,10 +641,17 @@ subroutine test_binary(ntests,npass,string)
     tolang = 2.5e-14
     select case(itest)
     case(5)
-       tolen = 9.e-1
+       tolen = 4.1e-1  ! locally isothermal disc, so energy is not conserved
     case(4)
        tolmom = 1.e-14
-       tolen = 1.6e-2
+       if (use_fourthorder) then
+          ! the non-central J2 force is evaluated at the extrapolated positions,
+          ! so the orbital and spin torques balance only to the order of the scheme
+          tolang = 9.e-12
+          tolen = 5.e-5
+       else
+          tolen = 3.e-3
+       endif
     case(3)
        if (ind_timesteps) then
           tolang = 2.1e-6
