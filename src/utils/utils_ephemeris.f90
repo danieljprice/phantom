@@ -450,7 +450,10 @@ subroutine read_ephemeris_file(file,elems,got_elem,ierr)
     enddo
  enddo
  print "(a,/)"
+ ! satellites may give the mass and triaxial radii instead of GM and the mean radius
  do j=1,ntag
+    if (j==7 .and. got_elem(imasskg)) cycle
+    if (j==8 .and. got_elem(iaxes)) cycle
     if (.not.got_elem(j) .and. j < irotper) then
        print*,'WARNING: missing '//trim(tag(j))//' in '//trim(file)
     endif
