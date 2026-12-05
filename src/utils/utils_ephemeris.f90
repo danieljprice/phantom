@@ -18,15 +18,19 @@ module ephemeris
 ! :Dependencies: datautils, fileutils
 !
  implicit none
- integer, parameter :: nelem = 13
+ integer, parameter :: ntag  = 13  ! quantities read as 'tag = value'
+ integer, parameter :: nelem = 17
  integer, parameter :: nstate = 6
  ! optional quantities, given for some bodies only
  integer, parameter :: irotper  = 10  ! rotation period in hours (small bodies)
  integer, parameter :: iJ2el    = 11  ! J2 gravitational moment
  integer, parameter :: imoi     = 12  ! moment of inertia factor C/(MR^2)
  integer, parameter :: irotrate = 13  ! sidereal rotation rate in rad/s (planets)
+ integer, parameter :: imasskg  = 14  ! mass in kg (satellites)
+ integer, parameter :: iaxes    = 15  ! semi-axes a,b,c in km, elements 15-17 (satellites)
 
  public :: get_ephemeris,get_ephemeris_vectors,nelem,nstate,irotper,iJ2el,imoi,irotrate
+ public :: imasskg,iaxes
 
  private
 
@@ -392,7 +396,7 @@ subroutine read_ephemeris_file(file,elems,got_elem,ierr)
  integer,          intent(out) :: ierr
  integer :: iu,j
  character(len=80)  :: line
- character(len=*), parameter :: tag(nelem) = &
+ character(len=*), parameter :: tag(ntag) = &
     (/'A                    ',&
       'EC                   ',&
       'IN                   ',&
@@ -426,7 +430,8 @@ subroutine read_ephemeris_file(file,elems,got_elem,ierr)
     ! do not start reading orbital elements until after the $SOE tag
     if (index(line,'$SOE') > 0) start_elements = .true.
 
-    do j=1,nelem
+    if (.not.start_elements) call read_satellite_properties(line,elems,got_elem)
+    do j=1,ntag
        if (.not.got_elem(j)) then
           alt_tag(:) = tag(j)
           ! give alternatives as not all variables have consistent naming
@@ -445,7 +450,7 @@ subroutine read_ephemeris_file(file,elems,got_elem,ierr)
     enddo
  enddo
  print "(a,/)"
- do j=1,nelem
+ do j=1,ntag
     if (.not.got_elem(j) .and. j < irotper) then
        print*,'WARNING: missing '//trim(tag(j))//' in '//trim(file)
     endif
@@ -453,6 +458,62 @@ subroutine read_ephemeris_file(file,elems,got_elem,ierr)
  close(iu)
 
 end subroutine read_ephemeris_file
+
+!-----------------------------------------------------------------------
+!+
+!  read the mass and the triaxial radii of natural satellites, given
+!  in the Horizons header as e.g.
+!    Radius (km)             = 13.1 x11.1 x9.3 Density (g cm^-3) = 1.90
+!    Mass (10^20 kg )        =  1.08 (10^-4)   Geometric Albedo  = 0.06
+!+
+!-----------------------------------------------------------------------
+subroutine read_satellite_properties(line,elems,got_elem)
+ use fileutils, only:string_replace
+ character(len=*), intent(in)    :: line
+ real,             intent(inout) :: elems(nelem)
+ logical,          intent(inout) :: got_elem(nelem)
+ character(len=len(line)) :: string
+ integer :: ieq,iend,ierr,n,m
+ real    :: axes(3),val
+
+ string = adjustl(line)
+ ieq = index(string,'=')
+ if (ieq <= 0) return
+ if (index(string,'Radius (km)')==1 .and. .not.got_elem(iaxes)) then
+    ! semi-axes a x b x c, or a single radius, up to the next quantity
+    iend = index(string,'Density')-1
+    if (iend <= ieq) iend = len_trim(string)
+    string = string(ieq+1:iend)
+    call string_replace(string,'x',' ')
+    axes = 0.
+    read(string,*,iostat=ierr) axes
+    if (ierr /= 0) then
+       read(string,*,iostat=ierr) axes(1)
+       axes(2:3) = axes(1)
+    endif
+    if (ierr==0 .and. all(axes > 0.)) then
+       elems(iaxes:iaxes+2) = axes
+       got_elem(iaxes:iaxes+2) = .true.
+    endif
+ elseif (index(string,'Mass (10^')==1 .and. .not.got_elem(imasskg)) then
+    ! mass = val x 10^n kg, with an optional factor (10^m) after the value
+    read(string(10:),*,iostat=ierr) n
+    if (ierr /= 0) return
+    read(string(ieq+1:),*,iostat=ierr) val
+    if (ierr /= 0) return
+    m = 0
+    iend = index(string(ieq+1:),'(10^')
+    if (iend > 0) then
+       string = string(ieq+iend+4:)
+       iend = index(string,')')-1
+       if (iend > 0) read(string(1:iend),*,iostat=ierr) m
+       if (ierr /= 0) m = 0
+    endif
+    elems(imasskg) = val*10.**(n+m)
+    got_elem(imasskg) = .true.
+ endif
+
+end subroutine read_satellite_properties
 
 !-----------------------------------------------------------------------
 !+

@@ -314,8 +314,9 @@ end subroutine add_dwarf_planets
 !  from the JPL server
 !+
 !----------------------------------------------------------------
-subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,rotper,J2,moi)
- use ephemeris, only:get_ephemeris,get_ephemeris_vectors,nelem,nstate,irotper,iJ2el,imoi,irotrate
+subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,rotper,J2,moi,axes)
+ use ephemeris, only:get_ephemeris,get_ephemeris_vectors,nelem,nstate,irotper,iJ2el,imoi,irotrate,&
+                      imasskg,iaxes
  use units,     only:umass,udist,unit_velocity
  use physcon,   only:gg,km,solarm,solarr,earthm,au,pi
  use setbinary, only:set_binary
@@ -329,6 +330,7 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
  real,             intent(out), optional :: rotper  ! rotation period in hours (0 if unknown, < 0 if retrograde)
  real,             intent(out), optional :: J2      ! J2 gravitational moment (0 if unknown)
  real,             intent(out), optional :: moi     ! moment of inertia factor C/(MR^2) (0 if unknown)
+ real,             intent(out), optional :: axes(3) ! semi-axes in km of a triaxial satellite (0 if unknown)
  real    :: elems(nelem)
  real    :: state(nstate)
  real    :: xyz_tmp(size(xyzmh_ptmass(:,1)),2),vxyz_tmp(3,2),gm_cgs
@@ -342,6 +344,7 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
  if (present(rotper)) rotper = 0.
  if (present(J2)) J2 = 0.
  if (present(moi)) moi = 0.
+ if (present(axes)) axes = 0.
  obj = trim(adjustl(lcase(body_name)))
  is_satellite = (obj=='phobos' .or. obj=='deimos')
  if (obj=='sun') then
@@ -386,11 +389,17 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
     gm_cgs = elems(7)*km**3
     if (got_elem(7) .and. gm_cgs > 0.) then
        mbody = (gm_cgs/gg)/umass
+    elseif (got_elem(imasskg)) then
+       mbody = elems(imasskg)*1.e3/umass
     else
        mbody = 0.
     endif
     if (got_elem(8)) then
        rbody = elems(8)*km/udist
+    elseif (got_elem(iaxes)) then
+       ! volume-equivalent radius of the triaxial body
+       rbody = product(elems(iaxes:iaxes+2))**(1./3.)*km/udist
+       if (present(axes)) axes = elems(iaxes:iaxes+2)
     else
        rbody = 0.01
     endif
@@ -409,7 +418,8 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
     xyzmh_ptmass(4,nptmass) = mbody
     xyzmh_ptmass(5,nptmass) = rbody
     vxyz_ptmass(1:3,nptmass) = state(4:6)*km/unit_velocity
-    print "(1x,a,1pg11.4,a)", '           radius = ',elems(8),' km'
+    print "(1x,a,1pg11.4)",   '           m/msun = ',mbody*umass/solarm
+    print "(1x,a,1pg11.4,a)", '           radius = ',rbody*udist/km,' km'
     print "(1x,a,3(1x,1pg10.3))",' x = ',xyzmh_ptmass(1:3,nptmass)
     print "(1x,a,3(1x,1pg10.3))",' v = ',vxyz_ptmass(1:3,nptmass)
     return

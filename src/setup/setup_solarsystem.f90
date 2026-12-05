@@ -185,13 +185,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  !
  if (add_mars_moons .and. .not.apophis_only) then
     call add_body('phobos',nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch)
-    xyzmh_ptmass(4,nptmass) = 1.08e16/umass ! mass in code units
-    xyzmh_ptmass(5,nptmass) = 11.1 ! radius in code units (km)
-    !override mass & radius
     call add_body('deimos',nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch)
-    xyzmh_ptmass(4,nptmass) = 1.8e15/umass
-    xyzmh_ptmass(5,nptmass) = 6.0
-    !override mass & radius
  endif
  !
  ! add the bringer of death
