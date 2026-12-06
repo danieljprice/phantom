@@ -14,7 +14,7 @@ module eos_potekhin
 !   Potekhin & Chabrier (2013), A&A, 550, A43
 !   Baiko & Chugunov (2022), MNRAS, 510, 2628
 !
-! :Owner: Marat
+! :Owner: Marat Potashov
 !
 ! :Runtime parameters:
 !   - xc  : *Carbon mass fraction*
@@ -29,18 +29,18 @@ module eos_potekhin
  implicit none
 
  public :: eos_potekhin_init
- public :: read_options_eos_potekhin
- public :: write_options_eos_potekhin
- public :: eos_potekhin_pres_sound
- public :: eos_potekhin_compute_pres_sound
- public :: eos_potekhin_energy_from_rhoT
- public :: eos_potekhin_cv_dpresdt
  public :: eos_potekhin_get_minrho
  public :: eos_potekhin_get_maxrho
  public :: eos_potekhin_get_mintemp
  public :: eos_potekhin_get_maxtemp
- public :: eos_potekhin_eosinfo
+ public :: eos_potekhin_pres_sound
+ public :: eos_potekhin_compute_pres_sound
+ public :: eos_potekhin_energy_from_rhoT
+ public :: eos_potekhin_cv_dpresdt
  public :: eos_potekhin_finish
+ public :: eos_potekhin_eosinfo
+ public :: read_options_eos_potekhin
+ public :: write_options_eos_potekhin
 
  private
 
@@ -86,7 +86,9 @@ contains
 !+
 !----------------------------------------------------------------
 subroutine eos_potekhin_init(ierr)
+
  use io, only:warning,id,master
+
  integer, intent(out) :: ierr
  integer :: i
  real    :: dummy_pres, dummy_sound, dummy_ener, dummy_denerdt
@@ -169,91 +171,24 @@ subroutine eos_potekhin_init(ierr)
  call eos_potekhin_compute_pres_sound(1.0e5, 1.0e6, dummy_pres, dummy_sound, dummy_ener, dummy_denerdt)
 
 end subroutine eos_potekhin_init
-
 !----------------------------------------------------------------
-!+
-!  Clean up (nothing dynamically allocated for on-the-fly evaluation)
-!+
-!----------------------------------------------------------------
-subroutine eos_potekhin_finish(ierr)
- integer, intent(out) :: ierr
- ierr = 0
-end subroutine eos_potekhin_finish
-
-!----------------------------------------------------------------
-!+
-!  Write options to the input file
-!+
-!----------------------------------------------------------------
-subroutine write_options_eos_potekhin(iunit)
- use infile_utils, only:write_inopt
- integer, intent(in) :: iunit
-
- call write_inopt(xh ,'xh' ,'Hydrogen mass fraction',iunit)
- call write_inopt(xhe,'xhe','Helium mass fraction',iunit)
- call write_inopt(xc ,'xc' ,'Carbon mass fraction',iunit)
- call write_inopt(xo ,'xo' ,'Oxygen mass fraction',iunit)
- call write_inopt(xne,'xne','Neon mass fraction',iunit)
- call write_inopt(xmg,'xmg','Magnesium mass fraction',iunit)
-
-end subroutine write_options_eos_potekhin
-
-!----------------------------------------------------------------
-!+
-!  Read options from the input file
-!+
-!----------------------------------------------------------------
-subroutine read_options_eos_potekhin(db,nerr)
- use infile_utils, only:inopts,read_inopt
- type(inopts), intent(inout) :: db(:)
- integer,      intent(inout) :: nerr
-
- call read_inopt(xh ,'xh' ,db,errcount=nerr,min=0.,max=1.,default=xh)
- call read_inopt(xhe,'xhe',db,errcount=nerr,min=0.,max=1.,default=xhe)
- call read_inopt(xc ,'xc' ,db,errcount=nerr,min=0.,max=1.,default=xc)
- call read_inopt(xo ,'xo' ,db,errcount=nerr,min=0.,max=1.,default=xo)
- call read_inopt(xne,'xne',db,errcount=nerr,min=0.,max=1.,default=xne)
- call read_inopt(xmg,'xmg',db,errcount=nerr,min=0.,max=1.,default=xmg)
-
-end subroutine read_options_eos_potekhin
-
 real function eos_potekhin_get_minrho()
  use units, only:unit_density
  eos_potekhin_get_minrho = real(rhomincgs / unit_density)
 end function eos_potekhin_get_minrho
-
+!----------------------------------------------------------------
 real function eos_potekhin_get_maxrho()
  use units, only:unit_density
  eos_potekhin_get_maxrho = real(rhomaxcgs / unit_density)
 end function eos_potekhin_get_maxrho
-
+!----------------------------------------------------------------
 real function eos_potekhin_get_mintemp()
  eos_potekhin_get_mintemp = tempmin
 end function eos_potekhin_get_mintemp
-
+!----------------------------------------------------------------
 real function eos_potekhin_get_maxtemp()
  eos_potekhin_get_maxtemp = tempmax
 end function eos_potekhin_get_maxtemp
-
-!----------------------------------------------------------------
-!+
-!  Print EOS information
-!+
-!----------------------------------------------------------------
-subroutine eos_potekhin_eosinfo(iprint)
- integer, intent(in) :: iprint
- integer :: i
-
- write(iprint,"(/,a)") ' Potekhin & Chabrier (2013, 2022) EIP equation of state (on-the-fly)'
- write(iprint,"(a)")   '   mass fractions of each species:'
- do i = 1, speciesmax
-    if (xmass(i) > 0.0) then
-       write(iprint,"(a,a,a,f5.3)") '     ', speciesname(i), ': ', xmass(i)
-    endif
- enddo
-
-end subroutine eos_potekhin_eosinfo
-
 !----------------------------------------------------------------
 !+
 !  Called by eos.f90: Newton-Raphson inversion to get T, P/rho, cs from (rho, u)
@@ -261,8 +196,10 @@ end subroutine eos_potekhin_eosinfo
 !+
 !----------------------------------------------------------------
 subroutine eos_potekhin_pres_sound(tempi,rhoi,ponrhoi,spsoundi,eni)
+
  use units, only:unit_density,unit_pressure,unit_ergg,unit_velocity
  use io,    only:warning
+
  real, intent(inout) :: tempi
  real, intent(in)    :: rhoi
  real, intent(out)   :: ponrhoi
@@ -330,15 +267,16 @@ subroutine eos_potekhin_pres_sound(tempi,rhoi,ponrhoi,spsoundi,eni)
  spsoundi = cgsspsoundi / unit_velocity
 
 end subroutine eos_potekhin_pres_sound
-
 !----------------------------------------------------------------
 !+
 !  Core thermodynamic calculation in CGS units from (temp [K], den [g/cm^3]).
 !+
 !----------------------------------------------------------------
 subroutine eos_potekhin_compute_pres_sound(temp,den,pres,sound,ener,denerdt)
+
  use physcon, only:kboltz,c,steboltz,avogadro
  use io,      only:fatal
+
  real, intent(in)  :: temp, den
  real, intent(out) :: pres, sound, ener, denerdt
 
@@ -382,14 +320,15 @@ subroutine eos_potekhin_compute_pres_sound(temp,den,pres,sound,ener,denerdt)
  endif
 
 end subroutine eos_potekhin_compute_pres_sound
-
 !----------------------------------------------------------------
 !+
 !  Ideal fully-ionized gas + Planck radiation (low-density regime)
 !+
 !----------------------------------------------------------------
 subroutine compute_ideal_plus_rad(temp,den,prad,erad,deraddt,pres,sound,ener,denerdt)
+
  use physcon, only:kboltz,avogadro,c
+
  real, intent(in)  :: temp, den, prad, erad, deraddt
  real, intent(out) :: pres, sound, ener, denerdt
 
@@ -411,14 +350,15 @@ subroutine compute_ideal_plus_rad(temp,den,prad,erad,deraddt,pres,sound,ener,den
  sound = c * sqrt(max(gam1 / z, 1.0e-30))
 
 end subroutine compute_ideal_plus_rad
-
 !----------------------------------------------------------------
 !+
 !  Potekhin MELANGE9 plasma + Planck radiation (high-density regime)
 !+
 !----------------------------------------------------------------
 subroutine compute_potekhin_plus_rad(temp,den,prad,erad,deraddt,pres,sound,ener,denerdt)
+
  use physcon, only:kboltz,avogadro,c
+
  real, intent(in)  :: temp, den, prad, erad, deraddt
  real, intent(out) :: pres, sound, ener, denerdt
 
@@ -465,13 +405,13 @@ subroutine compute_potekhin_plus_rad(temp,den,prad,erad,deraddt,pres,sound,ener,
  sound = c * sqrt(gam1 / z)
 
 end subroutine compute_potekhin_plus_rad
-
 !----------------------------------------------------------------
 !+
 !  Get specific internal energy [erg/g] from rho [g/cm^3] and T [K]
 !+
 !----------------------------------------------------------------
 subroutine eos_potekhin_energy_from_rhoT(rho,temp,ener)
+
  real, intent(in)  :: rho, temp
  real, intent(out) :: ener
  real :: dummy_pres, dummy_sound, dummy_denerdt
@@ -479,13 +419,13 @@ subroutine eos_potekhin_energy_from_rhoT(rho,temp,ener)
  call eos_potekhin_compute_pres_sound(temp, rho, dummy_pres, dummy_sound, ener, dummy_denerdt)
 
 end subroutine eos_potekhin_energy_from_rhoT
-
 !----------------------------------------------------------------
 !+
 !  Get c_v [erg/(g*K)] and dP/dT [dyn/(cm^2*K)] from rho [g/cm^3] and T [K]
 !+
 !----------------------------------------------------------------
 subroutine eos_potekhin_cv_dpresdt(temp,den,cv,dpresdt)
+
  real, intent(in)  :: temp, den
  real, intent(out) :: cv, dpresdt
  real :: pres, sound, ener, t1, t2, p1, p2, s_dum, e_dum, cv_dum
@@ -500,5 +440,73 @@ subroutine eos_potekhin_cv_dpresdt(temp,den,cv,dpresdt)
  dpresdt = (p2 - p1) / (t2 - t1)
 
 end subroutine eos_potekhin_cv_dpresdt
+!----------------------------------------------------------------
+!+
+!  Clean up (nothing dynamically allocated for on-the-fly evaluation)
+!+
+!----------------------------------------------------------------
+subroutine eos_potekhin_finish(ierr)
+
+ integer, intent(out) :: ierr
+ ierr = 0
+
+end subroutine eos_potekhin_finish
+!----------------------------------------------------------------
+!+
+!  Print EOS information
+!+
+!----------------------------------------------------------------
+subroutine eos_potekhin_eosinfo(iprint)
+
+ integer, intent(in) :: iprint
+ integer :: i
+
+ write(iprint,"(/,a)") ' Potekhin & Chabrier (2013, 2022) EIP equation of state (on-the-fly)'
+ write(iprint,"(a)")   '   mass fractions of each species:'
+ do i = 1, speciesmax
+    if (xmass(i) > 0.0) then
+       write(iprint,"(a,a,a,f5.3)") '     ', speciesname(i), ': ', xmass(i)
+    endif
+ enddo
+
+end subroutine eos_potekhin_eosinfo
+!----------------------------------------------------------------
+!+
+!  Read options from the input file
+!+
+!----------------------------------------------------------------
+subroutine read_options_eos_potekhin(db,nerr)
+
+ use infile_utils, only:inopts,read_inopt
+ type(inopts), intent(inout) :: db(:)
+ integer,      intent(inout) :: nerr
+
+ call read_inopt(xh ,'xh' ,db,errcount=nerr,min=0.,max=1.,default=xh)
+ call read_inopt(xhe,'xhe',db,errcount=nerr,min=0.,max=1.,default=xhe)
+ call read_inopt(xc ,'xc' ,db,errcount=nerr,min=0.,max=1.,default=xc)
+ call read_inopt(xo ,'xo' ,db,errcount=nerr,min=0.,max=1.,default=xo)
+ call read_inopt(xne,'xne',db,errcount=nerr,min=0.,max=1.,default=xne)
+ call read_inopt(xmg,'xmg',db,errcount=nerr,min=0.,max=1.,default=xmg)
+
+end subroutine read_options_eos_potekhin
+!----------------------------------------------------------------
+!+
+!  Write options to the input file
+!+
+!----------------------------------------------------------------
+subroutine write_options_eos_potekhin(iunit)
+
+ use infile_utils, only:write_inopt
+ integer, intent(in) :: iunit
+
+ call write_inopt(xh ,'xh' ,'Hydrogen mass fraction',iunit)
+ call write_inopt(xhe,'xhe','Helium mass fraction',iunit)
+ call write_inopt(xc ,'xc' ,'Carbon mass fraction',iunit)
+ call write_inopt(xo ,'xo' ,'Oxygen mass fraction',iunit)
+ call write_inopt(xne,'xne','Neon mass fraction',iunit)
+ call write_inopt(xmg,'xmg','Magnesium mass fraction',iunit)
+
+end subroutine write_options_eos_potekhin
+!----------------------------------------------------------------
 
 end module eos_potekhin
