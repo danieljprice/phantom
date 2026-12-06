@@ -15,9 +15,9 @@ module testeos
 ! :Runtime parameters: None
 !
 ! :Dependencies: dim, eos, eos_barotropic, eos_gasradrec, eos_helmholtz,
-!   eos_idealplusrad, eos_tillotson, io, ionization_mod, mpiutils, part,
-!   physcon, table_utils, test_eos_stam, testeos_stratified, testutils,
-!   units
+!   eos_idealplusrad, eos_potekhin, eos_tillotson, io, ionization_mod,
+!   mpiutils, part, physcon, table_utils, test_eos_stam,
+!   testeos_stratified, testutils, units
 !
  implicit none
  public :: test_eos
@@ -39,7 +39,7 @@ subroutine test_eos(ntests,npass)
  use eos_gasradrec, only:irecomb
  use testeos_stratified, only:test_eos_stratified
  use test_eos_stam, only:run_test_stam
- use dim,           only:gr
+ use dim,           only:gr,do_radiation
  use eos,           only:eos_works_with_gr
  integer, intent(inout) :: ntests,npass
 
@@ -50,6 +50,7 @@ subroutine test_eos(ntests,npass)
  !
  ! perform tests that can be applied to most equations of state
  !
+ if (.not.do_radiation .and. (.not.gr .or. eos_works_with_gr(17))) call test_potekhin(ntests, npass)
  call test_all(ntests,npass)
 
  !
@@ -500,8 +501,9 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
     return  ! isothermal eos for GR, where cs is defined relativistically
  case(11)
     return  ! P = 0, with cs set to sqrt(polyk)
- case(15,16)
+ case(15,16,17)
     return  ! Helmholtz and Shen tables do not cover these densities
+    ! Potekhin is not implemented for these densities/temperature range
  case(10)
     tol  = 1.e-2  ! Gamma_1 is tabulated, so only approximately consistent with P
     tmin = 1.e4   ! below the MESA tables at these densities
@@ -572,6 +574,7 @@ subroutine test_p_is_continuous(ntests, npass,ieos)
  use eos,            only:equationofstate,eos_requires_isothermal,rho_branch_cgs
  use eos_barotropic, only:rhocrit1cgs
  use eos_helmholtz,  only:eos_helmholtz_get_minrho
+ use eos_potekhin,   only:eos_potekhin_energy_from_rhoT
  use eos_tillotson,  only:rho_0,u_iv
  use testutils,      only:checkvalbuf,checkvalbuf_start,checkvalbuf_end,update_test_scores
  use units,          only:unit_density,unit_ergg!,unit_pressure,unit_velocity
@@ -601,6 +604,12 @@ subroutine test_p_is_continuous(ntests, npass,ieos)
     eni = 1.e20/unit_ergg
     tempi = 1e4
     rho_test = 1000.*rhoi
+ case(17)
+    rhoi = 1.0/unit_density
+    tempi = 1.e6
+    call eos_potekhin_energy_from_rhoT(rhoi*unit_density,tempi,eni)
+    eni = eni/unit_ergg
+    rho_test = 1.e5/unit_density
  case default
     rhoi = 1.e-6*rhocrit1cgs/unit_density
     eni  = 1.e-2/unit_ergg
@@ -736,5 +745,77 @@ subroutine test_helmholtz(ntests, npass)
  if (nfailed(1)==0) npass = npass + 1
 
 end subroutine test_helmholtz
+
+!----------------------------------------------------------------------------
+!+
+!  unit test of Potekhin-Chabrier EOS (ieos=17):
+!  1) recovery of T(rho, u) across ideal-gas blend, liquid, and crystal regimes
+!  2) thermodynamic consistency of sound speed cs^2 = (dP/drho)_u + P/rho^2 (dP/du)_rho
+!+
+!----------------------------------------------------------------------------
+subroutine test_potekhin(ntests, npass)
+ use eos,          only:init_eos,equationofstate
+ use eos_potekhin, only:eos_potekhin_energy_from_rhoT
+ use io,           only:id,master
+ use physcon,      only:c
+ use testutils,    only:checkval,checkvalbuf,checkvalbuf_end,update_test_scores
+ use units,        only:unit_density,unit_ergg,unit_pressure
+ integer, intent(inout) :: ntests,npass
+ integer, parameter     :: ieos = 17
+ real,    parameter     :: rho_grid(5) = (/1.e-2, 5.e1, 1.e4, 1.e5, 3.7e6/)
+ real,    parameter     :: T_grid(4)   = (/1.e5, 1.e6, 1.e7, 5.e7/)
+ real,    parameter     :: eps = 1.e-3, tol_T = 1.e-3, tol_cs = 3.e-2
+ integer :: i,j,ierr,nfailed(2),ncheck(2)
+ real    :: rho_cgs,T_true,u_cgs,rhoi,ui,tempi,ponrhoi,spsoundi,dum
+ real    :: p0,pp,pm,cs_dummy,dpdrho,dpdu,cs2_fd,cs_rel_corr,errmax(2)
+
+ if (id==master) write(*,"(/,a)") '--> testing Potekhin-Chabrier equation of state'
+
+ call init_eos(ieos,ierr)
+ nfailed = 0
+ call checkval(ierr,0,0,nfailed(1),'potekhin eos initialisation')
+ call update_test_scores(ntests,nfailed(1:1),npass)
+ if (ierr /= 0) return
+
+ dum     = 0.
+ nfailed = 0
+ ncheck  = 0
+ errmax  = 0.
+
+ do i=1,size(rho_grid)
+    rho_cgs = rho_grid(i)
+    rhoi    = rho_cgs/unit_density
+    do j=1,size(T_grid)
+       T_true = T_grid(j)
+       call eos_potekhin_energy_from_rhoT(rho_cgs,T_true,u_cgs)
+       ui    = u_cgs/unit_ergg
+       tempi = 0.3*T_true
+       call equationofstate(ieos,ponrhoi,spsoundi,rhoi,dum,dum,dum,tempi,ui)
+       call checkvalbuf(tempi,T_true,tol_T,'T(rho,u) recovery',nfailed(1),ncheck(1),errmax(1),use_rel_tol)
+
+       if (rho_cgs >= 1.e4 .and. T_true >= 1.e6) then
+          call get_p_and_cs(ieos,.false.,rhoi,ui,T_true,p0,spsoundi)
+          call get_p_and_cs(ieos,.false.,rhoi*(1.+eps),ui,T_true,pp,cs_dummy)
+          call get_p_and_cs(ieos,.false.,rhoi*(1.-eps),ui,T_true,pm,cs_dummy)
+          dpdrho = (pp - pm)/(2.*eps*rhoi)
+
+          call get_p_and_cs(ieos,.false.,rhoi,ui*(1.+eps),T_true,pp,cs_dummy)
+          call get_p_and_cs(ieos,.false.,rhoi,ui*(1.-eps),T_true,pm,cs_dummy)
+          dpdu   = (pp - pm)/(2.*eps*ui)
+
+          cs2_fd      = dpdrho + p0/rhoi**2*dpdu
+          cs_rel_corr = 1.0 + (ui*unit_ergg + p0*unit_pressure/rho_cgs)/(c*c)
+          call checkvalbuf(spsoundi**2*cs_rel_corr,cs2_fd,tol_cs,&
+                           'cs^2 = dP/drho (MELANGE9)',nfailed(2),ncheck(2),errmax(2),use_rel_tol)
+       endif
+    enddo
+ enddo
+
+ call checkvalbuf_end('T(rho,u) recovery',ncheck(1),nfailed(1),errmax(1),tol_T)
+ call update_test_scores(ntests,nfailed(1:1),npass)
+ call checkvalbuf_end('cs^2 = dP/drho (MELANGE9)',ncheck(2),nfailed(2),errmax(2),tol_cs)
+ call update_test_scores(ntests,nfailed(2:2),npass)
+
+end subroutine test_potekhin
 
 end module testeos
