@@ -268,68 +268,64 @@ subroutine eos_potekhin_pres_sound(tempi,rhoi,ponrhoi,spsoundi,eni)
  real, intent(out)   :: ponrhoi
  real, intent(out)   :: spsoundi
  real, intent(in)    :: eni
- integer, parameter  :: maxiter = 30
+ integer, parameter  :: maxiter = 60
  real,    parameter  :: tol = 1.0e-4
- logical :: done
+ logical :: converged
  integer :: itercount
  real :: cgsrhoi, cgspresi, cgsspsoundi, cgseni, cgseni_eos, cgsdendti
- real :: tnew, tprev, dt_step
+ real :: tcur, tnew, tlow, thigh, du
 
  cgsrhoi = rhoi * unit_density
  cgseni  = eni * unit_ergg
 
  if (tempi <= 0.0) tempi = 1.0e6
- if (tempi < tempmin) tempi = tempmin
- if (tempi > tempmax) tempi = tempmax
+ tcur  = min(max(tempi, tempmin), tempmax)
+ tlow  = tempmin
+ thigh = tempmax
 
- call eos_potekhin_compute_pres_sound(tempi, cgsrhoi, cgspresi, cgsspsoundi, cgseni_eos, cgsdendti)
+ converged = .false.
+ do itercount = 1, maxiter
+    call eos_potekhin_compute_pres_sound(tcur, cgsrhoi, cgspresi, cgsspsoundi, cgseni_eos, cgsdendti)
+    du = cgseni_eos - cgseni
 
- tprev = tempi
- dt_step = (cgseni_eos - cgseni) / max(cgsdendti, 1.0e-30)
- tnew = tempi - dt_step
- if (tnew > 2.0 * tempi) tnew = 2.0 * tempi
- if (tnew < 0.5 * tempi) tnew = 0.5 * tempi
- if (tnew > tempmax) tnew = tempmax
- if (tnew < tempmin) tnew = tempmin
-
- itercount = 0
- done = (abs(tnew - tprev) < tempi * tol)
-
- do while (.not. done)
-    itercount = itercount + 1
-    tprev = tnew
-    call eos_potekhin_compute_pres_sound(tnew, cgsrhoi, cgspresi, cgsspsoundi, cgseni_eos, cgsdendti)
-
-    dt_step = (cgseni_eos - cgseni) / max(cgsdendti, 1.0e-30)
-    tnew = tnew - dt_step
-
-    if (tnew > 2.0 * tprev) tnew = 2.0 * tprev
-    if (tnew < 0.5 * tprev) tnew = 0.5 * tprev
-
-    if (abs(tnew - tprev) < max(tprev, tempmin) * tol) then
-       done = .true.
+    if (du == 0.0) then
+       converged = .true.
+       exit
+    elseif (du < 0.0) then
+       tlow = max(tlow, tcur)
+    else
+       thigh = min(thigh, tcur)
     endif
 
-    if (tnew >= tempmax) then
-       tnew = tempmax
-       done = .true.
-    elseif (tnew <= tempmin) then
-       tnew = tempmin
-       done = .true.
+    if (cgsdendti > 0.0) then
+       tnew = tcur - du / cgsdendti
+    else
+       tnew = sqrt(tlow * thigh)
     endif
 
-    if (itercount >= maxiter .and. .not. done) then
-       call warning('eos','Potekhin eos failed to converge on temperature')
-       done = .true.
+    ! Fall back to log-bisection if Newton leaves the bracket
+    if (tnew <= tlow .or. tnew >= thigh) then
+       tnew = sqrt(tlow * thigh)
     endif
+
+    if (abs(tnew - tcur) <= max(tcur, tempmin) * tol) then
+       tcur = tnew
+       converged = .true.
+       exit
+    endif
+    tcur = tnew
  enddo
 
- ! Recompute final thermodynamics at converged tnew if it was clamped or updated
- if (abs(tnew - tprev) > 0.0) then
-    call eos_potekhin_compute_pres_sound(tnew, cgsrhoi, cgspresi, cgsspsoundi, cgseni_eos, cgsdendti)
+ if (.not. converged) then
+    call warning('eos','Potekhin eos failed to converge on temperature')
  endif
 
- tempi    = tnew
+ ! Recompute final thermodynamics at converged tcur
+ if (du /= 0.0) then
+    call eos_potekhin_compute_pres_sound(tcur, cgsrhoi, cgspresi, cgsspsoundi, cgseni_eos, cgsdendti)
+ endif
+
+ tempi    = tcur
  ponrhoi  = cgspresi / (unit_pressure * rhoi)
  spsoundi = cgsspsoundi / unit_velocity
 
