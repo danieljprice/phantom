@@ -941,6 +941,7 @@ real function get_u_from_rhoT(rho,temp,mu,eos_type,gamma_local,X,Z) result(u)
  use eos_mesa,         only:get_eos_u_from_rhoT_mesa
  use eos_idealplusrad, only:get_idealplusrad_enfromtemp
  use eos_gasradrec,    only:calc_uP_from_rhoT_gasradrec
+ use eos_potekhin,     only:eos_potekhin_energy_from_rhoT
  use units,            only:unit_density,unit_ergg
  integer, intent(in) :: eos_type
  real,    intent(in) :: rho,temp,mu
@@ -962,6 +963,10 @@ real function get_u_from_rhoT(rho,temp,mu,eos_type,gamma_local,X,Z) result(u)
 
  case(12) ! ideal gas plus radiation
     call get_idealplusrad_enfromtemp(real(rho*unit_density),temp,mu,u)
+    u = u/unit_ergg
+
+ case(17) ! Potekhin EOS
+    call eos_potekhin_energy_from_rhoT(real(rho*unit_density),temp,u)
     u = u/unit_ergg
 
  case(20) ! gas + radiation + recombination
@@ -1767,7 +1772,7 @@ logical function eos_is_not_implemented(ieos)
  integer, intent(in) :: ieos
 
  select case(ieos)
- case(17,18,19)
+ case(18,19)
     eos_is_not_implemented = .true.
  case default
     eos_is_not_implemented = .false.

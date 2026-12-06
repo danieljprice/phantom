@@ -7,12 +7,13 @@
 module eos_potekhin
 !
 ! Equation of state for fully ionized electron-ion plasmas (EOS EIP)
-!   by A. Y. Potekhin & G. Chabrier (2013), with 2022 updates (eos22.f / MELANGE9).
+!   by A. Y. Potekhin & G. Chabrier (2013), with 2026 updates (eos26.f / MELANGE9).
 !   Evaluated on-the-fly with smooth ideal-gas blending at low densities.
 !
 ! :References:
 !   Potekhin & Chabrier (2013), A&A, 550, A43
 !   Baiko & Chugunov (2022), MNRAS, 510, 2628
+!   https://www.ioffe.ru/astro/EIP/
 !
 ! :Owner: Marat Potashov
 !
@@ -64,7 +65,7 @@ module eos_potekhin
  real    :: ay_pot(speciesmax), azion_pot(speciesmax), acmi_pot(speciesmax)
 
  ! Physical / operational validity limits (CGS & K)
- real, parameter :: rhomincgs = 1.0e-12
+ real, parameter :: rhomincgs = 1.0e-20
  real, parameter :: rhomaxcgs = 1.0e14
  real, parameter :: tempmin   = 1.0e3
  real, parameter :: tempmax   = 1.0e11
@@ -378,7 +379,7 @@ subroutine compute_potekhin_plus_rad(temp,den,prad,erad,deraddt,pres,sound,ener,
  rho_d   = real(den, kind=8)
  temp_au = real((temp * 1.0e-6) / un_t6_pot, kind=8)
 
- ! Thread-safety lock: eos22.f uses explicit SAVE in subroutines.
+ ! Thread-safety lock: eos26.f uses explicit SAVE in subroutines.
  !$omp critical(eos_potekhin_melange)
  call melange9(nmix_loc, ay_loc, az_loc, ac_loc, rho_d, temp_au, &
                pradnkt, dens_au, zmean, cmimean, z2mean, gamimean, chi, tpt, liqsol, &

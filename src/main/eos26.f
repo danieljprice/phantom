@@ -1,4 +1,3 @@
-c This version is from http://www.ioffe.ru/astro/EIP/eos22.f on 2026 nov 21
 ** Equation of state for fully ionized electron-ion plasmas (EOS EIP)
 * A.Y.Potekhin & G.Chabrier, Astron. Astrophys., 550, A43 (2013),
 *       and references therein,
@@ -80,7 +79,7 @@ c This version is from http://www.ioffe.ru/astro/EIP/eos22.f on 2026 nov 21
 * Some variables in the subroutines SOMMERF, SUBFERMJ, BLIN9(a,b,c), and
 *   CHEMFIT7 are in relativistic units, that is, m_e = \hbar = c = k = 1
 *   (c is the speed of light in vacuum).
-* The conversions between the different systems of units is based on the
+* The conversions between different systems of units is based on the
 *   CODATA Internationally recommended 2018 values of the fundamental
 *   constants, URL https://physics.nist.gov/cuu/Constants/index.html :
 *    - m_e = 9.1093837e-31 kg = 9.1093837e-28 g,
@@ -136,6 +135,7 @@ c This version is from http://www.ioffe.ru/astro/EIP/eos22.f on 2026 nov 21
 *   - anharmonic corrections in crystal (ANHARM8) are upgraded to ANHBC.
 *   - Additionally, quantum melting is excluded, because thermodynamics
 *     of quantum liquids at corresponding densities is poorly known.
+* 26.11.26 - fixed an error in PDRSCR (thanks to Michael Zingale).
 ************************************************************************
 *                           MAIN program:               Version 02.06.09
 * This driving routine allows one to compile and run this code "as is".
@@ -722,7 +722,8 @@ C      CHIT=CHIT+4.*PRESSRAD/PRESS ! d ln P / d ln T
       COR0=1.+U0/D0
       COR0DX=(U0DX-U0*D0DX/D0)/D0
       COR0DG=(U0DG-U0*D0DG/D0)/D0
-      COR0DXX=(U0DXX-(2.*U0DX*D0DX+U0*D0DXX)/D0+2.*(D0DX/D0)**2)/D0
+* The next line was incorrect till 26.11.26; fixed by Michael Zingale.
+      COR0DXX=(U0DXX-(2.*U0DX*D0DX+U0*D0DXX)/D0+2.*U0*(D0DX/D0)**2)/D0
       COR0DGG=(U0DGG-2.*U0DG*D0DG/D0+2.*U0*(D0DG/D0)**2)/D0
       COR0DXG=(U0DXG-(U0DX*D0DG+U0DG*D0DX)/D0+2.*U0*D0DX*D0DG/D0**2)/D0
 * Relativism:
@@ -2431,4 +2432,4 @@ CCC     +  CN1*PITAU4*(CMU1*CJ05+2.5d0*CJ04)
          FM=1.d0-FP
       endif
       return
-      end subroutine FERMI10
+      end
