@@ -58,7 +58,6 @@ end subroutine init_radiation_ptmass
 !-----------------------------------------------------------------------
 subroutine get_rad_accel_from_ptmass (nptmass,npart,i,xi,yi,zi,xyzmh_ptmass,fextx,fexty,fextz,tau,fsink_old,extrapfac)
  use part,    only:ilum,iseed_sink,iReff,ivwind,iwalpha
- use dim,     only:inject_parts
  integer, intent(in)    :: nptmass,npart,i
  real,    intent(in)    :: xi,yi,zi
  real,    intent(in)    :: xyzmh_ptmass(:,:)
@@ -78,7 +77,7 @@ subroutine get_rad_accel_from_ptmass (nptmass,npart,i,xi,yi,zi,xyzmh_ptmass,fext
 
  do j=1,nptmass
     ! for the beta velocity profile, only compute the the radiative acceleration from the star the particle was emitted by
-    if (isink_radiation == 4 .and. inject_parts) then
+    if (isink_radiation == 4 .and. size(iseed_sink) > 0) then
        if (iseed_sink(i) /= j) cycle
     endif
     if (xyzmh_ptmass(4,j) < 0.) cycle

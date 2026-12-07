@@ -16,21 +16,27 @@ module setstar
 ! :Owner: Daniel Price
 !
 ! :Runtime parameters:
-!   - EOSopt            : *EOS: 1=APR3,2=SLy,3=MS1,4=ENG (from Read et al 2009)*
-!   - X                 : *hydrogen mass fraction*
-!   - gamma             : *Adiabatic index*
-!   - ieos              : *1=isothermal,2=idealgas,10=MESA,12=idealplusrad,23=Tillotson*
-!   - irecomb           : *Species to include in recombination (0:H2+H+He, 1:H+He, 2:He, 3:none)*
-!   - metallicity       : *metallicity*
-!   - mu                : *mean molecular weight*
-!   - nstars            : *number of bodies to add (0-'//trim(int_to_string(size(star)))//')*
-!   - relax             : *relax bodies into equilibrium*
-!   - use_var_comp      : *Use variable composition (X, Z, mu)*
-!   - write_rho_to_file : *write density profile(s) to file*
+!   - EOSopt              : *EOS: 1=APR3,2=SLy,3=MS1,4=ENG (from Read et al 2009)*
+!   - X                   : *hydrogen mass fraction*
+!   - gamma               : *Adiabatic index*
+!   - ieos                : *1=isothermal,2=idealgas,10=MESA,12=idealplusrad,23=Tillotson*
+!   - irecomb             : *Species to include in recombination (0:H2+H+He, 1:H+He, 2:He, 3:none)*
+!   - metallicity         : *metallicity*
+!   - mu                  : *mean molecular weight*
+!   - nstars              : *number of bodies to add (0-'//trim(int_to_string(size(star)))//')*
+!   - nzones_sonic_point  : *particle spacings from injection radius to sonic point*
+!   - particle_mass       : *particle mass (e.g. 1e-10 msun)*
+!   - particles_per_shell : *number of particles per shell*
+!   - relax               : *relax bodies into equilibrium*
+!   - rfill_domain        : *outer radius of the background wind set at t=0 (e.g. 10 au, 0=none)*
+!   - use_var_comp        : *Use variable composition (X, Z, mu)*
+!   - wind_shell_spacing  : *desired ratio of shell spacing to particle spacing*
+!   - write_rho_to_file   : *write density profile(s) to file*
 !
 ! :Dependencies: centreofmass, dim, eos, eos_piecewise, extern_densprofile,
-!   infile_utils, io, mpiutils, options, part, physcon, prompting,
-!   relaxstar, setstar_utils, unifdis, units, vectorutils
+!   gravwaveutils, infile_utils, io, kernel, mpiutils, options, part,
+!   physcon, prompting, ptmass_radiation, ptmass_wind, readwrite_mesa,
+!   relaxstar, setstar_utils, unifdis, units, vectorutils, wind
 !
  use setstar_utils, only:ikepler,imesa,iaton,ibpwpoly,ipoly,iuniform,ifromfile,ievrard,&
                          need_polyk,need_mu
@@ -55,7 +61,29 @@ module setstar
     character(len=120) :: input_profile,dens_profile,compfile
     character(len=120) :: outputfilename ! outputfilename is the path to the cored profile
     character(len=2) :: label ! used to rename relax_star snapshots to relax1, relax2 etc.
+    ! wind from a point mass star (sink particle), off if mdot is zero;
+    ! two of lum, Teff and the stellar radius r are given, the third is derived
+    character(len=20) :: mdot,vwind,Rinj,lum
+    real :: Teff,Twind,alpha
+    ! rotation (equatorial velocity and spin axis), pulsation, polar jets
+    ! (half opening angle in degrees) and radial magnetic field (G) of the wind
+    character(len=20) :: veq,Ppuls,vpuls,vjet
+    real :: spin_axis(3),jet_angle,B_r
  end type star_t
+
+ ! resolution of the winds of point mass stars: the particle mass (used if no star
+ ! is made of gas particles) is set directly (iresolution=0), from the number of
+ ! particles per shell (1) or the particle spacings to the sonic point (2) of the
+ ! first star with a wind. Background shells fill the domain out to rfill_domain
+ integer, public :: iresolution = 0
+ integer, public :: particles_per_shell = 1000
+ integer, public :: nzones_sonic_point = 8
+ character(len=20), public :: particle_mass = '1.e-10 msun'
+ character(len=20), public :: rfill_domain = '0 au'
+
+ ! relax the stars made of gas into equilibrium, and write their density profiles to file
+ logical, public :: relax = .true.
+ logical, public :: write_rho_to_file = .true.
 
  public :: star_t
  public :: set_star,set_stars
@@ -63,7 +91,8 @@ module setstar
  public :: shift_star,shift_stars
  public :: write_options_star,write_options_stars
  public :: read_options_star,read_options_stars
- public :: set_stars_interactive
+ public :: set_stars_interactive,set_particle_mass_interactive
+ public :: set_sink_star_properties
  public :: ikepler,imesa,iaton,ibpwpoly,ipoly,iuniform,ifromfile,ievrard
  public :: need_polyk
 
@@ -88,6 +117,7 @@ contains
 !+
 !--------------------------------------------------------------------------
 subroutine set_defaults_star(star)
+ use setstar_utils, only:get_softened_profile_filename
  type(star_t), intent(out) :: star
 
  star%iprofile    = 2
@@ -107,10 +137,24 @@ subroutine set_defaults_star(star)
  star%isofteningopt  = 1 ! By default, specify rcore
  star%np             = 1000
  star%input_profile  = 'P12_Phantom_Profile.data'
- star%outputfilename = 'mysoftenedstar.dat'
+ star%outputfilename = get_softened_profile_filename(star%input_profile)
  star%dens_profile   = 'density.profile'
  star%compfile       = 'kepler.comp'
  star%label          = ''
+ star%mdot           = '0'
+ star%vwind          = '0'
+ star%Rinj           = '0'
+ star%lum            = '0 lsun'
+ star%Teff           = 0.
+ star%Twind          = 0.
+ star%alpha          = 0.
+ star%veq            = '0 km/s'
+ star%spin_axis      = (/0.,0.,1./)
+ star%Ppuls          = '0 days'
+ star%vpuls          = '0 km/s'
+ star%jet_angle      = 0.
+ star%vjet           = '0 km/s'
+ star%B_r            = 0.
 
 end subroutine set_defaults_star
 
@@ -200,10 +244,11 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  use centreofmass,       only:reset_centreofmass
  use dim,                only:gr,gravity,maxvxyzu,do_radiation
  use io,                 only:fatal,error,warning
- use eos,                only:eos_works_with_radiation,eos_outputs_mu,polyk_eos=>polyk
+ use eos,                only:eos_works_with_radiation,eos_outputs_mu,polyk_eos=>polyk,gmw,&
+                              X_eos=>X_in,Z_eos=>Z_in
  use setstar_utils,      only:set_stellar_core,read_star_profile,set_star_density, &
                               set_star_composition,set_star_thermalenergy,&
-                              write_kepler_comp
+                              write_kepler_comp,check_convective_stability
  use relaxstar,          only:relax_star
  use part,               only:ihsoft,igas,imu,set_particle_type,ilum
  use extern_densprofile, only:write_rhotab
@@ -232,11 +277,11 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  real,            intent(out), optional :: density_error,energy_error
  procedure(mask_prototype)      :: mask
  integer                        :: npts,ierr_relax,nerr
- integer                        :: ncols_compo,npart_old,i,iptmass_core,nptmass_old
+ integer                        :: ncols_compo,npart_old,i,iptmass_core,nptmass_old,nunstable
  real, allocatable              :: r(:),den(:),pres(:),temp(:),en(:),mtab(:),Xfrac(:),Yfrac(:),mu(:)
  real, allocatable              :: composition(:,:)
  real                           :: rmin,rhocentre,rmserr,en_err
- real                           :: mstar,omega
+ real                           :: mstar,omega,rinner
  character(len=20), allocatable :: comp_label(:)
  character(len=30)              :: lattice  ! The lattice type if stretchmap is used
  logical                        :: use_exactN,composition_exists,write_dumps
@@ -295,7 +340,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
                         npts,rmin,star%r_code,mstar,rhocentre,&
                         star%isoftcore,star%isofteningopt,star%rcore_code,star%mcore_code,&
                         star%hsoft_code,star%outputfilename,composition,&
-                        comp_label,ncols_compo)
+                        comp_label,ncols_compo,star%np,hfact)
 
  star%m_code = mstar + star%mcore_code
  !
@@ -464,6 +509,21 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  endif
 
  if (ierr_relax /= 0) call warning('setup_star','ERRORS DURING RELAXATION, SEE ABOVE!!')
+ !
+ ! check whether the thermal energy profile obtained by inverting P(rho)
+ ! with the chosen equation of state is convectively stable
+ !
+ if (id==master .and. maxvxyzu==4 .and. .not.do_radiation) then
+    ! without variable composition the equation of state uses the global composition
+    if (.not.use_var_comp) then
+       mu    = gmw
+       Xfrac = X_eos
+       Yfrac = 1. - X_eos - Z_eos
+    endif
+    call check_convective_stability(ieos,r(1:npts),den(1:npts),pres(1:npts),mu(1:npts),&
+                                    Xfrac(1:npts),Yfrac(1:npts),mtab(1:npts),star%mcore_code,&
+                                    nunstable,rinner)
+ endif
 
 end subroutine set_star
 
@@ -475,12 +535,14 @@ end subroutine set_star
 subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
                      npart,npartoftype,massoftype,hfact,&
                      xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
-                     relax,use_var_comp,write_rho_to_file,&
-                     rhozero,npart_total,mask,ierr,x0,v0)
+                     use_var_comp,rhozero,npart_total,mask,ierr,x0,v0)
  use unifdis,       only:mask_prototype
  use eos,           only:init_eos,finish_eos
  use eos_piecewise, only:init_eos_piecewise_preset
  use io,            only:error
+ use part,          only:igas
+ use gravwaveutils, only:calc_gravitwaves
+ use ptmass_radiation, only:isink_radiation
  type(star_t),    intent(inout) :: star(:)
  integer,         intent(in)    :: id,master,nstars
  integer,         intent(inout) :: npart,npartoftype(:),nptmass
@@ -488,7 +550,7 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
  real,            intent(inout) :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
  real,            intent(inout) :: massoftype(:)
  real,            intent(in)    :: hfact
- logical,         intent(in)    :: relax,use_var_comp,write_rho_to_file
+ logical,         intent(in)    :: use_var_comp
  integer,         intent(in)    :: ieos
  real,            intent(inout) :: gamma
  real,            intent(in)    :: X_in,Z_in
@@ -497,7 +559,7 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
  integer,         intent(out)   :: ierr
  real,            intent(in), optional :: x0(:,:),v0(:,:)
  procedure(mask_prototype)    :: mask
- integer  :: i
+ integer  :: i,ierr_eos
  real     :: xstar(3),vstar(3)
 
  ! initialise piecewise polytropic equation of state if piecewise polytrope used
@@ -520,12 +582,238 @@ subroutine set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,&
                      massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
                      X_in,Z_in,relax,use_var_comp,write_rho_to_file,&
                      rhozero,npart_total,mask,ierr,itype=i,x0=xstar,v0=vstar)
+       ! a point mass star is not an error: set_star has no particles to set
+       if (ierr == ierr_sink_profile) ierr = 0
+       if (ierr /= 0) exit
     endif
  enddo
 
- call finish_eos(ieos,ierr)
+ ! finish the equation of state even if a star failed, but keep the first error
+ call finish_eos(ieos,ierr_eos)
+ if (ierr == 0) ierr = ierr_eos
+ if (ierr /= 0) return
+
+ ! the wind acceleration parameter alpha needs radiation pressure from the sinks,
+ ! which also sets the wind solution used for the particle mass
+ if (any(star(1:nstars)%alpha > 0.) .and. isink_radiation == 0) then
+    isink_radiation = 1
+    if (id==master) print "(a)",' wind alpha > 0: setting isink_radiation = 1 in the .in file'
+ endif
+
+ call set_particle_mass(nstars,star,massoftype(igas),ierr)
+
+ ! calculate the gravitational wave strain from the stars by default (gw = T in the .in file)
+ if (nstars > 0) calc_gravitwaves = .true.
 
 end subroutine set_stars
+
+!--------------------------------------------------------------------------
+!+
+!  the winds of point mass stars use the mass of the gas particles,
+!  which is set here if no star is made of gas particles: directly, or
+!  from the resolution of the wind of the first star with a wind
+!+
+!--------------------------------------------------------------------------
+subroutine set_particle_mass(nstars,star,pmass,ierr)
+ use units,       only:check_and_convert
+ use part,        only:nsinkproperties
+ use wind,        only:get_wind_particle_mass
+ use ptmass_wind, only:get_wind_type
+ integer,      intent(in)    :: nstars
+ type(star_t), intent(in)    :: star(:)
+ real,         intent(inout) :: pmass
+ integer,      intent(inout) :: ierr
+ real :: xyzmh_ptmassi(nsinkproperties),rstar,mstar,rcore,mcore,hsoft,lcore,hacc
+ integer :: iref
+
+ if (.not.need_particle_mass(min(nstars,size(star)),star)) return
+ ! gas particles already set up (e.g. a disc) set the particle mass
+ if (pmass > 0.) return
+
+ if (iresolution == 0) then
+    call check_and_convert(particle_mass,'particle_mass','mass',pmass,ierr)
+    return
+ endif
+
+ ! sink particle of the first star with a wind
+ iref = first_wind(nstars,star)
+ call get_star_properties_in_code_units(star(iref),rstar,mstar,rcore,mcore,hsoft,lcore,hacc,ierr)
+ xyzmh_ptmassi = 0.
+ xyzmh_ptmassi(4) = mstar
+ call set_sink_star_properties(star(iref),hacc,xyzmh_ptmassi,ierr)
+
+ if (iresolution == 1) then
+    pmass = get_wind_particle_mass(xyzmh_ptmassi,get_wind_type(xyzmh_ptmassi),particles_per_shell,0)
+ else
+    pmass = get_wind_particle_mass(xyzmh_ptmassi,get_wind_type(xyzmh_ptmassi),0,nzones_sonic_point)
+ endif
+
+end subroutine set_particle_mass
+
+!--------------------------------------------------------------------------
+!+
+!  set the number of particles per shell of the winds of the sink
+!  particles, and the number of background shells laid down when each
+!  wind starts, once the particle mass and the sinks are set
+!+
+!--------------------------------------------------------------------------
+subroutine set_winds_resolution(xyzmh_ptmass,nptmass)
+ use units,       only:in_code_units
+ use part,        only:massoftype,igas
+ use eos,         only:gamma
+ use ptmass_wind, only:set_wind_resolution
+ real,    intent(inout) :: xyzmh_ptmass(:,:)
+ integer, intent(in)    :: nptmass
+ integer :: ierr
+
+ call set_wind_resolution(xyzmh_ptmass,nptmass,massoftype(igas),gamma,&
+                          in_code_units(rfill_domain,ierr,unit_type='length',default=0.))
+
+end subroutine set_winds_resolution
+
+!--------------------------------------------------------------------------
+!+
+!  the first star with a wind (0 if none)
+!+
+!--------------------------------------------------------------------------
+integer function first_wind(nstars,star)
+ integer,      intent(in) :: nstars
+ type(star_t), intent(in) :: star(:)
+ integer :: i
+
+ first_wind = 0
+ do i=nstars,1,-1
+    if (has_wind(star(i))) first_wind = i
+ enddo
+
+end function first_wind
+
+!--------------------------------------------------------------------------
+!+
+!  whether the particle mass must be given: if no star is made of
+!  gas particles and at least one star has a wind
+!+
+!--------------------------------------------------------------------------
+logical function need_particle_mass(nstars,star)
+ integer,      intent(in) :: nstars
+ type(star_t), intent(in) :: star(:)
+
+ need_particle_mass = .false.
+ if (nstars < 1) return
+ need_particle_mass = all(star(1:nstars)%iprofile <= 0) .and. first_wind(nstars,star) > 0
+
+end function need_particle_mass
+
+!--------------------------------------------------------------------------
+!+
+!  whether a star has a wind (mass loss rate > 0)
+!+
+!--------------------------------------------------------------------------
+logical function has_wind(star)
+ use units, only:in_code_units
+ type(star_t), intent(in) :: star
+ integer :: ierr
+
+ has_wind = in_code_units(star%mdot,ierr,unit_type='mdot',default=0.) > 0.
+
+end function has_wind
+
+!--------------------------------------------------------------------------
+!+
+!  whether the luminosity, effective temperature and radius of a point
+!  mass star are needed: for its wind, or for radiation from the sinks
+!+
+!--------------------------------------------------------------------------
+logical function needs_lum(star)
+ use ptmass_radiation, only:isink_radiation
+ type(star_t), intent(in) :: star
+
+ needs_lum = has_wind(star) .or. isink_radiation > 0
+
+end function needs_lum
+
+!--------------------------------------------------------------------------
+!+
+!  set the luminosity, effective temperature and radius of the sink
+!  particle of a point mass star (if it has a wind, or if the sinks
+!  radiate), and its wind
+!+
+!--------------------------------------------------------------------------
+subroutine set_sink_star_properties(star,hacc,xyzmh_ptmassi,ierr)
+ use part,    only:imloss,ivwind,iReff,iTeff,iTwind,ilum,iwalpha,ispinx,ispinz,&
+                   iPpuls,ivpuls,ijetang,ivjet,iBwind
+ use units,   only:check_and_convert,unit_Bfield
+ use physcon, only:deg_to_rad
+ type(star_t), intent(in)    :: star
+ real,         intent(in)    :: hacc
+ real,         intent(inout) :: xyzmh_ptmassi(:)
+ integer,      intent(inout) :: ierr
+ real :: rinj,rstar,Teff,veq
+
+ if (.not.needs_lum(star)) return
+
+ ! luminosity, effective temperature and radius of the star
+ call check_and_convert(star%lum,'luminosity','luminosity',xyzmh_ptmassi(ilum),ierr)
+ call check_and_convert(star%r,'stellar radius','length',rstar,ierr)
+ Teff = star%Teff
+ call get_lum_Teff_Rstar(xyzmh_ptmassi(ilum),Teff,rstar)
+ xyzmh_ptmassi(iTeff) = Teff
+ xyzmh_ptmassi(iReff) = rstar
+ if (.not.has_wind(star)) return
+
+ ! the wind
+ call check_and_convert(star%mdot,'mdot','mdot',xyzmh_ptmassi(imloss),ierr)
+ call check_and_convert(star%vwind,'wind velocity','velocity',xyzmh_ptmassi(ivwind),ierr)
+ xyzmh_ptmassi(iTwind)  = star%Twind
+ xyzmh_ptmassi(iwalpha) = star%alpha
+
+ ! the wind is injected at the stellar radius unless an injection radius is
+ ! given, and never inside the accretion radius
+ call check_and_convert(star%Rinj,'wind injection radius','length',rinj,ierr)
+ if (rinj <= 0.) rinj = rstar
+ xyzmh_ptmassi(iReff) = max(rinj,hacc)
+
+ ! rotation of the star
+ call check_and_convert(star%veq,'equatorial velocity','velocity',veq,ierr)
+ xyzmh_ptmassi(ispinx:ispinz) = rstar**2*veq*star%spin_axis/max(norm2(star%spin_axis),tiny(0.))
+
+ ! pulsation and polar jets
+ call check_and_convert(star%Ppuls,'pulsation period','time',xyzmh_ptmassi(iPpuls),ierr)
+ call check_and_convert(star%vpuls,'piston velocity','velocity',xyzmh_ptmassi(ivpuls),ierr)
+ xyzmh_ptmassi(ijetang) = star%jet_angle*deg_to_rad
+ call check_and_convert(star%vjet,'jet edge velocity','velocity',xyzmh_ptmassi(ivjet),ierr)
+
+ ! magnetic flux of the radial field B_r at the stellar radius
+ xyzmh_ptmassi(iBwind) = real(star%B_r/unit_Bfield)*rstar**2
+
+end subroutine set_sink_star_properties
+
+!--------------------------------------------------------------------------
+!+
+!  derive the one of luminosity, effective temperature and stellar radius
+!  (code units, K) that is zero from the other two, L = 4 pi sigma R^2 T^4.
+!  If all three are given, Teff is recomputed from L and R
+!+
+!--------------------------------------------------------------------------
+subroutine get_lum_Teff_Rstar(lum,Teff,rstar)
+ use physcon, only:pi,steboltz
+ use units,   only:unit_luminosity,udist
+ use io,      only:warning
+ real, intent(inout) :: lum,Teff,rstar
+ real :: Teff_LR
+
+ if (lum <= 0.) then
+    lum = real(4.*pi*steboltz*(rstar*udist)**2*Teff**4/unit_luminosity)
+ elseif (rstar <= 0.) then
+    if (Teff > 0.) rstar = real(sqrt(lum*unit_luminosity/(4.*pi*steboltz*Teff**4))/udist)
+ else
+    Teff_LR = real((lum*unit_luminosity/(4.*pi*steboltz*(rstar*udist)**2))**0.25)
+    if (Teff > 0. .and. abs(Teff_LR-Teff) > 1.e-3*Teff) call warning('set_star',&
+       'L /= 4*pi*sigma*R^2*T^4: Teff recomputed from L and Rstar',var='Teff',val=Teff_LR)
+    Teff = Teff_LR
+ endif
+
+end subroutine get_lum_Teff_Rstar
 
 !-----------------------------------------------------------------------
 !+
@@ -590,8 +878,9 @@ end subroutine shift_star
 !-----------------------------------------------------------------------
 subroutine shift_stars(nstar,star,x0,v0,&
                        xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,&
-                       npart,npartoftype,nptmass,corotate)
+                       npart,npartoftype,nptmass,corotate,ierr)
  use part, only:ihacc,ihsoft
+ use io,   only:error
  integer,      intent(in)    :: nstar,npart
  type(star_t), intent(in)    :: star(nstar)
  real,         intent(in)    :: x0(:,:),v0(:,:)
@@ -599,7 +888,8 @@ subroutine shift_stars(nstar,star,x0,v0,&
  real,         intent(inout) :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
  integer,      intent(inout) :: nptmass,npartoftype(:)
  logical,      intent(in), optional :: corotate
- integer :: i,ierr,ncores,nptmass_in
+ integer,      intent(out), optional :: ierr  ! non-zero if the properties of the stars could not be set
+ integer :: i,nerr,ncores,nptmass_in
  logical :: do_corotate
  real :: rstar,mstar,rcore,mcore,hsoft,lcore,hacc
 
@@ -608,7 +898,7 @@ subroutine shift_stars(nstar,star,x0,v0,&
 
  nptmass_in = nptmass
  ncores = 0
- ierr = 0
+ nerr = 0
  do i=1,nstar
     if (star(i)%iprofile > 0) then
        call shift_star(npart,npartoftype,xyzh,vxyzu,x0=x0(1:3,i),&
@@ -620,7 +910,7 @@ subroutine shift_stars(nstar,star,x0,v0,&
           vxyz_ptmass(1:3,ncores) = vxyz_ptmass(1:3,ncores) + v0(1:3,i)
        endif
     else
-       call get_star_properties_in_code_units(star(i),rstar,mstar,rcore,mcore,hsoft,lcore,hacc,ierr)
+       call get_star_properties_in_code_units(star(i),rstar,mstar,rcore,mcore,hsoft,lcore,hacc,nerr)
 
        nptmass = nptmass + 1
        xyzmh_ptmass(1:3,nptmass)    = x0(1:3,i)
@@ -628,8 +918,16 @@ subroutine shift_stars(nstar,star,x0,v0,&
        xyzmh_ptmass(ihsoft,nptmass) = hsoft
        xyzmh_ptmass(ihacc, nptmass) = hacc
        vxyz_ptmass(1:3,nptmass)     = v0(1:3,i)
+       call set_sink_star_properties(star(i),hacc,xyzmh_ptmass(:,nptmass),nerr)
     endif
  enddo
+ if (present(ierr)) ierr = nerr
+ if (nerr /= 0) then
+    call error('shift_stars','could not set the properties of the stars, see above')
+    return
+ endif
+
+ if (first_wind(nstar,star) > 0) call set_winds_resolution(xyzmh_ptmass,nptmass)
 
 end subroutine shift_stars
 
@@ -711,10 +1009,12 @@ end subroutine set_defaults_given_profile
 !-----------------------------------------------------------------------
 subroutine set_star_interactive(star)
  use prompting,     only:prompt
- use setstar_utils, only:nprofile_opts,profile_opt,need_inputprofile,need_rstar
+ use setstar_utils, only:nprofile_opts,profile_opt,need_inputprofile,need_rstar,&
+                         get_softened_profile_filename
  use units,         only:in_code_units
  type(star_t), intent(inout) :: star
  integer :: i
+ logical :: have_hints
 
  ! Select sphere & set default values
  do i = 0, nprofile_opts
@@ -746,6 +1046,8 @@ subroutine set_star_interactive(star)
 
  select case (star%iprofile)
  case(imesa,ikepler,iaton)
+    star%outputfilename = get_softened_profile_filename(star%input_profile)
+    call set_core_defaults_from_profile(star,have_hints)
     print*,'Soften the core density profile and add a sink particle core?'
     print "(3(/,a))",'0: Do not soften profile', &
                      '1: Use cubic softened density profile', &
@@ -759,6 +1061,8 @@ subroutine set_star_interactive(star)
           call prompt('Enter mass of the created sink particle core (e.g. 0.1*Msun)',star%mcore)
           call prompt('Enter softening length of the sink particle core (e.g. 0.1*Rsun)',star%hsoft)
           call prompt('Enter sink particle luminosity (e.g. 1*Lsun)',star%lcore)
+       else
+          star%mcore = '0.0'  ! no core, so discard the suggested core mass
        endif
     case(1)
        star%isinkcore = .true. ! Create sink particle core automatically
@@ -784,6 +1088,7 @@ subroutine set_star_interactive(star)
     case(2)
        star%isinkcore = .true. ! Create sink particle core automatically
        print*,'Specify core radius and initial guess for mass of sink particle core'
+       if (have_hints) print*,'(defaults are suggested from the input profile, see hints above)'
        call prompt('Enter core radius (e.g. 0.1*rsun): ',star%rcore)
        call prompt('Enter guess for core mass (e.g. 0.1*Msun): ',star%mcore)
        call prompt('Enter sink particle luminosity (e.g. 1.*lsun',star%lcore)
@@ -799,15 +1104,54 @@ end subroutine set_star_interactive
 
 !-----------------------------------------------------------------------
 !+
+!  read the input MESA profile and use it to set sensible defaults
+!  for the core softening radius, core mass and sink softening length,
+!  printing hints on how to choose these. have_hints is returned as
+!  false if no defaults could be suggested
+!+
+!-----------------------------------------------------------------------
+subroutine set_core_defaults_from_profile(star,have_hints)
+ use setstar_utils,  only:get_core_softening_hints,print_core_softening_hints
+ use readwrite_mesa, only:read_mesa
+ use eos,            only:X_in,Z_in
+ use kernel,         only:radkern,hfact_default
+ use units,          only:udist,umass
+ use io,             only:formatreal,nprocs
+ type(star_t), intent(inout) :: star
+ logical,      intent(out)   :: have_hints
+ real, allocatable :: r(:),den(:),pres(:),mtab(:),en(:),temp(:),Xfrac(:),Yfrac(:),mu(:)
+ real    :: Mstar,r_core,m_core,rcore_min,rcore_rec
+ integer :: ierr
+
+ have_hints = .false.
+ if (star%iprofile /= imesa) return
+ ! interactive setup runs only on the master rank, but read_mesa finds the
+ ! file with a collective (barrier) call, so skip the hints when running with MPI
+ if (nprocs > 1) return
+ call read_mesa(star%input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits=.true.)
+ if (ierr /= 0) return
+
+ call print_core_softening_hints(r,mtab,den,star%np,hfact_default,0.,0.)
+ call get_core_softening_hints(r,mtab,den,star%np,hfact_default,r_core,m_core,rcore_min,rcore_rec)
+ if (rcore_rec <= 0.) return  ! recommended core radius not attainable with np particles
+ ! defaults given in code units
+ star%rcore = formatreal(rcore_rec/udist,sigfigs=3)
+ star%hsoft = formatreal(rcore_rec/udist/radkern,sigfigs=3)
+ if (m_core > 0.) star%mcore = formatreal(m_core/umass,sigfigs=3)
+ have_hints = .true.
+
+end subroutine set_core_defaults_from_profile
+
+!-----------------------------------------------------------------------
+!+
 !  as above but wrapper routine for multiple stars
 !+
 !-----------------------------------------------------------------------
-subroutine set_stars_interactive(star,ieos,relax,nstar)
+subroutine set_stars_interactive(star,ieos,nstar)
  use prompting,    only:prompt
  use infile_utils, only:int_to_string
  type(star_t), intent(inout) :: star(:)
  integer,      intent(inout) :: ieos
- logical,      intent(out)   :: relax
  integer,      intent(out), optional :: nstar
  integer :: i,nstars
 
@@ -929,6 +1273,7 @@ subroutine write_options_star(star,iunit,label)
     if (hacc < tiny(hacc) .or. hsoft > 0.) then
        call write_inopt(star%hsoft,'hsoft'//trim(c),'softening radius for sink'//trim(c),iunit)
     endif
+    call write_options_wind(star,iunit,c)
  end select
 
  if (need_polyk(star%iprofile)) call write_inopt(star%polyk,'polyk'//trim(c),'polytropic constant (cs^2 if isothermal)',iunit)
@@ -949,7 +1294,7 @@ end subroutine write_options_star
 subroutine read_options_star(star,db,nerr,label)
  use infile_utils,  only:inopts,read_inopt
  use units,         only:check_and_convert
- use setstar_utils, only:need_inputprofile,need_rstar,nprofile_opts
+ use setstar_utils, only:need_inputprofile,need_rstar,nprofile_opts,get_softened_profile_filename
  type(star_t),              intent(inout) :: star
  type(inopts),              intent(inout) :: db(:)
  integer,                   intent(inout) :: nerr
@@ -992,7 +1337,10 @@ subroutine read_options_star(star,db,nerr,label)
        endif
     else
        star%isinkcore = .true.
-       call read_inopt(star%outputfilename,'outputfilename'//trim(c),db,errcount=nerr)
+       ! output filename is optional, by default profile.data -> profile-softened.data
+       star%outputfilename = get_softened_profile_filename(star%input_profile)
+       if (any(db%tag=='outputfilename'//trim(c))) &
+          call read_inopt(star%outputfilename,'outputfilename'//trim(c),db,errcount=nerr)
        if (star%isoftcore==2) then
           star%isofteningopt=3
        elseif (star%isoftcore==1) then
@@ -1023,6 +1371,7 @@ subroutine read_options_star(star,db,nerr,label)
        ! otherwise hsoft is optional
        call read_inopt(star%hsoft,'hsoft'//trim(c),db,err=ierr,default='0.0')
     endif
+    call read_options_wind(star,db,nerr,c)
  end select
 
  if (need_polyk(star%iprofile)) call read_inopt(star%polyk,'polyk'//trim(c),db,errcount=nerr)
@@ -1046,15 +1395,219 @@ end subroutine read_options_star
 
 !-----------------------------------------------------------------------
 !+
+!  write the options for the wind of a point mass star, written only
+!  for stars with a wind (mdot > 0), and its luminosity, effective
+!  temperature and radius (for its wind, or if the sinks radiate).
+!  Rotation, pulsation and jets have options only if switched on
+!+
+!-----------------------------------------------------------------------
+subroutine write_options_wind(star,iunit,c)
+ use infile_utils, only:write_inopt
+ use dim,          only:mhd
+ use units,        only:in_code_units
+ type(star_t),     intent(in) :: star
+ integer,          intent(in) :: iunit
+ character(len=*), intent(in) :: c
+ integer :: ierr
+
+ if (needs_lum(star)) then
+    call write_inopt(star%lum,'lum'//trim(c),'luminosity (e.g. 1e4 lsun, 0=from Teff and Rstar)',iunit)
+    call write_inopt(star%Teff,'Teff'//trim(c),'effective temperature (K, 0=from lum and Rstar)',iunit)
+    call write_inopt(star%r,'Rstar'//trim(c),'stellar radius (e.g. 1 au, 0=from lum and Teff)',iunit)
+ endif
+ if (.not.has_wind(star)) return
+
+ call write_inopt(star%mdot,'mdot'//trim(c),'wind mass loss rate (e.g. 1e-7 msun/yr, 0=no wind)',iunit)
+ call write_inopt(star%vwind,'vwind'//trim(c),'wind velocity (e.g. 10 km/s, 0=trans-sonic)',iunit)
+ call write_inopt(star%Rinj,'Rinj'//trim(c),'wind injection radius (e.g. 2 au, 0=Rstar)',iunit)
+ call write_inopt(star%Twind,'Twind'//trim(c),'wind temperature (K, 0=Teff)',iunit)
+ call write_inopt(star%alpha,'alpha'//trim(c),'wind acceleration parameter (0=no accel,1=no gravity)',iunit)
+
+ call write_inopt(star%veq,'veq'//trim(c),'equatorial rotation velocity (e.g. 10 km/s)',iunit)
+ if (in_code_units(star%veq,ierr,default=0.) /= 0.) then
+    call write_inopt(star%spin_axis(1),'spinx'//trim(c),'x-component of spin axis',iunit)
+    call write_inopt(star%spin_axis(2),'spiny'//trim(c),'y-component of spin axis',iunit)
+    call write_inopt(star%spin_axis(3),'spinz'//trim(c),'z-component of spin axis',iunit)
+ endif
+
+ call write_inopt(star%Ppuls,'pulsation_period'//trim(c),'pulsation period (e.g. 300 days, 0=none)',iunit)
+ if (in_code_units(star%Ppuls,ierr,default=0.) > 0.) &
+    call write_inopt(star%vpuls,'piston_velocity'//trim(c),'velocity amplitude of the pulsation (e.g. 3 km/s)',iunit)
+
+ call write_inopt(star%jet_angle,'jet_opening_angle'//trim(c),'half opening angle of polar jets (deg, 0=none)',iunit)
+ if (star%jet_angle > 0.) &
+    call write_inopt(star%vjet,'jet_edge_velocity'//trim(c),'velocity at the edge of the jets (e.g. 100 km/s)',iunit)
+
+ if (mhd) call write_inopt(star%B_r,'B_r'//trim(c),'radial magnetic field of the wind at Rstar (G)',iunit)
+
+end subroutine write_options_wind
+
+!-----------------------------------------------------------------------
+!+
+!  read the options for the wind of a point mass star, off unless the
+!  mass loss rate is given, and its luminosity, effective temperature
+!  and radius
+!+
+!-----------------------------------------------------------------------
+subroutine read_options_wind(star,db,nerr,c)
+ use infile_utils, only:inopts,read_inopt
+ use dim,          only:mhd
+ use units,        only:in_code_units,check_and_convert
+ type(star_t),     intent(inout) :: star
+ type(inopts),     intent(inout) :: db(:)
+ integer,          intent(inout) :: nerr
+ character(len=*), intent(in)    :: c
+ integer :: ngiven,ierr
+ real    :: mdot
+
+ call read_inopt(star%mdot,'mdot'//trim(c),db,errcount=nerr,default='0')
+ call check_and_convert(star%mdot,'mdot'//trim(c),'mdot',mdot,nerr)
+
+ if (needs_lum(star)) then
+    call read_inopt(star%lum,'lum'//trim(c),db,errcount=nerr,default='0')
+    call read_inopt(star%Teff,'Teff'//trim(c),db,errcount=nerr,min=0.,default=0.)
+    call read_inopt(star%r,'Rstar'//trim(c),db,errcount=nerr,default='0')
+    ngiven = count((/in_code_units(star%lum,ierr,default=0.) > 0.,star%Teff > 0.,&
+                     in_code_units(star%r,ierr,default=0.) > 0./))
+    if (ngiven < 2) then
+       print "(a)",' ERROR: two of lum'//trim(c)//', Teff'//trim(c)//' and Rstar'//trim(c)//' must be given'
+       nerr = nerr + 1
+    endif
+ endif
+ if (.not.has_wind(star)) return
+
+ call read_inopt(star%vwind,'vwind'//trim(c),db,errcount=nerr)
+ call read_inopt(star%Rinj,'Rinj'//trim(c),db,errcount=nerr,default='0')
+ call read_inopt(star%Twind,'Twind'//trim(c),db,errcount=nerr,min=0.,default=0.)
+ call read_inopt(star%alpha,'alpha'//trim(c),db,errcount=nerr,min=0.,default=0.)
+
+ call read_inopt(star%veq,'veq'//trim(c),db,errcount=nerr,default='0 km/s')
+ if (in_code_units(star%veq,ierr,default=0.) /= 0.) then
+    call read_inopt(star%spin_axis(1),'spinx'//trim(c),db,errcount=nerr,min=-1.,max=1.)
+    call read_inopt(star%spin_axis(2),'spiny'//trim(c),db,errcount=nerr,min=-1.,max=1.)
+    call read_inopt(star%spin_axis(3),'spinz'//trim(c),db,errcount=nerr,min=-1.,max=1.)
+ endif
+
+ call read_inopt(star%Ppuls,'pulsation_period'//trim(c),db,errcount=nerr,default=star%Ppuls)
+ if (in_code_units(star%Ppuls,ierr,default=0.) > 0.) &
+    call read_inopt(star%vpuls,'piston_velocity'//trim(c),db,errcount=nerr,default=star%vpuls)
+
+ call read_inopt(star%jet_angle,'jet_opening_angle'//trim(c),db,errcount=nerr,min=0.,max=90.,default=star%jet_angle)
+ if (star%jet_angle > 0.) call read_inopt(star%vjet,'jet_edge_velocity'//trim(c),db,errcount=nerr,default=star%vjet)
+
+ if (mhd) call read_inopt(star%B_r,'B_r'//trim(c),db,errcount=nerr,default=star%B_r)
+
+end subroutine read_options_wind
+
+!-----------------------------------------------------------------------
+!+
+!  write the options for the resolution of the winds, if any star has
+!  a wind. The particle mass is set here only if no star is made of gas
+!+
+!-----------------------------------------------------------------------
+subroutine write_options_winds_resolution(nstars,star,iunit)
+ use infile_utils, only:write_inopt
+ use wind,         only:wind_shell_spacing
+ integer,      intent(in) :: nstars,iunit
+ type(star_t), intent(in) :: star(:)
+
+ if (first_wind(nstars,star) == 0) return
+
+ write(iunit,"(/,a)") '# resolution of the winds'
+ if (need_particle_mass(nstars,star)) then
+    call write_inopt(iresolution,'iresolution',&
+         'particle mass from 0=particle_mass,1=particles_per_shell,2=sonic point (first wind)',iunit)
+    select case(iresolution)
+    case(1)
+       call write_inopt(particles_per_shell,'particles_per_shell','number of particles per shell',iunit)
+    case(2)
+       call write_inopt(nzones_sonic_point,'nzones_sonic_point','particle spacings from injection radius to sonic point',iunit)
+    case default
+       call write_inopt(particle_mass,'particle_mass','particle mass (e.g. 1e-10 msun)',iunit)
+    end select
+ endif
+
+ call write_inopt(wind_shell_spacing,'wind_shell_spacing','desired ratio of shell spacing to particle spacing',iunit)
+ call write_inopt(rfill_domain,'rfill_domain','outer radius of the background wind set at t=0 (e.g. 10 au, 0=none)',iunit)
+
+end subroutine write_options_winds_resolution
+
+!-----------------------------------------------------------------------
+!+
+!  read the options for the resolution of the winds
+!+
+!-----------------------------------------------------------------------
+subroutine read_options_winds_resolution(nstars,star,db,nerr)
+ use infile_utils, only:inopts,read_inopt
+ use wind,         only:wind_shell_spacing
+ use dim,          only:isothermal
+ use units,        only:in_code_units,check_and_convert
+ integer,      intent(in)    :: nstars
+ type(star_t), intent(in)    :: star(:)
+ type(inopts), intent(inout) :: db(:)
+ integer,      intent(inout) :: nerr
+ integer :: ierr
+ real    :: rfill
+
+ if (first_wind(nstars,star) == 0) return
+
+ if (need_particle_mass(nstars,star)) then
+    call read_inopt(iresolution,'iresolution',db,errcount=nerr,min=0,max=2)
+    select case(iresolution)
+    case(1)
+       call read_inopt(particles_per_shell,'particles_per_shell',db,errcount=nerr,min=1)
+    case(2)
+       call read_inopt(nzones_sonic_point,'nzones_sonic_point',db,errcount=nerr,min=1)
+       if (isothermal .or. in_code_units(star(first_wind(nstars,star))%vwind,ierr,default=1.) /= 0.) then
+          print "(a)",' ERROR: iresolution = 2 (sonic point) needs a non-isothermal, trans-sonic wind (vwind = 0)'
+          nerr = nerr + 1
+       endif
+    case default
+       call read_inopt(particle_mass,'particle_mass',db,errcount=nerr)
+    end select
+ endif
+
+ call read_inopt(wind_shell_spacing,'wind_shell_spacing',db,errcount=nerr,min=epsilon(0.))
+ call read_inopt(rfill_domain,'rfill_domain',db,errcount=nerr)
+ call check_and_convert(rfill_domain,'rfill_domain','length',rfill,nerr)
+
+end subroutine read_options_winds_resolution
+
+!-----------------------------------------------------------------------
+!+
+!  prompt for how to set the particle mass of the winds
+!+
+!-----------------------------------------------------------------------
+subroutine set_particle_mass_interactive()
+ use prompting, only:prompt
+ use dim,       only:isothermal
+
+ print "(/,a)",'Resolution of the winds'
+ print "(a)",' 0: set particle mass',' 1: set number of particles per shell (first star with a wind)'
+ if (.not.isothermal) print "(a)",' 2: set number of particle spacings between injection radius '//&
+                                  'and sonic point (trans-sonic wind)'
+ call prompt('select how to set the particle mass',iresolution,0,merge(1,2,isothermal))
+ select case(iresolution)
+ case(1)
+    call prompt('enter number of particles per shell',particles_per_shell,1)
+ case(2)
+    call prompt('enter number of particle spacings to the sonic point',nzones_sonic_point,1)
+ case default
+    call prompt('enter particle mass (e.g. 1e-10 msun)',particle_mass)
+ end select
+
+end subroutine set_particle_mass_interactive
+
+!-----------------------------------------------------------------------
+!+
 !  write_options routine that writes options for multiple stars
 !+
 !-----------------------------------------------------------------------
-subroutine write_options_stars(star,relax,write_rho_to_file,ieos,iunit,nstar)
+subroutine write_options_stars(star,ieos,iunit,nstar)
  use relaxstar,    only:write_options_relax
  use infile_utils, only:write_inopt,int_to_string
  type(star_t), intent(in) :: star(:)
  integer,      intent(in) :: ieos,iunit
- logical,      intent(in) :: relax,write_rho_to_file
  integer,      intent(in), optional :: nstar
  integer :: i,nstars
  character(len=3) :: label(size(star))
@@ -1073,6 +1626,9 @@ subroutine write_options_stars(star,relax,write_rho_to_file,ieos,iunit,nstar)
     label(i) = trim(int_to_string(i))
     call write_options_star(star(i),iunit,label=label(i))
  enddo
+
+ ! resolution of the winds
+ if (nstars > 0) call write_options_winds_resolution(nstars,star,iunit)
 
  ! write equation of state and relaxation options if any stars made of gas
  if (nstars > 0) then
@@ -1093,13 +1649,12 @@ end subroutine write_options_stars
 !  read_options routine that reads options for multiple stars
 !+
 !-----------------------------------------------------------------------
-subroutine read_options_stars(star,ieos,relax,write_rho_to_file,db,nerr,nstar)
+subroutine read_options_stars(star,ieos,db,nerr,nstar)
  use relaxstar,    only:read_options_relax
  use infile_utils, only:inopts,read_inopt,int_to_string
  type(star_t),              intent(inout) :: star(:) ! inout because can set default options manually in calling routine
  type(inopts),              intent(inout) :: db(:)
  integer,                   intent(inout) :: ieos
- logical,                   intent(out)   :: relax,write_rho_to_file
  integer,                   intent(inout) :: nerr
  integer,                   intent(out), optional :: nstar
  integer :: i,nstars
@@ -1118,6 +1673,9 @@ subroutine read_options_stars(star,ieos,relax,write_rho_to_file,db,nerr,nstar)
     label(i) = trim(int_to_string(i))
     call read_options_star(star(i),db,nerr,label=label(i))
  enddo
+
+ ! resolution of the winds
+ if (nstars > 0) call read_options_winds_resolution(nstars,star,db,nerr)
 
  ! equation of state and relaxation options if any stars made of gas
  if (nstars > 0) then

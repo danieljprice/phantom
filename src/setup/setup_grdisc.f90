@@ -34,14 +34,14 @@ module setup
 !   setstar, setunits, setup_params, timestep, units
 !
  use options,  only:alpha,ieos
- use setstar,  only:star_t
+ use setstar,  only:star_t,relax,write_rho_to_file
  use setorbit, only:orbit_t
  implicit none
  public :: setpart
 
  real,    private :: mhole,mdisc,r_in,r_out,r_ref,spin,honr,theta,p_index,q_index,accrad,gamma_ad
  integer, private :: np,nstars
- logical, private :: ismooth,relax,write_rho_to_file
+ logical, private :: ismooth
  integer, parameter :: max_stars = 10
  type(star_t), private :: star(max_stars)
  type(orbit_t), private :: orbit(max_stars)
@@ -87,7 +87,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  character(len=*), intent(in)    :: fileprefix
  integer :: ierr,nptmass_in,i
  integer(kind=8) :: npart_total
- logical :: write_profile
  real    :: cs2
  real :: xyzmh_ptmass_in(nsinkproperties,2),vxyz_ptmass_in(3,2)
 
@@ -135,6 +134,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     call set_defaults_orbit(orbit(i))
  enddo
  relax = .true.
+ write_rho_to_file = .false.
 
 !
 !-- Read runtime parameters from setup file
@@ -167,12 +167,10 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  ! either sink particles or balls of gas
  !
  if (nstars > 0) then
-    write_profile = .false.
     iexternalforce = 0
     call set_stars(id,master,nstars,star,xyzh,vxyzu,eos_vars,rad,npart,npartoftype,&
                   massoftype,hfact,xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,&
-                  X_in,Z_in,relax,use_var_comp,write_profile,&
-                  rhozero,npart_total,i_belong,ierr)
+                  X_in,Z_in,use_var_comp,rhozero,npart_total,i_belong,ierr)
     do i=1,nstars
        nptmass_in = 0
        ! place stars in orbit
@@ -276,7 +274,7 @@ subroutine write_setupfile(filename)
  call write_inopt(accrad ,'accrad' ,'accretion radius   (GM/c^2, code units)'   , iunit)
  call write_inopt(np     ,'np'     ,'number of particles in disc'               , iunit)
 
- call write_options_stars(star,relax,write_rho_to_file,ieos,iunit,nstar=nstars)
+ call write_options_stars(star,ieos,iunit,nstar=nstars)
  do i=1,nstars
     call write_options_orbit(orbit(i),iunit,label=achar(i+48))
  enddo
@@ -319,7 +317,7 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(gamma_ad,'gamma' ,db,min=1.,errcount=nerr)
  call read_inopt(accrad ,'accrad' ,db,min=0.,errcount=nerr)
  call read_inopt(np     ,'np   '  ,db,min=0 ,errcount=nerr)
- call read_options_stars(star,ieos,relax,write_rho_to_file,db,nerr,nstars)
+ call read_options_stars(star,ieos,db,nerr,nstars)
  do i=1,nstars
     mstar = in_code_units(star(i)%m,ierr,unit_type='mass')
     call read_options_orbit(orbit(i),mhole*solarm/umass,mstar,db,nerr,label=achar(i+48))

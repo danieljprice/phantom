@@ -4,141 +4,164 @@
 ! See LICENCE file for usage and distribution conditions                   !
 ! http://phantomsph.github.io/                                             !
 !--------------------------------------------------------------------------!
-module inject
+module ptmass_wind
 !
-! Handles wind particle injection
+! Winds from sink particles: any sink particle with a mass loss rate
+! emits a wind, injected as shells of particles. The wind of each sink
+! is set by the sink properties (mass loss rate, velocity, temperature,
+! injection radius, pulsation, jets, magnetic field), so there are no
+! runtime options.
 !
 ! :References: None
 !
-! :Owner: Lionel Siess
+! :Owner: Daniel Price
 !
-! :Runtime parameters:
-!   - B_r                : *radial magnetic field strength (G)*
-!   - iboundary_spheres  : *number of boundary spheres (integer)*
-!   - jet_edge_velocity  : *velocity at the edge of the jet (km/s, only for sink1)*
-!   - jet_opening_angle  : *half opening angle of the jet (degree)*
-!   - outer_boundary     : *delete gas particles outside this radius (au)*
-!   - piston_velocity    : *velocity amplitude of the pulsation (km/s)*
-!   - pulsation_period   : *stellar pulsation period (days)*
-!   - rfill_domain       : *outer radius of the background density profile*
-!   - wind_shell_spacing : *desired ratio of sphere spacing to particle spacing*
-!   - wind_type          : *wind type 0=std, 1=transonic, 2=pulsation, 3=jets*
+! :Runtime parameters: None
 !
-! :Dependencies: dim, dust_formation, eos, infile_utils, injectutils, io,
-!   mpiutils, options, orbits, part, partinject, physcon, ptmass_radiation,
-!   timestep, units, wind
+! :Dependencies: allocutils, dim, dust_formation, eos, infile_utils,
+!   injectutils, io, mpiutils, options, orbits, part, partinject, physcon,
+!   ptmass_radiation, timestep, units, vectorutils, wind
 !
  use dim, only:isothermal,mhd,maxptmass
- use wind, only:rfill_domain_au,wind_shell_spacing
 
  implicit none
- character(len=*), parameter, public :: inject_type = 'wind'
 
- public :: init_inject,inject_particles,write_options_inject,read_options_inject,print_old_wind_options,&
-      set_default_options_inject,update_injected_par,print_wind_resolution
+ public :: init_ptmass_wind,inject_winds,set_wind_resolution,get_wind_type
+ public :: stop_if_old_wind_options
 
  private
-!
-!--runtime settings for this module
-!
-! Read from input file
- integer :: wind_type = 0
- integer :: iboundary_spheres = 5
- integer :: nfill_domain(maxptmass) = 0  ! number of background shells of each sink
- real :: outer_boundary_au = 30.
- real :: pulsation_period
- real :: pulsation_period_days = 0.
- real :: piston_velocity_km_s = 0.
- real :: dtpulsation = huge(0.)
- real :: jet_edge_velocity = 0.
- real :: jet_opening_angle = 0.
- real :: jet_opening_angle_degree = 0.
- real :: B_r = 0.
 
-! global variables
- real :: omega_puls,deltaR_puls,piston_velocity !pulsations
- integer :: nwrite
-
- logical :: pulsating_wind
- character(len=*), parameter :: label = 'inject_wind'
+ ! number of shells of boundary particles emitted by each sink
+ integer, parameter, public :: iboundary_spheres = 5
  ! fewest particles per shell for the wind to be resolved azimuthally (icosahedron)
  integer, parameter :: min_particles_per_shell = 12
+
+ integer :: nfill_domain(maxptmass) = 0  ! number of background shells of each sink
+ real    :: vinject(maxptmass) = 0.      ! injection velocity of each sink (code units)
+
+ character(len=*), parameter :: label = 'ptmass_wind'
 
 contains
 
 !-----------------------------------------------------------------------
 !+
-!  Initialize reusable variables
+!  wind type of a sink: trans-sonic (1) if no wind velocity is given,
+!  in which case the velocity is found from the 1D wind solution
 !+
 !-----------------------------------------------------------------------
-subroutine init_inject(ierr)
- use options,           only:icooling,ieos
- use io,                only:fatal,warning
- use orbits,            only:get_eccentricity_vector,get_orbital_period
- use wind,              only:wind_params,get_params_from_sink,solve_wind
- use physcon,           only:mass_proton_cgs,kboltz,km
- use eos,               only:gmw,polyk
- use units,             only:unit_velocity,udist,get_nearest_unit
- use part,              only:xyzmh_ptmass,vxyz_ptmass,imloss,iReff,ivwind,iTwind,nptmass,&
-                              massoftype,igas,iboundary
- use injectutils,       only:init_jets
+integer function get_wind_type(xyzmh_ptmassi) result(wind_type)
+ use part, only:ivwind
+ real, intent(in) :: xyzmh_ptmassi(:)
 
+ wind_type = 0
+ if (xyzmh_ptmassi(ivwind) <= 0.) wind_type = 1
+
+end function get_wind_type
+
+!-----------------------------------------------------------------------
+!+
+!  whether the wind of a sink pulsates
+!+
+!-----------------------------------------------------------------------
+logical function is_pulsating(xyzmh_ptmassi)
+ use part, only:iPpuls,ivpuls
+ real, intent(in) :: xyzmh_ptmassi(:)
+
+ is_pulsating = xyzmh_ptmassi(iPpuls) > 0. .and. xyzmh_ptmassi(ivpuls) > 0.
+
+end function is_pulsating
+
+!-----------------------------------------------------------------------
+!+
+!  temperature of an isothermal wind, set by polyk
+!+
+!-----------------------------------------------------------------------
+real function get_isothermal_temperature() result(temperature)
+ use physcon, only:mass_proton_cgs,kboltz
+ use eos,     only:gmw,polyk
+ use units,   only:unit_velocity
+
+ temperature = real(polyk * mass_proton_cgs/kboltz * unit_velocity**2*gmw)
+
+end function get_isothermal_temperature
+
+!-----------------------------------------------------------------------
+!+
+!  Initialise the winds from all sinks with a mass loss rate,
+!  computing the 1D wind profile of each sink
+!+
+!-----------------------------------------------------------------------
+subroutine init_ptmass_wind(ierr)
+ use options,     only:ieos
+ use io,          only:fatal,warning
+ use orbits,      only:get_eccentricity_vector,get_orbital_period
+ use wind,        only:wind_params,get_params_from_sink,solve_wind
+ use physcon,     only:km
+ use units,       only:unit_velocity,get_nearest_unit
+ use part,        only:xyzmh_ptmass,vxyz_ptmass,imloss,iTwind,nptmass,iwshell,&
+                       massoftype,igas,iboundary,use_winds,sinks_have_winds,iseed_sink
+ use dim,         only:maxp
+ use allocutils,  only:allocate_array
  integer, intent(out) :: ierr
  integer :: isink
  real :: time_between_spheres,d_part
  real :: tcross,rsonic,tsonic,tfill,tboundary,mu,wind_temperature
  real :: dx(3),dv(3),ecc(3)
- type(wind_params) :: params !reset wind temperature if init_muGamma
+ type(wind_params) :: params
 
- ! polar jets from sink 1
- if (wind_type == 3) call init_jets(jet_edge_velocity,jet_opening_angle)
-
- if (icooling > 0) nwrite = nwrite+1
  ierr = 0
- nfill_domain = 0
+ use_winds = sinks_have_winds(nptmass,xyzmh_ptmass)
+ if (.not.use_winds) return
 
- pulsating_wind = (pulsation_period_days > 0.) .and. (piston_velocity_km_s > 0.)
- if (ieos == 6) call fatal(label,'cannot use ieos=6 with pulsation')
+ ! particles record the sink that emitted them (memory may have been
+ ! allocated before the winds were set, e.g. in phantomsetup or the tests)
+ if (size(iseed_sink) < maxp) then
+    if (allocated(iseed_sink)) deallocate(iseed_sink)
+    call allocate_array('iseed_sink',iseed_sink,maxp)
+    iseed_sink = 0
+ endif
 
- if (isothermal) wind_temperature = polyk * mass_proton_cgs/kboltz * unit_velocity**2*gmw
-
- call init_pulsating_wind(pulsating_wind)
+ wind_temperature = 0.
+ if (isothermal) wind_temperature = get_isothermal_temperature()
 
  ! the particle mass is set in the setup and is never changed here
  massoftype(iboundary) = massoftype(igas)
+ nfill_domain = 0
+ vinject = 0.
 
  write(*,'(/,70("-"))')
  do isink = 1, nptmass
+    if (xyzmh_ptmass(imloss,isink) <= 0.) cycle
+    if ((ieos == 6 .or. ieos == 13) .and. is_pulsating(xyzmh_ptmass(:,isink))) &
+       call fatal(label,'cannot use a locally isothermal ieos (6 or 13) with pulsation')
+    rsonic = 0.; tsonic = 0.; tboundary = 0.; tcross = 0.; tfill = 0.
 
-    ! skip sink if no mass loss
-    if (abs(xyzmh_ptmass(imloss,isink)) < tiny(0.)) cycle
-
-    call get_params_from_sink(xyzmh_ptmass(:,isink),wind_type,params)
+    call get_params_from_sink(xyzmh_ptmass(:,isink),get_wind_type(xyzmh_ptmass(:,isink)),params)
     ! isothermal: the wind is at the input temperature set by polyk, not Teff
     if (isothermal) params%Twind = wind_temperature
+    if (.not.is_pulsating(xyzmh_ptmass(:,isink))) &
+       call solve_wind(xyzmh_ptmass(:,isink),get_wind_type(xyzmh_ptmass(:,isink)),params,rsonic,tsonic)
 
-    !implement background spheres starting from the smallest radius if pulsating
-    !params%Rinject = min(params%Rinject,(xyzmh_ptmass(iReff,isink)-deltaR_puls)*udist)
-    if (.not.pulsating_wind) call solve_wind(xyzmh_ptmass(:,isink),wind_type,params,rsonic,tsonic)
-
-    if (xyzmh_ptmass(ivwind,isink) <= 0.) xyzmh_ptmass(ivwind,isink) = params%vwind/unit_velocity
+    ! the injection velocity of a trans-sonic wind is found from the 1D solution
+    ! and is not stored on the sink, so that it is solved for again on a restart
+    vinject(isink) = real(params%vwind/unit_velocity)
     if (xyzmh_ptmass(iTwind,isink) <= 0.) xyzmh_ptmass(iTwind,isink) = params%Twind
-    xyzmh_ptmass(iReff,isink) = params%Rinject/udist
 
     call init_sink_resolution(isink,time_between_spheres,d_part)
 
+    ! number of background shells laid down when the sink starts emitting
+    ! (stored by the setup as minus the shell counter)
+    nfill_domain(isink) = max(0,-nint(xyzmh_ptmass(iwshell,isink)))
+
     ! compute 1D wind profile to get tcross & save 1D profile
-    if (.not. pulsating_wind .or. rfill_domain_au > 0.) then
-       call set_1D_wind_profile(params,isink,d_part,time_between_spheres,tboundary,tcross,tfill)
+    if (.not.is_pulsating(xyzmh_ptmass(:,isink)) .or. nfill_domain(isink) > 0) then
+       call set_1D_wind_profile(params,isink,time_between_spheres,tboundary,tcross,tfill)
     endif
-
-! logging
-    if (xyzmh_ptmass(imloss,isink) > 0.) &
-       call logging(params,isink,time_between_spheres,d_part,rsonic,tsonic,tboundary,tcross,tfill)
-
+    call logging(params,isink,time_between_spheres,d_part,rsonic,tsonic,tboundary,tcross,tfill)
  enddo
  if (count(nfill_domain(1:nptmass) > 0) > 1) call warning(label,&
-    'background shells of several sinks may overlap: reduce rfill_domain if so')
+    'background shells of several sinks may overlap: reduce rfill if so')
+ call check_memory_for_winds(xyzmh_ptmass,nptmass)
 
  if (nptmass == 2) then
     ! period from the relative position and velocity, valid at any orbital phase
@@ -152,38 +175,74 @@ subroutine init_inject(ierr)
     print *,'orbital speed sink 2 (km/s)  = ',sqrt(dot_product(vxyz_ptmass(1:3,2),vxyz_ptmass(1:3,2)))*unit_velocity/km
  endif
 
-end subroutine init_inject
+end subroutine init_ptmass_wind
+
+!-----------------------------------------------------------------------
+!+
+!  stop if there is no memory for the particles emitted when the winds
+!  start (boundary and background shells), since memory cannot be
+!  increased once the particles are allocated
+!+
+!-----------------------------------------------------------------------
+subroutine check_memory_for_winds(xyzmh_ptmass,nptmass)
+ use io,   only:fatal,error,nprocs
+ use dim,  only:maxp
+ use part, only:npart,imloss,ieject,iwshell
+ real,    intent(in) :: xyzmh_ptmass(:,:)
+ integer, intent(in) :: nptmass
+ integer :: isink,nshells
+ integer(kind=8) :: nneeded
+
+ nneeded = npart
+ do isink=1,nptmass
+    if (xyzmh_ptmass(imloss,isink) <= 0. .or. nint(xyzmh_ptmass(iwshell,isink)) > 0) cycle
+    ! the shells are shared between the MPI tasks (see emit_shells)
+    nshells = (iboundary_spheres + nfill_domain(isink) + nprocs - 1)/nprocs
+    nneeded = nneeded + nshells*nint(xyzmh_ptmass(ieject,isink),kind=8)
+ enddo
+ if (nneeded >= maxp) then
+    call error(label,'not enough memory for the wind particles',var='maxp',ival=maxp)
+    call fatal(label,'rerun with --maxp=N where N is larger than the number of particles expected')
+ endif
+
+end subroutine check_memory_for_winds
 
 !-----------------------------------------------------------------------
 !+
 !  number of particles per shell (not rounded) needed for the shell
-!  spacing to be wind_shell_spacing times the particle spacing on the shell
+!  spacing to be wind_shell_spacing times the particle spacing on the
+!  shell, for a wind injected with velocity vwind
 !+
 !-----------------------------------------------------------------------
-real function get_particles_per_shell(xyzmh_ptmassi,pmass) result(res)
+real function get_particles_per_shell(xyzmh_ptmassi,pmass,vwind) result(res)
  use physcon, only:pi
- use part,    only:iReff,imloss,ivwind
- real, intent(in) :: xyzmh_ptmassi(:),pmass
+ use part,    only:iReff,imloss
+ use wind,    only:wind_shell_spacing
+ real, intent(in) :: xyzmh_ptmassi(:),pmass,vwind
 
  ! sqrt(4 pi) factor from the neighbour distance on Fibonacci spheres
  res = (sqrt(4.*pi)*wind_shell_spacing*xyzmh_ptmassi(iReff)*xyzmh_ptmassi(imloss)/&
-       (xyzmh_ptmassi(ivwind)*pmass))**(2./3.)
+       (vwind*pmass))**(2./3.)
 
 end function get_particles_per_shell
 
 !-----------------------------------------------------------------------
 !+
-!  print the resolution that a given particle mass gives for each
-!  wind-emitting sink, so the choice of particle mass can be checked
+!  set the number of particles per shell of each wind-emitting sink
+!  from the particle mass (called from the setup), printing the
+!  resolution so that the choice of particle mass can be checked.
+!  If rfill > 0, the number of background shells that fill the domain
+!  out to rfill when the sink starts emitting is also set
 !+
 !-----------------------------------------------------------------------
-subroutine print_wind_resolution(xyzmh_ptmass,nptmass,pmass,gamma)
+subroutine set_wind_resolution(xyzmh_ptmass,nptmass,pmass,gamma,rfill)
  use physcon, only:solarm
  use units,   only:umass,udist,unit_velocity
- use part,    only:imloss
- use wind,    only:wind_params,get_wind_solution
- real,    intent(in) :: xyzmh_ptmass(:,:),pmass,gamma
- integer, intent(in) :: nptmass
+ use part,    only:imloss,ivwind,ieject,iwshell
+ use wind,    only:wind_params,get_wind_solution,wind_shell_spacing
+ real,    intent(inout) :: xyzmh_ptmass(:,:)
+ real,    intent(in)    :: pmass,gamma,rfill
+ integer, intent(in)    :: nptmass
  type(wind_params) :: params
  real :: xyzmh(size(xyzmh_ptmass,1)),rsonic,res,dshell
  integer :: isink,nshell
@@ -191,23 +250,26 @@ subroutine print_wind_resolution(xyzmh_ptmass,nptmass,pmass,gamma)
  print "(/,a,es10.3,a)",' particle mass = ',pmass*umass/solarm,' Msun'
  do isink=1,nptmass
     if (xyzmh_ptmass(imloss,isink) <= 0.) cycle
-    call get_wind_solution(xyzmh_ptmass(:,isink),wind_type,xyzmh,params,rsonic)
-    res    = get_particles_per_shell(xyzmh,pmass)
+    call get_wind_solution(xyzmh_ptmass(:,isink),get_wind_type(xyzmh_ptmass(:,isink)),xyzmh,params,rsonic)
+    res    = get_particles_per_shell(xyzmh,pmass,xyzmh(ivwind))
     nshell = max(1,nint(res))
+    xyzmh_ptmass(ieject,isink) = nshell
     print "(a,i2,a,i8,a,f6.3)",' sink ',isink,': particles per shell = ',nshell,&
           ', shell spacing / particle spacing = ',wind_shell_spacing*(nshell/res)**1.5
     call check_particles_per_shell(nshell)
     call check_wind_unbound(isink,params,gamma)
-    if (wind_type == 1) then
+    if (get_wind_type(xyzmh_ptmass(:,isink)) == 1) then
        ! distance between shells at injection is v*dt = v*m*N/Mdot
        dshell = real(params%vwind/unit_velocity)*pmass*nshell/xyzmh(imloss)
        print "(a,f8.2)",'         shells between injection radius and sonic point = ',&
              (rsonic-params%Rinject)/udist/dshell
     endif
+    ! stored as minus the shell counter until the sink starts emitting
+    xyzmh_ptmass(iwshell,isink) = -get_nfill(xyzmh_ptmass(:,isink),isink,rfill,pmass*nshell/xyzmh_ptmass(imloss,isink))
  enddo
  print "(a)"
 
-end subroutine print_wind_resolution
+end subroutine set_wind_resolution
 
 !-----------------------------------------------------------------------
 !+
@@ -263,7 +325,8 @@ end subroutine check_wind_unbound
 
 !-----------------------------------------------------------------------
 !+
-!  set the number of particles per shell for a wind-emitting sink.
+!  set the number of particles per shell for a wind-emitting sink,
+!  unless already set (by the setup, or in the dump file).
 !  The mass loss rate and particle mass are inputs and are not changed:
 !  rounding to an integer number of particles per shell instead changes
 !  the spacing between shells slightly
@@ -278,8 +341,10 @@ subroutine init_sink_resolution(isink,time_between_spheres,d_part)
  real,    intent(out) :: time_between_spheres,d_part
  real :: res
 
- res = get_particles_per_shell(xyzmh_ptmass(:,isink),massoftype(igas))
- xyzmh_ptmass(ieject,isink) = max(1,nint(res))
+ if (xyzmh_ptmass(ieject,isink) < 1.) then
+    res = get_particles_per_shell(xyzmh_ptmass(:,isink),massoftype(igas),vinject(isink))
+    xyzmh_ptmass(ieject,isink) = max(1,nint(res))
+ endif
  d_part = get_neighb_distance(nint(xyzmh_ptmass(ieject,isink)))
  print"(/,' number of particles per sphere for sink',i2,' = ',i7)",isink,nint(xyzmh_ptmass(ieject,isink))
  call check_particles_per_shell(nint(xyzmh_ptmass(ieject,isink)))
@@ -305,7 +370,7 @@ subroutine logging(params,isink,time_between_spheres,neighbour_distance,&
  use units,             only:udist,unit_velocity,utime
  use timestep,          only:dtmax
  use wind,              only:wind_params
- use part,              only:massoftype,igas,xyzmh_ptmass,iReff,ivwind,&
+ use part,              only:massoftype,igas,xyzmh_ptmass,iReff,iPpuls,&
                              ispinx,ispinz,ieject,iwalpha
 
  integer,           intent(in) :: isink
@@ -313,7 +378,7 @@ subroutine logging(params,isink,time_between_spheres,neighbour_distance,&
  real,              intent(in) :: time_between_spheres,neighbour_distance
  real,              intent(in), optional :: rsonic,tsonic,tboundary,tcross,tfill
  logical :: lsonic
- real :: vesc,wind_rotation_speed,rotation_speed_crit,dshell,nshells_sonic
+ real :: vesc,wind_rotation_speed,rotation_speed_crit,dshell,nshells_sonic,pulsation_period
 
  if (.not.present(rsonic)) then
     lsonic = .false.
@@ -322,34 +387,32 @@ subroutine logging(params,isink,time_between_spheres,neighbour_distance,&
  endif
 
  vesc = sqrt(2.*Gg*params%Mstar*(1.-xyzmh_ptmass(iwalpha,isink))/params%Rstar)
- ! distance between injected shells (code units); this differs slightly from
- ! the requested wind_shell_spacing because of the integer number of particles per shell
+ ! distance between injected shells (code units)
  dshell = time_between_spheres*real(params%vwind/unit_velocity)
- write (*,'(/,2(3x,A,es11.4))')&
+ write (*,'(/,2(3x,a,es11.4))')&
       'mass_of_particles       : ',massoftype(igas),&
       'time_between_spheres    : ',time_between_spheres,&
       'wind velocity (km/s)    : ',params%vwind/km
- write (*,'(2(3x,A,es11.4),3x,A,i7)') &
-      'shell spacing requested : ',wind_shell_spacing,&
+ write (*,'(1(3x,a,es11.4),3x,a,i7)') &
       'shell spacing actual    : ',dshell/(neighbour_distance*xyzmh_ptmass(iReff,isink)),&
       'particles per sphere    : ',nint(xyzmh_ptmass(ieject,isink))
- write (*,'(2(3x,A,es11.4))') &
+ write (*,'(2(3x,a,es11.4))') &
       'dist between spheres    : ',dshell
- write (*,'(3(3x,A,es11.4))') &
+ write (*,'(3(3x,a,es11.4))') &
       'wind_temperature        : ',params%Twind,&
       'injection_radius   (au) : ',params%rinject/au
- write (*,'(2(3x,A,es11.4))') &
+ write (*,'(2(3x,a,es11.4))') &
       'stellar_radius     (au) : ',params%Rstar/au, &
       'rho_ini           (cgs) : ',params%Mdot/(4.*pi*params%rinject**2*params%vwind)
  if (present(tcross)) then
-    write (*,'(3(3x,A,es11.4))') &
+    write (*,'(3(3x,a,es11.4))') &
       'crossing time      (cu) : ',tcross,&
       'filling time       (cu) : ',tfill/utime,&
       'boundary time      (cu) : ',tboundary
  endif
 
- if (wind_type == 1 .and. present(rsonic)) then
-    write (*,'(3(3x,A,es11.4),3x,A,i5)') &
+ if (get_wind_type(xyzmh_ptmass(:,isink)) == 1 .and. present(rsonic)) then
+    write (*,'(3(3x,a,es11.4),3x,a,i5)') &
          'distance to sonic point : ',(rsonic-params%rinject)/udist, &
          'sonic radius            : ',rsonic/udist, &
          'time_to_sonic_point     : ',tsonic/utime, &
@@ -358,16 +421,17 @@ subroutine logging(params,isink,time_between_spheres,neighbour_distance,&
  wind_rotation_speed = sqrt(sum(xyzmh_ptmass(ispinx:ispinz,isink)**2))/xyzmh_ptmass(iReff,isink)**2
  rotation_speed_crit = sqrt(xyzmh_ptmass(4,isink)/xyzmh_ptmass(iReff,isink))
  if (wind_rotation_speed > 1e-20) then
-    write (*,'(4(3x,A,es11.4))') &
+    write (*,'(4(3x,a,es11.4))') &
          'rotation speed (km/s)      = ',wind_rotation_speed*unit_velocity/km,&
          'break-up velocity (km/s)   = ',rotation_speed_crit*unit_velocity/km,&
          'rotation_vel/critical_vel  = ',wind_rotation_speed/rotation_speed_crit,&
-         'rotation_vel/vinject       = ',wind_rotation_speed/xyzmh_ptmass(ivwind,isink)
+         'rotation_vel/vinject       = ',wind_rotation_speed/vinject(isink)
     if (wind_rotation_speed/rotation_speed_crit > 1.) then
        print*,'CAREFUL : rotation velocity exceeding equatorial break-up velocity'
     endif
  endif
- if (pulsating_wind) then
+ if (is_pulsating(xyzmh_ptmass(:,isink))) then
+    pulsation_period = xyzmh_ptmass(iPpuls,isink)
     print*,'number of ejected shells per pulsation period (should at least be > 10) ',pulsation_period/time_between_spheres
     print*,'pulsation period in code units = ',pulsation_period
     !sanity checks
@@ -400,16 +464,18 @@ end subroutine logging
 !  particles do not need to be stored in any particular order: their
 !  shell (and hence their age) is found from their distance to the sink,
 !  so this works with MPI and when particles are deleted or reordered.
+!
+!  Dead particles are deleted here, so npart_old is reset: winds must be
+!  injected before any other particles are injected in the same step
 !+
 !-----------------------------------------------------------------------
-subroutine inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,&
-                            npart,npart_old,npartoftype,dtinject)
+subroutine inject_winds(time,dtlast,xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,&
+                        npart,npart_old,npartoftype,dtinject)
  use io,       only:iverbose,id,master
- use part,     only:massoftype,igas,iboundary,nptmass,imloss,ieject,iwshell
+ use part,     only:massoftype,igas,iboundary,nptmass,imloss,ieject,iwshell,iPpuls
  use mpiutils, only:reduceall_mpi
  real,    intent(in)    :: time, dtlast
  real,    intent(inout) :: xyzh(:,:), vxyzu(:,:)
- real,    intent(in)    :: rho(:)
  real,    intent(inout) :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
  integer, intent(inout) :: npart, npart_old
  integer, intent(inout) :: npartoftype(:)
@@ -419,9 +485,9 @@ subroutine inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,
 
  dtinject = huge(dtinject)
  !
- ! delete particles that leave the domain
+ ! delete dead particles (accreted, or outside rkill)
  !
- if (dtlast > 0.) call delete_escaped_particles(time,xyzmh_ptmass,nptmass,npart,npart_old)
+ if (dtlast > 0.) call delete_dead_wind_particles(time,xyzmh_ptmass,nptmass,npart,npart_old)
  nboundary = int(reduceall_mpi('+',npartoftype(iboundary)))
 
  do isink = 1,nptmass
@@ -440,16 +506,19 @@ subroutine inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,
     if (iverbose > 0 .and. id==master .and. ishell_last >= ishell_first) &
        print "(a,i0,a,i0,a,i0)",' sink ',isink,': emitted shells ',ishell_first,' to ',ishell_last
     xyzmh_ptmass(iwshell,isink) = ishell_last + 1
-    if (pulsating_wind) xyzmh_ptmass(5,isink) = get_inner_radius(xyzmh_ptmass(:,isink),time)
     !
     ! timestep constraint to ensure that the time between shell
-    ! emissions is adequately resolved
+    ! emissions (and the pulsation, if any) is adequately resolved
     !
-    dtinject = min(0.2*dt_shell,dtpulsation,dtinject)
+    dtinject = min(0.2*dt_shell,dtinject)
+    if (is_pulsating(xyzmh_ptmass(:,isink))) then
+       xyzmh_ptmass(5,isink) = get_inner_radius(xyzmh_ptmass(:,isink),time)
+       dtinject = min(xyzmh_ptmass(iPpuls,isink)/50.,dtinject)
+    endif
  enddo
  if (time <= 0.) dtinject = 0.01*dtinject
 
-end subroutine inject_particles
+end subroutine inject_winds
 
 !-----------------------------------------------------------------------
 !+
@@ -457,18 +526,17 @@ end subroutine inject_particles
 !+
 !-----------------------------------------------------------------------
 logical function is_wind_sink(xyzmh_ptmassi)
- use part, only:imloss,ivwind,ieject
+ use part, only:imloss,ieject
  real, intent(in) :: xyzmh_ptmassi(:)
 
- is_wind_sink = xyzmh_ptmassi(imloss) > 0. .and. abs(xyzmh_ptmassi(ivwind)) > tiny(0.) &
-                .and. xyzmh_ptmassi(ieject) >= 1.
+ is_wind_sink = xyzmh_ptmassi(imloss) > 0. .and. xyzmh_ptmassi(ieject) >= 1.
 
 end function is_wind_sink
 
 !-----------------------------------------------------------------------
 !+
 !  number of the first shell to emit, given the number of the next
-!  shell stored on the sink (0 if this sink has not emitted any shell)
+!  shell stored on the sink (<= 0 if this sink has not emitted any shell)
 !  and the number of the last shell due at the current time:
 !
 !  - on a new calculation (at t=0, with no boundary particles), the
@@ -484,7 +552,7 @@ integer function get_first_new_shell(isink,ishell_next,ishell_last,nboundary,tim
  real,    intent(in) :: time,dtlast
  integer :: nnew
 
- if (ishell_next == 0) then
+ if (ishell_next <= 0) then
     if (nboundary > 0 .or. time > 0.) then
        ishell_first = ishell_last + 1
        call warning(label,'number of wind shells not in dump: keeping the existing particles',ival=isink)
@@ -518,8 +586,8 @@ end function get_first_new_shell
 subroutine emit_shells(isink,ishell_first,ishell_last,time,dt_shell,xyzmh_ptmass,vxyz_ptmass,&
                        npart,npartoftype,xyzh,vxyzu)
  use io,          only:id,nprocs
- use part,        only:massoftype,igas,iboundary,ieject
- use injectutils, only:get_shell_rotation,get_shell_direction,jets
+ use part,        only:massoftype,igas,iboundary,ieject,ijetang
+ use injectutils, only:get_shell_rotation,get_shell_direction
  integer, intent(in)    :: isink,ishell_first,ishell_last
  real,    intent(in)    :: time,dt_shell
  real,    intent(inout) :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
@@ -530,7 +598,7 @@ subroutine emit_shells(isink,ishell_first,ishell_last,time,dt_shell,xyzmh_ptmass
  logical :: jets_on
 
  nps = nint(xyzmh_ptmass(ieject,isink))
- jets_on = (jets .and. isink == 1)
+ jets_on = (xyzmh_ptmass(ijetang,isink) > 0.)
  do ishell=ishell_first,ishell_last
     age = time - ishell*dt_shell
     itype = iboundary
@@ -599,10 +667,10 @@ end subroutine update_boundary_shells
 !+
 !-----------------------------------------------------------------------
 subroutine set_wind_particle(i,itype,isink,dir,age,xyzmh_ptmassi,vxyz_ptmassi,npart,npartoftype,xyzh,vxyzu)
- use part,             only:massoftype,igas,hn,n_nucleation,iReff,ispinx,ispinz,ivwind,iTeff,&
-                            dust_temp,Bevol,Bxyz,rho
+ use part,             only:massoftype,igas,hn,n_nucleation,iReff,ispinx,ispinz,iTeff,&
+                            ijetang,ivjet,ivwind,dust_temp,Bevol,Bxyz,rho
  use partinject,       only:add_or_update_particle
- use injectutils,      only:get_wind_velocity,jets
+ use injectutils,      only:get_wind_velocity
  use wind,             only:interp_wind_profile
  use dust_formation,   only:idust_opacity
  use ptmass_radiation, only:isink_radiation
@@ -610,15 +678,23 @@ subroutine set_wind_particle(i,itype,isink,dir,age,xyzmh_ptmassi,vxyz_ptmassi,np
  real,    intent(in)    :: dir(3),age,xyzmh_ptmassi(:),vxyz_ptmassi(:)
  integer, intent(inout) :: npart,npartoftype(:)
  real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
- real :: r,v,u,rhoi,h,xyz(3),vxyz(3),JKmuS(n_nucleation)
+ real :: r,v,u,rhoi,h,dx(3),dv(3),xyz(3),vxyz(3),JKmuS(n_nucleation),vterminal
 
  call interp_wind_profile(isink,age,r,v,u,rhoi,JKmuS)
+
+ ! terminal speed of the wind (used on the axis of jets): the speed given on
+ ! the sink, which can differ from the injection speed (isink_radiation = 4),
+ ! or the injection speed of a trans-sonic wind
+ vterminal = xyzmh_ptmassi(ivwind)
+ if (vterminal <= 0.) vterminal = vinject(isink)
+
+ ! position and velocity relative to the sink
  call get_wind_velocity(dir,r,v,xyzmh_ptmassi(iReff),xyzmh_ptmassi(4),xyzmh_ptmassi(ispinx:ispinz),&
-                        xyzmh_ptmassi(ivwind),(jets .and. isink == 1),xyz,vxyz)
+                        vterminal,xyzmh_ptmassi(ijetang),xyzmh_ptmassi(ivjet),dx,dv)
  ! h from the density of the wind, so that boundary particles follow the expansion
  h = hn(rhoi/massoftype(igas))
- xyz  = xyz  + xyzmh_ptmassi(1:3)
- vxyz = vxyz + vxyz_ptmassi(1:3)
+ xyz  = dx + xyzmh_ptmassi(1:3)
+ vxyz = dv + vxyz_ptmassi(1:3)
  if (idust_opacity == 2) then
     call add_or_update_particle(itype,xyz,vxyz,h,u,i,npart,npartoftype,xyzh,vxyzu,JKmuS,isink)
  else
@@ -629,34 +705,24 @@ subroutine set_wind_particle(i,itype,isink,dir,age,xyzmh_ptmassi,vxyz_ptmassi,np
  xyzh(4,i) = h
  rho(i)    = rhoi
  if (isink_radiation > 0) dust_temp(i) = xyzmh_ptmassi(iTeff)
- if (mhd) call set_injected_Bfield(xyzmh_ptmassi,xyzh(:,i),Bevol(:,i),Bxyz(:,i),massoftype(igas))
+ if (mhd) call set_injected_Bfield(xyzmh_ptmassi,dx,dv,rhoi,Bevol(:,i),Bxyz(:,i))
 
 end subroutine set_wind_particle
 
 !-----------------------------------------------------------------------
 !+
-!  delete particles outside the outer boundary (centred on the centre
-!  of mass of the sinks) and dead particles
+!  delete dead particles (accreted, or killed outside rkill) outside the
+!  inner radius of each wind
 !+
 !-----------------------------------------------------------------------
-subroutine delete_escaped_particles(time,xyzmh_ptmass,nptmass,npart,npart_old)
- use physcon, only:au
- use units,   only:udist
- use io,      only:iverbose
- use part,    only:delete_particles_outside_sphere,delete_dead_particles_inside_radius
+subroutine delete_dead_wind_particles(time,xyzmh_ptmass,nptmass,npart,npart_old)
+ use io,   only:iverbose
+ use part, only:delete_dead_particles_inside_radius
  real,    intent(in)    :: time,xyzmh_ptmass(:,:)
  integer, intent(in)    :: nptmass
  integer, intent(inout) :: npart,npart_old
- real    :: xcom(3),mtot
  integer :: isink
 
- if (outer_boundary_au > 0. .and. nptmass > 0) then
-    mtot = sum(xyzmh_ptmass(4,1:nptmass))
-    do isink=1,3
-       xcom(isink) = dot_product(xyzmh_ptmass(isink,1:nptmass),xyzmh_ptmass(4,1:nptmass))/mtot
-    enddo
-    call delete_particles_outside_sphere(xcom,real(outer_boundary_au*au/udist),npart)
- endif
  do isink=1,nptmass
     if (.not.is_wind_sink(xyzmh_ptmass(:,isink))) cycle
     call delete_dead_particles_inside_radius(xyzmh_ptmass(1:3,isink),&
@@ -665,275 +731,171 @@ subroutine delete_escaped_particles(time,xyzmh_ptmass,nptmass,npart,npart_old)
  if (npart_old /= npart .and. iverbose > 0) print *,'deleted ',npart_old-npart,'particles, remaining',npart
  npart_old = npart
 
-end subroutine delete_escaped_particles
+end subroutine delete_dead_wind_particles
 
 !-----------------------------------------------------------------------
 !+
-!  inner radius of the wind of a sink (oscillating if the wind pulsates)
+!  inner radius of the wind of a sink, oscillating if the wind pulsates
+!  with amplitude deltaR = P v_piston/(2 pi)
 !+
 !-----------------------------------------------------------------------
 real function get_inner_radius(xyzmh_ptmassi,time) result(rin)
- use part, only:iReff
+ use part,    only:iReff,iPpuls,ivpuls
+ use physcon, only:pi
  real, intent(in) :: xyzmh_ptmassi(:),time
+ real :: period
 
- rin = xyzmh_ptmassi(iReff) + deltaR_puls*sin(omega_puls*time)
+ rin = xyzmh_ptmassi(iReff)
+ if (is_pulsating(xyzmh_ptmassi)) then
+    period = xyzmh_ptmassi(iPpuls)
+    rin = rin + period*xyzmh_ptmassi(ivpuls)/(2.*pi)*sin(2.*pi*time/period)
+ endif
 
 end function get_inner_radius
 
 !-----------------------------------------------------------------------
 !+
-!  set magnetic field
+!  set the magnetic field of a wind particle at position dx and with
+!  velocity dv relative to its sink: a split monopole (Parker 1958;
+!  Weber & Davis 1967), the field of the open field lines of a rotating
+!  star dragged out by its wind. The radial field B_r = +/- Phi/r^2
+!  changes sign across the equator of the star (Phi = B_r Rstar^2 is the
+!  magnetic flux stored on the sink), so the net flux is zero, and the
+!  field is wound up by the rotation of the star into a Parker spiral
+!  with B_phi/B_r = (v_phi - Omega r sin(theta))/v_r, where Omega is the
+!  angular velocity at the injection radius. The field depends only on
+!  r and theta, so it is divergence-free
 !+
 !-----------------------------------------------------------------------
-subroutine set_injected_Bfield(xyzmh_ptmassi,xyzhi,Bevoli,Bxyzi,pmassi)
- use part,  only:rhoh
- use units, only:unit_Bfield
- real, intent(in)  :: xyzmh_ptmassi(:),xyzhi(:),pmassi
+subroutine set_injected_Bfield(xyzmh_ptmassi,dx,dv,rhoi,Bevoli,Bxyzi)
+ use part,        only:iBwind,iReff,ispinx,ispinz
+ use vectorutils, only:cross_product3D
+ real, intent(in)  :: xyzmh_ptmassi(:),dx(3),dv(3),rhoi
  real, intent(out) :: Bevoli(:),Bxyzi(:)
- real :: r,r_hat(3),B_r_code,rhoi,dx(3)
+ real :: r,r_hat(3),axis(3),phi_hat(3),spin,omega,sintheta,Br,Bphi,vr,vphi
 
- ! radial field from the sink
- dx(1:3) = xyzhi(1:3)-xyzmh_ptmassi(1:3)
  r = sqrt(dot_product(dx,dx))
  r_hat = dx/r
- B_r_code = B_r/unit_Bfield
- ! bootstrap dens for newly injected wind particle (before density sum)
- rhoi = rhoh(xyzhi(4),pmassi)
- Bevoli(1:3) = B_r_code*r_hat / rhoi
- Bxyzi(1:3) = B_r_code*r_hat
+
+ ! the magnetic axis is the rotation axis of the star, or the z-axis if it does not rotate
+ spin = sqrt(dot_product(xyzmh_ptmassi(ispinx:ispinz),xyzmh_ptmassi(ispinx:ispinz)))
+ axis = (/0.,0.,1./)
+ if (spin > 0.) axis = xyzmh_ptmassi(ispinx:ispinz)/spin
+ omega = spin/xyzmh_ptmassi(iReff)**3
+
+ ! radial field, changing sign across the equator
+ Br = sign(1.,dot_product(r_hat,axis))*xyzmh_ptmassi(iBwind)/r**2
+ Bxyzi(1:3) = Br*r_hat
+
+ ! azimuthal field from the rotation of the star
+ call cross_product3D(axis,r_hat,phi_hat)
+ sintheta = sqrt(dot_product(phi_hat,phi_hat))
+ vr = dot_product(dv,r_hat)
+ if (omega > 0. .and. sintheta > 0. .and. vr > 0.) then
+    phi_hat = phi_hat/sintheta
+    vphi = dot_product(dv,phi_hat)
+    Bphi = Br*(vphi - omega*r*sintheta)/vr
+    Bxyzi(1:3) = Bxyzi(1:3) + Bphi*phi_hat
+ endif
+
+ Bevoli(1:3) = Bxyzi(1:3)/rhoi
 
 end subroutine set_injected_Bfield
 
 !-----------------------------------------------------------------------
 !+
-!  Updates the injected particles
+!  compute the 1D wind profile of a sink, out to the age of the
+!  oldest background shell (if any), and save it to file
 !+
 !-----------------------------------------------------------------------
-subroutine update_injected_par
- ! -- placeholder function
- ! -- does not do anything and will never be used
-end subroutine update_injected_par
-
-!-----------------------------------------------------------------------
-!+
-!  compute 1D wind profile and define the number of shells to fill the domain
-!+
-!-----------------------------------------------------------------------
-subroutine set_1D_wind_profile(params,isink,d_part,time_between_spheres,tboundary,tcross,tfill)
+subroutine set_1D_wind_profile(params,isink,time_between_spheres,tboundary,tcross,tfill)
  use units,     only:utime
- use physcon,   only:au
- use io,        only:fileprefix,fatal,warning,id,master
+ use io,        only:fileprefix,warning
  use timestep,  only:tmax
  use wind,      only:save_windprofile,wind_params
-
  integer,           intent(in)  :: isink
  type(wind_params), intent(in)  :: params
- real,              intent(in)  :: time_between_spheres,d_part
+ real,              intent(in)  :: time_between_spheres
  real,              intent(out) :: tboundary,tcross,tfill
- real :: tend,rout,rfill
+ real :: tend
  character(len=len(fileprefix)+16) :: wfile ! prefix + NN(NN)_profile.dat
 
+ tboundary = iboundary_spheres*time_between_spheres
+ if (tboundary > tmax) call warning(label,'simulation time < time to reach the last boundary shell')
  tboundary = (iboundary_spheres+nfill_domain(isink))*time_between_spheres
  tend      = max(tmax,tboundary)*utime
  write(wfile,'(a,i0.2,"_profile.dat")') trim(fileprefix),isink
-
- rout = outer_boundary_au*au
- rfill = rfill_domain_au*au
- call save_windprofile(params,rout,rfill,tend,tcross,tfill,wfile,isink)
- if (tboundary > tmax) call warning(label,'simulation time < time to reach the last boundary shell')
-
-!define the number of background shells
- if (tfill < 1.d98 .and. rfill_domain_au > 1e-5) then
-    nfill_domain(isink) = int(tfill/(utime*time_between_spheres))-iboundary_spheres
-    if (id==master) print "(a,i0)",' number of background shells set to ',nfill_domain(isink)
-    if (nfill_domain(isink) < 0 ) then
-       call logging(params,isink,time_between_spheres,d_part,tboundary=tboundary,tcross=tcross,tfill=tfill)
-       call fatal(label,'number of background shells < 0')
-    endif
- endif
+ call save_windprofile(params,0.,0.,tend,tcross,tfill,wfile,isink)
 
 end subroutine set_1D_wind_profile
 
 !-----------------------------------------------------------------------
 !+
-!  initialize oscillating inner boundary
+!  number of background shells needed for the wind of a sink to fill
+!  the domain out to radius rfill (code units) when the sink starts
+!  emitting, found by integrating the 1D wind profile out to rfill
 !+
 !-----------------------------------------------------------------------
-subroutine init_pulsating_wind(pulsating_wind)
+integer function get_nfill(xyzmh_ptmassi,isink,rfill,time_between_spheres) result(nfill)
+ use units,   only:udist,utime
+ use io,      only:fatal,id,master
+ use options, only:write_files
+ use wind,    only:save_windprofile,wind_params,get_params_from_sink,solve_wind
+ real,              intent(in) :: xyzmh_ptmassi(:)
+ integer,           intent(in) :: isink
+ real,              intent(in) :: rfill,time_between_spheres
+ type(wind_params) :: params
+ real    :: tcross,tfill,rsonic,tsonic
+ logical :: write_files_in
 
- use units,   only:unit_velocity,utime
- use physcon, only:pi,days,km
- logical, intent(in) :: pulsating_wind
+ nfill = 0
+ if (rfill <= 0.) return
+ ! wind parameters as in init_ptmass_wind (solving the wind also initialises the wind equations)
+ call get_params_from_sink(xyzmh_ptmassi,get_wind_type(xyzmh_ptmassi),params)
+ if (isothermal) params%Twind = get_isothermal_temperature()
+ call solve_wind(xyzmh_ptmassi,get_wind_type(xyzmh_ptmassi),params,rsonic,tsonic)
+ ! the profile is only integrated here, not written to file
+ write_files_in = write_files
+ write_files = .false.
+ call save_windprofile(params,real(rfill*udist),real(rfill*udist),huge(0.),tcross,tfill,'none',isink)
+ write_files = write_files_in
+ if (tfill < 0.) call fatal(label,'wind does not reach rfill: reduce rfill',ival=isink)
+ ! the oldest of the boundary and background shells is (iboundary_spheres+nfill-1)
+ ! shell intervals old, which must be at least the age of the wind at rfill
+ nfill = ceiling(tfill/(utime*time_between_spheres))-iboundary_spheres+1
+ if (nfill < 0) call fatal(label,'number of background shells < 0: increase rfill',ival=isink)
+ if (id==master) print "(a,i0,a,i0)",' sink ',isink,': number of background shells = ',nfill
 
- if (pulsating_wind) then
-    pulsation_period = pulsation_period_days * (days/utime)
-    dtpulsation      = pulsation_period/50.
-    omega_puls       = 2.*pi/pulsation_period
-    deltaR_puls      = pulsation_period*piston_velocity/(2.*pi)
-    piston_velocity  = piston_velocity_km_s * (km / unit_velocity)
- else
-    omega_puls       = 0.d0
-    deltaR_puls      = 0.d0
-    piston_velocity  = 0.d0
- endif
-
-end subroutine init_pulsating_wind
-
-!-----------------------------------------------------------------------
-!+
-!  Sets default options for the injection module
-!+
-!-----------------------------------------------------------------------
-subroutine set_default_options_inject(flag)
-
- integer, intent(in), optional :: flag
- integer :: icase
-
- if (present(flag)) then
-    icase = flag
- else
-    icase = 0
- endif
-
-! trans-sonic wind
- if (.not. isothermal .and. icase == 1) then
-    wind_type = 1
- else
-    wind_type = 0
- endif
-
-end subroutine set_default_options_inject
+end function get_nfill
 
 !-----------------------------------------------------------------------
 !+
-!  Writes input options to the input file
+!  stop if an input file has wind options from before the wind became
+!  a property of the stars (sink particles), which are no longer read,
+!  pointing to the guide for converting them
 !+
 !-----------------------------------------------------------------------
-subroutine write_options_inject(iunit)
- use infile_utils, only:write_inopt
- integer, intent(in) :: iunit
+subroutine stop_if_old_wind_options(db,filename)
+ use infile_utils, only:inopts
+ use io,           only:fatal
+ type(inopts),     intent(in) :: db(:)
+ character(len=*), intent(in) :: filename
+ character(len=*), parameter :: old_keys(14) = &
+    (/'wind_type         ','wind_mass_rate    ','iwind_resolution  ','sonic_type        ',&
+      'wind_velocity     ','wind_inject_radius','iboundary_spheres ','outer_boundary    ',&
+      'nfill_domain      ','pulsation_period  ','jet_opening_angle ','primary_mass      ',&
+      'icompanion_star   ','mass_of_particles '/)
+ integer :: i
 
- call write_inopt(wind_type,'wind_type','wind type 0=std, 1=transonic, 2=pulsation, 3=jets',iunit)
- if (wind_type == 2) then
-    call write_inopt(pulsation_period_days,'pulsation_period','stellar pulsation period (days)',iunit)
-    call write_inopt(piston_velocity_km_s,'piston_velocity','velocity amplitude of the pulsation (km/s)',iunit)
- endif
- if (wind_type == 3) then
-    call write_inopt(jet_edge_velocity,'jet_edge_velocity','velocity at the edge of the jet (km/s, only for sink1)',iunit)
-    call write_inopt(jet_opening_angle_degree,'jet_opening_angle','half opening angle of the jet (degree)',iunit)
- endif
- call write_inopt(rfill_domain_au,'rfill_domain','outer radius of the background density profile',iunit)
- call write_inopt(wind_shell_spacing,'wind_shell_spacing','desired ratio of sphere spacing to particle spacing',iunit)
- call write_inopt(iboundary_spheres,'iboundary_spheres','number of boundary spheres (integer)',iunit)
- call write_inopt(outer_boundary_au,'outer_boundary','delete gas particles outside this radius (au)',iunit)
- if (mhd) call write_inopt(B_r,'B_r','radial magnetic field strength (G)',iunit)
+ do i=1,size(old_keys)
+    if (any(db(:)%tag == trim(old_keys(i)))) then
+       print "(/,a)",' '//trim(filename)//' contains '//trim(old_keys(i))//' and other wind options from an '//&
+                     'older version of phantom, which are no longer read. To convert them, see'
+       print "(a,/)",' https://phantomsph.readthedocs.io/en/latest/examples/wind.html#migrating-old-input-files'
+       call fatal(label,'old wind options in '//trim(filename))
+    endif
+ enddo
 
-end subroutine write_options_inject
+end subroutine stop_if_old_wind_options
 
-!-----------------------------------------------------------------------
-!+
-!  Reads input options from the input file.
-!+
-!-----------------------------------------------------------------------
-subroutine read_options_inject(db,nerr)
- use infile_utils, only:inopts,read_inopt
- use physcon,      only:deg_to_rad
- type(inopts), intent(inout) :: db(:)
- integer,      intent(inout) :: nerr
- logical, save :: init_opt = .false.
-
- if (.not.init_opt) then
-    init_opt = .true.
-    call set_default_options_inject()
- endif
- call read_inopt(wind_type,'wind_type',db,default=0,errcount=nerr,min=0,max=3)
- if (wind_type == 2) then
-    call read_inopt(pulsation_period_days,'pulsation_period',db,errcount=nerr,min=0.)
-    call read_inopt(piston_velocity_km_s,'piston_velocity',db,errcount=nerr,min=0.)
- endif
- if (wind_type == 3) then
-    call read_inopt(jet_edge_velocity,'jet_edge_velocity',db,errcount=nerr,min=0.)
-    call read_inopt(jet_opening_angle_degree,'jet_opening_angle',db,errcount=nerr,min=0.,max=90.)
-    jet_opening_angle = jet_opening_angle_degree*deg_to_rad
- endif
- ! obsolete options: the wind and the particle mass are now set in the .setup file (or read from the dump)
- call print_old_wind_options(db)
- call read_inopt(rfill_domain_au,'rfill_domain',db,default=0.,errcount=nerr,min=0.)
- call read_inopt(wind_shell_spacing,'wind_shell_spacing',db,errcount=nerr,min=epsilon(0.))
- call read_inopt(iboundary_spheres,'iboundary_spheres',db,errcount=nerr,min=0)
- call read_inopt(outer_boundary_au,'outer_boundary',db,errcount=nerr,min=0.)
- if (mhd) call read_inopt(B_r,'B_r',db,errcount=nerr)
-
-end subroutine read_options_inject
-
-!-----------------------------------------------------------------------
-!+
-!  .in files from before the wind became a property of each sink give
-!  the wind of the primary star and the resolution: these are ignored,
-!  so print the options to set in the .setup file instead, or return
-!  them if the optional arguments are given (as phantomsetup does).
-!  iwind_resolution was the icosahedron resolution q before January
-!  2025 (40q(q-1)+12 particles per shell), then the number of particles
-!+
-!-----------------------------------------------------------------------
-subroutine print_old_wind_options(db,mdot_msun_yr,vwind_km_s,wind_temp,rinj_au,alpha,pmass)
- use infile_utils, only:inopts,read_inopt
- use physcon,      only:au,km,years
- type(inopts), intent(inout) :: db(:)
- real, intent(out), optional :: mdot_msun_yr,vwind_km_s,wind_temp,rinj_au,alpha,pmass
- integer :: ierr,isonic,isink_rad,iwindres,nshell
- real    :: mdot,v,temp,r,a,spacing,m
- logical :: old_wind
-
- mdot = 0.; v = 0.; temp = 0.; r = 0.; a = 0.; spacing = 1.; m = 0.
- isonic = 0; isink_rad = 0; iwindres = 0; nshell = 0
- call read_inopt(iwindres,'iwind_resolution',db,err=ierr)
- call read_inopt(mdot,'wind_mass_rate',db,err=ierr)
- old_wind = (ierr == 0)
- call read_inopt(isonic,'sonic_type',db,err=ierr)
- if (isonic /= 1) call read_inopt(v,'wind_velocity',db,err=ierr)
- call read_inopt(temp,'wind_temperature',db,err=ierr)
- call read_inopt(r,'wind_inject_radius',db,err=ierr)
- call read_inopt(isink_rad,'isink_radiation',db,err=ierr)
- if (isink_rad == 1 .or. isink_rad == 3) call read_inopt(a,'alpha_rad',db,err=ierr)
- call read_inopt(spacing,'wind_shell_spacing',db,err=ierr)
- if (iwindres > 0) then
-    nshell = iwindres
-    if (iwindres < 12) nshell = 40*iwindres*(iwindres-1) + 12
-    ! particle mass of the icosahedral shells: spacing*d*Rinject*Mdot/(N*v), with neighbour
-    ! distance d = 2/((2q-1)*sqrt(sqrt(5)*phi)) on a sphere of unit radius
-    if (iwindres < 12 .and. mdot*v*r > 0.) &
-       m = spacing*2./((2.*iwindres-1.)*sqrt(sqrt(5.)*0.5*(1.+sqrt(5.))))*r*au/(v*km)/years*mdot/nshell
- endif
-
- if (present(mdot_msun_yr)) then
-    mdot_msun_yr = mdot
-    if (present(vwind_km_s)) vwind_km_s = v
-    if (present(wind_temp))  wind_temp  = temp
-    if (present(rinj_au))    rinj_au    = r
-    if (present(alpha))      alpha      = a
-    if (present(pmass))      pmass      = m
-    return
- endif
- if (.not.old_wind .and. iwindres <= 0) return
-
- print "(/,a)",' WARNING! old wind options in the .in file are ignored: set instead in the .setup file'
- if (old_wind) then
-    print "(4x,a,es10.3)",'primary_mdot = ',mdot
-    print "(4x,a,f0.2)",'primary_vwind = ',v
-    print "(4x,a,f0.1)",'primary_wind_temp = ',temp
-    print "(4x,a,f0.3,a)",'primary_Rinj = ',r,' au'
-    print "(4x,a,f0.3)",'primary_alpha = ',a
- endif
- if (m > 0.) then
-    print "(4x,a,es11.4,a,i0,a)",'iresolution = 0 and mass_of_particles = ',m,&
-          ' (the particle mass given by iwind_resolution = ',iwindres,')'
-    print "(4x,a,i0,a)",'or iresolution = 1 and particles_per_shell = ',nshell,' (the same number of particles per shell)'
- elseif (nshell > 0) then
-    print "(4x,a,i0,a)",'iresolution = 1 and particles_per_shell = ',nshell,' (from iwind_resolution)'
- endif
- print "(a)",''
-
-end subroutine print_old_wind_options
-
-end module inject
+end module ptmass_wind

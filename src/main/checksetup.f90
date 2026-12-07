@@ -15,9 +15,9 @@ module checksetup
 ! :Runtime parameters: None
 !
 ! :Dependencies: HIIRegion, apr, boundary, boundary_dyn, centreofmass, dim,
-!   dust, dust_formation, eos, externalforces, inject, io, metric,
-!   metric_tools, nicil, options, part, physcon, ptmass, ptmass_radiation,
-!   sortutils, timestep, units, utils_gr
+!   dust, dust_formation, eos, externalforces, io, metric, metric_tools,
+!   nicil, options, part, physcon, ptmass, ptmass_radiation, sortutils,
+!   timestep, units, utils_gr
 !
  implicit none
  public :: check_setup
@@ -46,7 +46,7 @@ subroutine check_setup(nerror,nwarn,restart)
                 iphase,maxphase,isetphase,labeltype,igas,maxtypes,&
                 idust,xyzmh_ptmass,vxyz_ptmass,iboundary,isdeadh,ll,ideadhead,&
                 kill_particle,shuffle_part,iamtype,iamdust,Bxyz,rad,radprop, &
-                remove_particle_from_npartoftype,gr,eos_vars,itemp
+                remove_particle_from_npartoftype,gr,eos_vars,itemp,sinks_have_winds
  use eos,             only:gamma,polyk,eos_requires_polyk,ieos_helmholtz
  use centreofmass,    only:get_centreofmass
  use apr,             only:sync_aprmassoftype
@@ -61,7 +61,6 @@ subroutine check_setup(nerror,nwarn,restart)
  use metric_tools,    only:imetric,imet_minkowski
  use physcon,         only:au,solarm
  use dust,            only:drag_implicit
- use inject,          only:inject_type
  integer, intent(out) :: nerror,nwarn
  logical, intent(in), optional :: restart
  integer      :: i,nbad,itype,iu,ndead
@@ -135,7 +134,7 @@ subroutine check_setup(nerror,nwarn,restart)
  elseif (npart==0 .and. nptmass==0) then
     if (id==master) print*,'WARNING! setup: npart = 0 (and no sink particles either)'
     nwarn = nwarn + 1
- elseif (npart==0 .and. inject_type /= 'wind') then
+ elseif (npart==0 .and. .not.sinks_have_winds(nptmass,xyzmh_ptmass)) then
     if (id==master) print*,'WARNING! setup contains no SPH particles (but has ',nptmass,' point masses)'
     nwarn = nwarn + 1
  endif

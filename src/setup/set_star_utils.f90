@@ -14,8 +14,8 @@ module setstar_utils
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: dim, eos, eos_piecewise, extern_densprofile, io, kernel,
-!   mpiutils, part, physcon, radiation_utils, readwrite_aton,
+! :Dependencies: dim, eos, eos_piecewise, extern_densprofile, fileutils,
+!   io, kernel, mpiutils, part, physcon, radiation_utils, readwrite_aton,
 !   readwrite_kepler, readwrite_mesa, rho_profile, setsoftenedcore,
 !   sortutils, spherical, table_utils, unifdis, units
 !
@@ -56,6 +56,9 @@ module setstar_utils
  public :: write_kepler_comp
  public :: need_inputprofile,need_polyk,need_rstar,need_mu
  public :: get_mass_coord
+ public :: check_convective_stability
+ public :: get_softened_profile_filename
+ public :: get_core_softening_hints,print_core_softening_hints
 
  private
 
@@ -72,12 +75,13 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
                              r,den,pres,temp,en,mtab,X_in,Z_in,Xfrac,Yfrac,mu,&
                              npts,rmin,Rstar,Mstar,rhocentre,&
                              isoftcore,isofteningopt,rcore,mcore,hsoft,outputfilename,&
-                             composition,comp_label,columns_compo)
+                             composition,comp_label,columns_compo,np,hfact)
  use extern_densprofile, only:read_rhotab_wrapper
  use eos_piecewise,      only:get_dPdrho_piecewise
  use kernel,             only:radkern
  use part,               only:do_radiation
- use rho_profile,        only:rho_uniform,rho_polytrope,rho_piecewise_polytrope,rho_evrard,func
+ use rho_profile,        only:rho_uniform,rho_polytrope,rho_piecewise_polytrope,rho_evrard,func,calc_mass_enc
+ use eos,                only:gmw
  use readwrite_mesa,     only:read_mesa,write_mesa
  use readwrite_kepler,   only:read_kepler_file
  use setsoftenedcore,    only:set_softened_core
@@ -97,8 +101,11 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  real,                           intent(inout) :: rcore,mcore
  integer,                        intent(out)   :: columns_compo
  character(len=20), allocatable, intent(out)   :: comp_label(:)
+ integer,                        intent(in)    :: np
+ real,                           intent(in)    :: hfact
  integer :: ierr,eos_type
  logical :: calc_polyk,iexist,regrid_core
+ real, allocatable :: r_orig(:)
  procedure(func), pointer :: get_dPdrho
  !
  ! set up tabulated density profile
@@ -107,6 +114,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
  calc_polyk = .true.
  allocate(r(ng_max),den(ng_max),pres(ng_max),temp(ng_max),en(ng_max),mtab(ng_max))
  temp = 0.  ! Initialize temperature array for non-file-based profiles
+ mtab = 0.  ! mass coordinate is computed from the density profile if not read from file
  print "(/,a,/)",' Using '//trim(profile_opt(iprofile))
  select case(iprofile)
  case(ipoly)
@@ -141,20 +149,28 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
                            Mstar,composition,comp_label,Xfrac,Yfrac,columns_compo,ierr,cgsunits=.true.)
        endif
        if (ierr /= 0) call fatal('setup','error in reading stellar profile from '//trim(input_profile))
+       ! print advice on choosing the core radius and mass, and check the values supplied
+       call print_core_softening_hints(r,mtab,den,np,hfact,real(rcore*udist),real(mcore*umass))
        if (do_radiation) then
           eos_type = 12
        else
           eos_type = ieos
        endif
-       regrid_core = .false.  ! hardwired to be false for now
+       regrid_core = (isoftcore==2)  ! uniform grid for the fixed-entropy softened region
+       ! keep the mu profile from the file, assuming full ionisation only where it is not given
+       if (.not.allocated(mu)) allocate(mu(size(r)),source=0.)
+       call fill_mu_from_composition(mu,Xfrac,Yfrac)
+       r_orig = r/udist  ! original grid, in code units, used to regrid the composition table
        mcore = mcore * umass / solarm ! mcore and rcore needed in solar units for set softened star
        rcore = rcore * udist / solarr
-       call set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,mcore,r,den,pres,mtab,Xfrac,Yfrac,ierr)
+       call set_softened_core(eos_type,isoftcore,isofteningopt,regrid_core,rcore,mcore,r,den,pres,mtab,Xfrac,Yfrac,mu,ierr)
        mcore = mcore * solarm / umass
        rcore = rcore * solarr / udist
        hsoft = rcore/radkern
 
-       call solve_uT_profiles(eos_type,r,den,pres,Xfrac,Yfrac,regrid_core,temp,en,mu)
+       call solve_uT_profiles(eos_type,r,den,pres,regrid_core,temp,en,mu)
+       if (trim(outputfilename) == trim(input_profile)) call fatal('setup','softened profile '//&
+          trim(outputfilename)//' would overwrite the input profile: set a different outputfilename')
        if (iprofile == iaton) then
           call write_aton(outputfilename,mtab,pres,temp,r,den,en,Xfrac,Yfrac,mu=mu)
           ! now read the softened profile instead
@@ -165,6 +181,8 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
           call read_mesa(outputfilename,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
        endif
        profile_filename = outputfilename
+       ! put the composition table onto the softened grid (read errors are reported below)
+       if (ierr == 0 .and. iprofile == ikepler) call regrid_composition(composition,r_orig,r,rcore)
     else
        if (iprofile == imesa) then
           call read_mesa(input_profile,den,r,pres,mtab,en,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr)
@@ -197,8 +215,75 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
     pres = polyk*den**gamma
     print*,' Assuming polyk = ',polyk
  end select
+ !
+ ! always return the mass coordinate and mean molecular weight tables,
+ ! computed from the density profile or the composition if not read from file
+ !
+ if (all(mtab(1:npts) < tiny(0.))) call calc_mass_enc(npts,r,den,mtab=mtab(1:npts))
+ if (.not.allocated(mu)) then
+    allocate(mu(size(r)),source=gmw)
+    if (iprofile == ikepler) mu = 0.  ! set from the composition read from file
+ endif
+ if (.not.allocated(Xfrac)) then
+    allocate(Xfrac(size(r)),Yfrac(size(r)))
+    Xfrac = X_in
+    Yfrac = 1. - X_in - Z_in
+ endif
+ call fill_mu_from_composition(mu,Xfrac,Yfrac)
 
 end subroutine read_star_profile
+
+!-----------------------------------------------------------------------
+!+
+!  set mean molecular weight from the composition, assuming full
+!  ionisation, wherever it has not been set (mu <= 0)
+!+
+!-----------------------------------------------------------------------
+subroutine fill_mu_from_composition(mu,Xfrac,Yfrac)
+ use eos, only:get_mean_molecular_weight
+ real, intent(inout) :: mu(:)
+ real, intent(in)    :: Xfrac(:),Yfrac(:)
+ integer :: i
+
+ do i=1,size(mu)
+    if (mu(i) <= 0.) mu(i) = get_mean_molecular_weight(Xfrac(i),1.-Xfrac(i)-Yfrac(i))
+ enddo
+
+end subroutine fill_mu_from_composition
+
+!-----------------------------------------------------------------------
+!+
+!  interpolate a composition table (one column per species) from its
+!  original radial grid onto the grid of the softened profile, giving
+!  the softened region the composition at the core boundary. As in
+!  set_softened_core, the softened region extends to the zone closest
+!  to rcore
+!+
+!-----------------------------------------------------------------------
+subroutine regrid_composition(composition,r_old,r_new,rcore)
+ use table_utils, only:yinterp,interpolator
+ real, allocatable, intent(inout) :: composition(:,:)
+ real,              intent(in)    :: r_old(:),r_new(:),rcore
+ real, allocatable :: comp_old(:,:)
+ integer :: i,j,icore
+ real    :: rbound
+
+ call interpolator(r_new,rcore,icore)
+ rbound = r_new(icore)
+
+ call move_alloc(composition,comp_old)
+ allocate(composition(size(r_new),size(comp_old,2)))
+ do j=1,size(comp_old,2)
+    do i=1,size(r_new)
+       if (r_new(i) <= rbound) then
+          composition(i,j) = yinterp(comp_old(:,j),r_old,rcore)
+       else
+          composition(i,j) = yinterp(comp_old(:,j),r_old,r_new(i))
+       endif
+    enddo
+ enddo
+
+end subroutine regrid_composition
 
 !-------------------------------------------------------------------------------
 !+
@@ -606,26 +691,26 @@ end subroutine set_star_thermalenergy
 
 !-----------------------------------------------------------------------
 !+
-!  Solve for u, T profiles given rho, P
+!  Solve for u, T profiles given rho, P and the mu profile
+!  (mu is used if ieos==2,12 and is an output if ieos==20)
 !+
 !-----------------------------------------------------------------------
-subroutine solve_uT_profiles(eos_type,r,den,pres,Xfrac,Yfrac,regrid_core,temp,en,mu)
- use eos,     only:get_mean_molecular_weight,calc_temp_and_ene
+subroutine solve_uT_profiles(eos_type,r,den,pres,regrid_core,temp,en,mu)
+ use eos,     only:calc_temp_and_ene
  use physcon, only:radconst,Rg
  integer,           intent(in)    :: eos_type
- real,              intent(in)    :: r(:),den(:),pres(:),Xfrac(:),Yfrac(:)
+ real,              intent(in)    :: r(:),den(:),pres(:)
  logical,           intent(in)    :: regrid_core
  real, allocatable, intent(inout) :: temp(:),en(:),mu(:)
  integer             :: i,ierr
  real                :: guessene,tempi,eni
 
- if (regrid_core) then  ! lengths of rho, P arrays have changed, so need to resize temp, en, and mu
-    deallocate(temp,en,mu)
-    allocate(temp(size(r)),en(size(r)),mu(size(r)))
+ if (regrid_core) then  ! lengths of rho, P arrays have changed, so need to resize temp and en
+    deallocate(temp,en)
+    allocate(temp(size(r)),en(size(r)))
  endif
 
  do i=1,size(r)
-    mu(i) = get_mean_molecular_weight(Xfrac(i),1.-Xfrac(i)-Yfrac(i))  ! only used in u, T calculation if ieos==2,12
     if (i==1) then
        guessene = 1.5*pres(i)/den(i)  ! initial guess
        tempi = min((3.*pres(i)/radconst)**0.25, pres(i)*mu(i)/(den(i)*Rg)) ! guess for temperature
@@ -639,5 +724,333 @@ subroutine solve_uT_profiles(eos_type,r,den,pres,Xfrac,Yfrac,regrid_core,temp,en
  enddo
 
 end subroutine solve_uT_profiles
+
+!-----------------------------------------------------------------------
+!+
+!  default filename for the softened stellar profile, from the name of
+!  the input profile (without any directory): profile.data gives
+!  profile-softened.data, other names have .softened appended
+!+
+!-----------------------------------------------------------------------
+function get_softened_profile_filename(input_profile) result(filename)
+ use fileutils, only:basename
+ character(len=*), intent(in) :: input_profile
+ character(len=:), allocatable :: filename
+ integer :: n
+
+ filename = trim(basename(input_profile))
+ n = len(filename)
+ if (n > 5 .and. filename(max(n-4,1):n) == '.data') then
+    filename = filename(1:n-5)//'-softened.data'
+ else
+    filename = filename//'.softened'
+ endif
+
+end function get_softened_profile_filename
+
+!-----------------------------------------------------------------------
+!+
+!  Find the edge of the dense (hydrogen-depleted) core of a giant star
+!  from the steepest density gradient, dln(rho)/dln(r), inside 0.1 R,
+!  taking the outer edge of the steep region where the gradient rises
+!  back above dln(rho)/dln(r) = -5. The gradient is measured on a uniform
+!  grid in ln(r) so that it does not depend on the zoning of the profile.
+!  A core is only identified if the steepest gradient is below -5
+!  (cf. ~ -0.3 inside 0.1 R for a main sequence star), otherwise
+!  r_core = m_core = 0. This agrees with the X < 0.1 boundary for
+!  profiles with composition.
+!+
+!-----------------------------------------------------------------------
+subroutine find_dense_core(r,m,den,r_core,m_core)
+ use table_utils, only:yinterp
+ real, intent(in)  :: r(:),m(:),den(:)
+ real, intent(out) :: r_core,m_core
+ integer, parameter :: ngrid = 200
+ real,    parameter :: grad_crit = -5.
+ real, allocatable  :: lnr(:),lnrho(:)
+ real    :: lnr1,dlnr,grad(ngrid-1),lnrho_grid(ngrid)
+ integer :: i,imin,n
+
+ r_core = 0.
+ m_core = 0.
+ n = size(r)
+ lnr   = log(max(r,tiny(0.)))
+ lnrho = log(max(den,tiny(0.)))
+ lnr1  = log(max(r(1),1.e-6*r(n)))
+ dlnr  = (log(0.1*r(n)) - lnr1)/(ngrid - 1)
+ do i=1,ngrid
+    lnrho_grid(i) = yinterp(lnrho,lnr,lnr1 + (i-1)*dlnr)
+ enddo
+ grad = (lnrho_grid(2:ngrid) - lnrho_grid(1:ngrid-1))/dlnr
+ imin = minloc(grad,1)
+ if (grad(imin) >= grad_crit) return
+
+ ! move to the outer edge of the steep region
+ i = imin
+ do while (i < ngrid-1 .and. grad(i) < grad_crit)
+    i = i + 1
+ enddo
+ r_core = exp(lnr1 + (i-1)*dlnr)
+ m_core = yinterp(m,r,r_core)
+
+end subroutine find_dense_core
+
+!-----------------------------------------------------------------------
+!+
+!  Suggest values for the radius and mass of a softened stellar core,
+!  given a stellar profile (any consistent units, ordered centre to
+!  surface) and the number of particles used to resolve the envelope:
+!
+!   r_core,m_core : radius and mass of the dense core (see find_dense_core),
+!                   which should be contained within the sink particle
+!   rcore_min     : smallest rcore for which the sink softening length
+!                   hsoft = rcore/radkern exceeds the gas smoothing length
+!                   at rcore, i.e. rcore > radkern*h(rcore)
+!   rcore_rec     : as above but with hsoft > 2h(rcore)
+!
+!  rcore_min and rcore_rec are returned as zero if they cannot be
+!  attained with np particles anywhere in the profile.
+!
+!  The smoothing length is estimated from the density of the original
+!  profile, h = hfact*(mpart/rho)^(1/3). The local density is used because
+!  almost all of the mass inside rcore is given to the sink when the core
+!  is softened, so the softened region holds only of order
+!  4/3 pi rcore^3 rho(rcore) of gas. rcore/h first decreases outwards from
+!  the dense core then increases through the envelope, so the radii are
+!  found by moving inwards from where rcore/h peaks.
+!+
+!-----------------------------------------------------------------------
+subroutine get_core_softening_hints(r,m,den,np,hfact,r_core,m_core,rcore_min,rcore_rec)
+ use kernel,  only:radkern
+ real,    intent(in)  :: r(:),m(:),den(:),hfact
+ integer, intent(in)  :: np
+ real,    intent(out) :: r_core,m_core,rcore_min,rcore_rec
+ real, allocatable :: ratio(:)
+ real    :: mpart
+ integer :: i,n,ipeak
+
+ n = size(r)
+ call find_dense_core(r,m,den,r_core,m_core)
+
+ ! particle mass if np particles are used to resolve the gas outside the core
+ mpart = (m(n) - m_core)/max(np,1)
+
+ ! rcore/(radkern*h) at each radius outside the dense core
+ allocate(ratio(n))
+ ratio = 0.
+ if (mpart > 0.) where (r > r_core .and. den > 0.) ratio = r/(radkern*hfact*(mpart/den)**(1./3.))
+ ipeak = maxloc(ratio,1)
+
+ rcore_min = 0.
+ rcore_rec = 0.
+ do i=ipeak,1,-1
+    if (ratio(i) < 1.) exit
+    rcore_min = r(i)
+ enddo
+ do i=ipeak,1,-1
+    if (ratio(i) < 2.) exit
+    rcore_rec = r(i)
+ enddo
+ if (rcore_min > 0.) rcore_min = max(rcore_min,r_core)
+ if (rcore_rec > 0.) rcore_rec = max(rcore_rec,rcore_min)
+
+end subroutine get_core_softening_hints
+
+!-----------------------------------------------------------------------
+!+
+!  print advice on choosing the core softening radius and core mass,
+!  checking the values supplied by the user (input in cgs units)
+!+
+!-----------------------------------------------------------------------
+subroutine print_core_softening_hints(r,m,den,np,hfact,rcore,mcore)
+ use physcon, only:solarr,solarm
+ use io,      only:formatreal,formatint
+ real,    intent(in) :: r(:),m(:),den(:),hfact,rcore,mcore
+ integer, intent(in) :: np
+ real    :: r_core,m_core,rcore_min,rcore_rec
+ character(len=:), allocatable :: msg  ! formatted before writing, since formatreal does an internal write
+
+ call get_core_softening_hints(r,m,den,np,hfact,r_core,m_core,rcore_min,rcore_rec)
+
+ write(*,"(/,a,i0,a)",advance='no') ' Core softening (np = ',np,'):'
+ if (m_core > 0.) then
+    msg = ' dense core inside r = '//formatreal(r_core/solarr,sigfigs=3)//&
+          ' Rsun, try mcore ~ '//formatreal(m_core/solarm,sigfigs=3)
+    write(*,"(a)") msg
+    msg = '  need rcore > '//formatreal(rcore_min/solarr,sigfigs=3)//' Rsun for sink softening > gas smoothing length h'
+    write(*,"(a)") msg
+ else
+    write(*,"(a)") ' no dense core found'
+ endif
+
+ if (rcore > 0. .and. rcore < r_core) then
+    msg = ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//&
+          ' Rsun is inside dense core (r < '//formatreal(r_core/solarr,sigfigs=3)//' Rsun)'
+    write(*,"(/,a)") msg
+ endif
+ if (rcore > 0. .and. rcore < rcore_min) then
+    msg = ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//' Rsun unresolved with np = '//&
+          formatint(np)//' particles, need rcore > '//formatreal(rcore_min/solarr,sigfigs=3)
+    write(*,"(/,a)") msg
+ elseif (rcore > 0. .and. rcore_min <= 0.) then
+    msg = ' WARNING: rcore = '//formatreal(rcore/solarr,sigfigs=3)//' Rsun unresolved with np = '//&
+          formatint(np)//' particles'
+    write(*,"(/,a)") msg
+ endif
+ if (mcore > m(size(m))) write(*,"(/,a)") ' WARNING: mcore > stellar mass'
+
+end subroutine print_core_softening_hints
+
+!-----------------------------------------------------------------------
+!+
+!  Check the convective stability of the stellar profile, given the
+!  density and pressure (in code units) that the star is set up with,
+!  where the thermal energy is obtained by inverting the equation of state.
+!
+!  A fluid parcel displaced adiabatically outwards from zone i to i+1 keeps
+!  its composition and changes density according to dln(rho) = dln(P)/Gamma_1.
+!  It is buoyant (unstable) if it ends up less dense than its surroundings,
+!  i.e. if
+!
+!     dln(rho)/dln(P) < 1/Gamma_1
+!
+!  This is the Ledoux criterion, since any composition gradient is included
+!  in the density of the surroundings, reducing to the Schwarzschild
+!  criterion for uniform composition. Gamma_1 = cs^2 rho/P is obtained from
+!  the sound speed returned by the equation of state.
+!
+!  Unstable regions will convect. Since nothing removes heat at the stellar
+!  surface, the convected energy can only be released by expanding the star.
+!+
+!-----------------------------------------------------------------------
+subroutine check_convective_stability(ieos,r,den,pres,mu,Xfrac,Yfrac,mtab,mcore,nunstable,rinner)
+ use units,   only:udist,umass
+ use physcon, only:solarr,solarm
+ use eos,     only:get_gamma1
+ use io,      only:formatreal
+ integer, intent(in)  :: ieos
+ real,    intent(in)  :: r(:),den(:),pres(:),mu(:),Xfrac(:),Yfrac(:)
+ real,    intent(in)  :: mtab(:)  ! mass coordinate, used for reporting only
+ real,    intent(in)  :: mcore    ! mass of sink particle core (not included in mtab)
+ integer, intent(out) :: nunstable
+ real,    intent(out) :: rinner
+ real, parameter   :: tol = 1.e-3  ! ignore regions where the buoyancy of a rising parcel is < tol
+ real, allocatable :: gamma1(:),buoy(:),superad(:)
+ real    :: buoyreg,underdense,superad_max
+ integer :: i,n,istart,ierr,nskip,nempty,neval
+ character(len=13) :: criterion
+ character(len=200) :: msg  ! formatted before writing, since formatreal does an internal write
+
+ nunstable = 0
+ rinner = 0.
+ n = size(r)
+ if (n < 3) return
+
+ ! get Gamma_1 in each zone, skipping empty zones and zones where this cannot be computed
+ allocate(gamma1(n),buoy(n),superad(n))
+ nskip  = 0
+ nempty = 0
+ do i=1,n
+    if (den(i) <= 0. .or. pres(i) <= 0.) then
+       gamma1(i) = -1.
+       nempty = nempty + 1
+       cycle
+    endif
+    gamma1(i) = get_gamma1(ieos,den(i),pres(i),ierr,mu_local=mu(i),&
+                           X_local=Xfrac(i),Z_local=1.-Xfrac(i)-Yfrac(i))
+    if (ierr /= 0) nskip = nskip + 1
+ enddo
+
+ ! log density contrast acquired by a parcel displaced adiabatically from zone i to i+1:
+ ! positive if the parcel is less dense than its surroundings (buoyant). Dividing by the
+ ! change in ln P gives the superadiabaticity, 1/Gamma_1 - dln rho/dln P, which equals
+ ! nabla - nabla_ad for an ideal gas of uniform composition
+ buoy = 0.
+ superad = 0.
+ neval = 0
+ do i=1,n-1
+    if (min(gamma1(i),gamma1(i+1),den(i),den(i+1),pres(i),pres(i+1)) <= 0.) cycle
+    if (pres(i+1)==pres(i)) cycle
+    neval = neval + 1
+    buoy(i) = log(den(i+1)/den(i)) - log(pres(i+1)/pres(i))/(0.5*(gamma1(i) + gamma1(i+1)))
+    superad(i) = buoy(i)/abs(log(pres(i+1)/pres(i)))
+    if (r(i+1) < r(i)) buoy(i) = -buoy(i)  ! profile ordered surface to centre
+    if (r(i+1) < r(i)) superad(i) = -superad(i)
+ enddo
+ ! no interface between valid zones where the gradient could be evaluated
+ if (neval==0) then
+    write(*,"(/,a,i0,/)") ' Convective stability check not available for ieos=',ieos
+    return
+ endif
+
+ criterion = 'Schwarzschild'
+ if (maxval(mu(1:n)) - minval(mu(1:n)) > epsilon(0.)*maxval(mu(1:n))) criterion = 'Ledoux'
+ write(*,"(/,a,i0,a)") ' Checking convective stability of stellar profile with ieos=',ieos,&
+                       ' ('//trim(criterion)//' criterion)'
+ if (nempty > 0) write(*,"(a,i0,a)") ' WARNING: ',nempty,' zones have zero density or pressure'
+ if (nskip > 0) write(*,"(a,i0,a)") ' WARNING: Ignoring invalid Gamma_1 in ',nskip,' zones'
+
+ ! find contiguous unstable regions and report the significant ones
+ istart = 0
+ do i=1,n
+    if (i < n .and. buoy(min(i,n-1)) > 0.) then
+       if (istart==0) istart = i
+    elseif (istart > 0) then
+       buoyreg = sum(buoy(istart:i-1))
+       if (buoyreg > tol) then
+          nunstable = nunstable + 1
+          if (nunstable==1) then
+             rinner = min(r(istart),r(i))
+             write(*,"(/,a)") ' WARNING: star is convectively unstable:'
+          else
+             rinner = min(rinner,r(istart),r(i))  ! profile may be ordered surface to centre
+          endif
+          ! fraction by which a parcel rising through the whole region is less dense than its surroundings
+          underdense  = 1. - exp(-buoyreg)
+          superad_max = maxval(superad(istart:i-1))
+          msg = '   '//formatreal(min(r(istart),r(i))*udist/solarr,sigfigs=3,width=5)//' < r < '//&
+                formatreal(max(r(istart),r(i))*udist/solarr,sigfigs=3,width=5)//' Rsun ('//&
+                formatreal((min(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' < m < '//&
+                formatreal((max(mtab(istart),mtab(i))+mcore)*umass/solarm,sigfigs=3,width=5)//' Msun): '//&
+                formatreal(100.*underdense,sigfigs=3,width=4)//'% underdense -> '//trim(adjustl(instability_label(underdense)))
+          write(*,"(a)") trim(msg)
+       endif
+       istart = 0
+    endif
+ enddo
+
+ if (nunstable > 0) then
+    msg = ' WARNING: star will expand after relaxation for r > '//formatreal(rinner*udist/solarr,sigfigs=3)//' Rsun'
+    write(*,"(/,a)") trim(msg)
+    write(*,"(a)") '          (unstable regions convect, and since nothing removes heat at the stellar surface', &
+                   '           the convected energy can only be released by expanding the star)'
+    write(*,"(a)")
+ else
+    write(*,"(a,/)") ' Stellar profile is convectively stable'
+ endif
+
+end subroutine check_convective_stability
+
+!-----------------------------------------------------------------------
+!+
+!  describe the strength of a convective instability by the fraction
+!  by which a parcel rising through the unstable region becomes less
+!  dense than its surroundings
+!+
+!-----------------------------------------------------------------------
+function instability_label(underdense) result(label)
+ real, intent(in) :: underdense
+ character(len=19) :: label  ! right-aligned so that the columns line up
+
+ if (underdense < 0.05) then
+    label = 'mildly unstable'
+ elseif (underdense < 0.3) then
+    label = 'moderately unstable'
+ else
+    label = 'strongly unstable'
+ endif
+ label = adjustr(label)
+
+end function instability_label
 
 end module setstar_utils

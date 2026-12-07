@@ -39,7 +39,7 @@ module cooling
  implicit none
  character(len=*), parameter :: label = 'cooling'
 
- public :: init_cooling,energ_cooling
+ public :: init_cooling,energ_cooling,apply_ufloor
  public :: write_options_cooling,read_options_cooling
 
  logical, public :: cooling_in_step  = .false.
@@ -106,7 +106,8 @@ subroutine init_cooling(id,master,iprint,ierr)
     call init_cooling_solver(ierr)
  end select
 
- !--calculate the energy floor in code units
+ !--calculate the energy floor in code units; for non-ideal equations of
+ !  state the floor depends on density so is computed per particle in apply_ufloor
  if (icooling == 9) then
     ufloor = 0. ! because we calculate & use umin separately
  elseif (Tfloor > 0.) then
@@ -123,15 +124,45 @@ subroutine init_cooling(id,master,iprint,ierr)
 end subroutine init_cooling
 
 !-----------------------------------------------------------------------
+!+
+!  apply the temperature floor to the specific internal energy of a
+!  particle, given its mean molecular weight and composition (used only
+!  if variable), using the equation of state to get u(rho,Tfloor) if
+!  non-ideal
+!+
+!-----------------------------------------------------------------------
+subroutine apply_ufloor(ui,rhoi,mui,Xi,Zi,nfloor)
+ use eos, only:ieos,gmw,eos_is_non_ideal,get_u_from_rhoT,use_var_comp
+ real,    intent(inout) :: ui
+ real,    intent(in)    :: rhoi,mui,Xi,Zi
+ integer, intent(inout) :: nfloor
+ real :: umin
+
+ if (eos_is_non_ideal(ieos) .and. use_var_comp) then
+    umin = get_u_from_rhoT(rhoi,Tfloor,mui,ieos,X=Xi,Z=Zi)
+ elseif (eos_is_non_ideal(ieos)) then
+    umin = get_u_from_rhoT(rhoi,Tfloor,mui,ieos)
+ else
+    umin = ufloor*gmw/mui  ! ufloor is computed for the global mean molecular weight
+ endif
+ if (ui < umin) then
+    ui = umin
+    nfloor = nfloor + 1
+ endif
+
+end subroutine apply_ufloor
+
+!-----------------------------------------------------------------------
 !
 !   this routine returns the effective cooling rate du/dt
 !
 !-----------------------------------------------------------------------
 
-subroutine energ_cooling(xi,yi,zi,ui,rho,dt,divv,dudt,Tdust_in,mu_in,gamma_in,K2_in,kappa_in,abund_in,duhydro,ipart)
+subroutine energ_cooling(xi,yi,zi,ui,rho,dt,divv,dudt,Tdust_in,mu_in,gamma_in,K2_in,kappa_in,abund_in,duhydro,&
+                        ipart,X_local,Z_local)
  use io,      only:fatal
  use dim,     only:nabundances
- use eos,     only:gmw,gamma,ieos,get_temperature_from_u
+ use eos,     only:gmw,gamma,ieos,get_temperature_from_u,X_in,Z_in,use_var_comp
  use chem,    only:get_extra_abundances
  use cooling_ism,            only:nabn,energ_cooling_ism,abund_default,abundc,abunde,abundo,abundsi
  use cooling_gammie,         only:cooling_Gammie_explicit
@@ -147,7 +178,8 @@ subroutine energ_cooling(xi,yi,zi,ui,rho,dt,divv,dudt,Tdust_in,mu_in,gamma_in,K2
  real,         intent(in), optional :: Tdust_in,mu_in,gamma_in,K2_in,kappa_in   ! in cgs
  real,         intent(in), optional :: abund_in(nabn),duhydro
  integer,      intent(in), optional :: ipart
- real                       :: mui,gammai,Tgas,Tdust,K2,kappa
+ real,         intent(in), optional :: X_local,Z_local  ! composition of this particle, if variable
+ real                       :: mui,gammai,Tgas,Tdust,K2,kappa,Xlocal,Zlocal
  real :: abundi(nabn)
 
  dudt   = 0.
@@ -167,7 +199,13 @@ subroutine energ_cooling(xi,yi,zi,ui,rho,dt,divv,dudt,Tdust_in,mu_in,gamma_in,K2
          abundc,abunde,abundo,abundsi)
  endif
 
- Tgas  = get_temperature_from_u(ieos,xi,yi,zi,rho,ui,gammai,mui)
+ ! composition of this particle, if variable
+ Xlocal = X_in
+ Zlocal = Z_in
+ if (use_var_comp .and. present(X_local)) Xlocal = X_local
+ if (use_var_comp .and. present(Z_local)) Zlocal = Z_local
+
+ Tgas  = get_temperature_from_u(ieos,xi,yi,zi,rho,ui,gammai,mui,Xi=Xlocal,Zi=Zlocal)
  Tdust = Tgas
  if (present(Tdust_in)) Tdust = Tdust_in
 
@@ -185,7 +223,7 @@ subroutine energ_cooling(xi,yi,zi,ui,rho,dt,divv,dudt,Tdust_in,mu_in,gamma_in,K2
  case (9)
     call radcool_update_du(ipart,xi,yi,zi,rho,ui,duhydro,Tfloor)
  case default
-    call energ_cooling_solver(ui,dudt,rho,dt,mui,gammai,Tdust,K2,kappa)
+    call energ_cooling_solver(ui,Tgas,dudt,rho,dt,mui,gammai,Tdust,K2,kappa,Xlocal,Zlocal)
  end select
 
 end subroutine energ_cooling

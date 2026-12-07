@@ -10,7 +10,7 @@ module injectutils
 !
 ! :References: None
 !
-! :Owner: Siméon
+! :Owner: Daniel Price
 !
 ! :Runtime parameters: None
 !
@@ -21,9 +21,6 @@ module injectutils
 
  implicit none
  real, parameter :: phi = (sqrt(5.)+1.)/2. ! Golden ratio
-
- logical :: jets = .false.
- real    :: edge_velocity, opening_angle
 
 contains
 
@@ -59,7 +56,6 @@ subroutine inject_geodesic_sphere(sphere_number,first_particle,ires,r,v,u, &
  real,    intent(in), optional :: JKmuS(:)
  real :: h_sim,dir(3),rotmat(3,3),xyz(3),vxyz(3)
  real :: rstari,mstari,omega_veci(3),vterm
- logical :: jets_on
  integer :: j
 
  ! set h from number density n = rho/mpart (rho is mass density here)
@@ -73,12 +69,11 @@ subroutine inject_geodesic_sphere(sphere_number,first_particle,ires,r,v,u, &
  if (present(mstar))          mstari = mstar
  if (present(omega_vec))      omega_veci = omega_vec
  if (present(vwind_terminal)) vterm = vwind_terminal
- jets_on = (jets .and. isink == 1)
 
- call get_shell_rotation(sphere_number,jets_on,rotmat)
+ call get_shell_rotation(sphere_number,.false.,rotmat)
  do j=0,ires-1
-    call get_shell_direction(j,ires,rotmat,jets_on,dir)
-    call get_wind_velocity(dir,r,v,rstari,mstari,omega_veci,vterm,jets_on,xyz,vxyz)
+    call get_shell_direction(j,ires,rotmat,.false.,dir)
+    call get_wind_velocity(dir,r,v,rstari,mstari,omega_veci,vterm,0.,0.,xyz,vxyz)
     call add_or_update_particle(itype,xyz+x0,vxyz+v0, &
          h_sim,u,first_particle+j,npart,npartoftype,xyzh,vxyzu,JKmuS,isink)
  enddo
@@ -114,14 +109,15 @@ end subroutine get_shell_direction
 !  position (relative to the sink) and velocity (relative to the sink)
 !  of a wind particle at distance r in direction dir (unit vector) with
 !  radial velocity v, including the rotation of the star (omega_vec is
-!  the spin angular momentum per unit mass) or polar jets
+!  the spin angular momentum per unit mass) or polar jets with a given
+!  half opening angle (radians, no jets if zero) and edge velocity
 !+
 !-----------------------------------------------------------------------
-subroutine get_wind_velocity(dir,r,v,rstar,mstar,omega_vec,vwind_terminal,jets_on,xyz,vxyz)
+subroutine get_wind_velocity(dir,r,v,rstar,mstar,omega_vec,vwind_terminal,opening_angle,edge_velocity,xyz,vxyz)
  use units,   only:unit_velocity
  use physcon, only:km
  real,    intent(in)  :: dir(3),r,v,rstar,mstar,omega_vec(3),vwind_terminal
- logical, intent(in)  :: jets_on
+ real,    intent(in)  :: opening_angle,edge_velocity
  real,    intent(out) :: xyz(3),vxyz(3)
  real :: omega,wind_rotation_speed,omega_axis(3),radial_unit_vector(3)
 
@@ -140,7 +136,7 @@ subroutine get_wind_velocity(dir,r,v,rstar,mstar,omega_vec,vwind_terminal,jets_o
  endif
 
  radial_unit_vector = dir
- if (jets_on) then
+ if (opening_angle > 0.) then
     call velocity_jets(radial_unit_vector,r,v,edge_velocity,opening_angle,xyz,vxyz,vwind_terminal)
  elseif (omega > 0.01) then
     call velocity_rotating_sink(radial_unit_vector,r,v,omega,omega_axis,xyz,vxyz,rstar,omega_vec)
@@ -274,22 +270,6 @@ subroutine velocity_rotating_sink(radial_unit_vector,r,v,omega,omega_axis,&
  particle_velocity = particle_velocity + vomega_spin
 
 end subroutine velocity_rotating_sink
-
-!-----------------------------------------------------------------------
-!+
-!  Initialize reusable variables for jets properties
-!+
-!-----------------------------------------------------------------------
-subroutine init_jets(jet_edge_vel,jet_opening_angle)
- use physcon, only:km
- use units,   only:unit_velocity
- real, intent(in) :: jet_edge_vel,jet_opening_angle
-
- jets = .true.
- edge_velocity = jet_edge_vel * (km / unit_velocity)
- opening_angle = jet_opening_angle
-
-end subroutine init_jets
 
 !---------------------------------------------------------------------------
 !+

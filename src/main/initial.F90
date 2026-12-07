@@ -17,13 +17,13 @@ module initial
 ! :Dependencies: HIIRegion, analysis, apr, boundary, boundary_dyn,
 !   centreofmass, checkconserved, checkoptions, checksetup, cons2prim,
 !   cooling, cpuinfo, deriv, dim, dust, dust_formation, dynamic_dtmax,
-!   energies, eos, evwrite, extern_gr, externalforces, fileutils, forcing,
-!   growth, growth_coala, inject, io, io_control, io_summary,
-!   krome_interface, metric, metric_et_utils, metric_tools, mf_write,
-!   mpibalance, mpidomain, mpimemory, mpiutils, nicil, nicil_sup, omputils,
-!   options, part, partinject, porosity, ptmass, radiation_utils,
-!   readwrite_dumps, readwrite_infile, subgroup, timestep, timestep_ind,
-!   timing, units, utils_subgroup, writeheader
+!   energies, eos, evolve_utils, evwrite, extern_gr, externalforces,
+!   fileutils, forcing, growth, growth_coala, inject, io, io_control,
+!   io_summary, krome_interface, metric, metric_et_utils, metric_tools,
+!   mf_write, mpibalance, mpidomain, mpimemory, mpiutils, nicil, nicil_sup,
+!   omputils, options, part, porosity, ptmass, ptmass_wind,
+!   radiation_utils, readwrite_dumps, readwrite_infile, subgroup, timestep,
+!   timestep_ind, timing, units, utils_subgroup, writeheader
 !
 
  implicit none
@@ -107,18 +107,19 @@ subroutine startrun(infile,logfile,evfile,dumpfile,noread)
  use centreofmass,     only:get_centreofmass,print_particle_extent
  use dynamic_dtmax,    only:get_dtmax_initial
  use energies,         only:xyzcom
- use inject,           only:init_inject,inject_particles,inject_type
+ use inject,           only:init_inject
+ use ptmass_wind,      only:init_ptmass_wind
  use krome_interface,  only:initialise_krome
  use mpibalance,       only:balancedomains
  use mpiutils,         only:reduceall_mpi
- use part,             only:npart,npartoftype,alphaind,ntot,update_npartoftypetot,&
+ use part,             only:npart,alphaind,ntot,update_npartoftypetot,&
                             iamtype,igas,nptmass,xyzmh_ptmass,vxyz_ptmass,&
-                            xyzh,vxyzu,ibin,ibin_old,ibin_wake,ibelong,rho
- use partinject,       only:update_injected_particles
+                            xyzh,vxyzu,ibin,ibin_old,ibin_wake,ibelong,rho,use_winds
+ use evolve_utils,     only:inject_particles_and_winds
  use readwrite_dumps,  only:dt_read_in
  use timing,           only:get_timings
  use timestep,         only:time,dt,dtextforce,dtcourant,dtforce,dtinject,dtmax
- use timestep_ind,     only:ibinnow,init_ibin,istepfrac,nbinmax
+ use timestep_ind,     only:ibinnow,init_ibin,istepfrac
  use writeheader,      only:write_header
  use metric,           only:update_metric
  character(len=*), intent(inout) :: infile
@@ -127,8 +128,6 @@ subroutine startrun(infile,logfile,evfile,dumpfile,noread)
  integer :: ierr,i
  real    :: dtnew_first,dtsinkgas,dummy(3)
  logical :: read_files
- integer :: npart_old
-
  read_files = .true.
  if (present(noread)) read_files = .not.noread
 
@@ -188,17 +187,18 @@ subroutine startrun(infile,logfile,evfile,dumpfile,noread)
  call initialise_sink_particle_forces(time,dtextforce,dtsinkgas,logfile,ierr)
  if (ierr /= 0) call fatal('initial','error in sink particle setup')
 
- ! inject particles at t=0, and get timestep constraint on this
+ ! initialise particle injection, then the winds from sink particles
+ ! (injection modules may set the winds of the sink particles)
  if (inject_parts) then
-    ! wind injection works with MPI, the other injection modules do not (yet)
-    if (mpi .and. inject_type /= 'wind') call fatal('initial','MPI currently not compatible with particle injection')
+    ! winds from sink particles work with MPI, the injection modules do not (yet)
+    if (mpi) call fatal('initial','MPI currently not compatible with particle injection')
     call init_inject(ierr)
     if (ierr /= 0) call fatal('initial','error initialising particle injection')
-    npart_old = npart
-    call inject_particles(time,0.,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,&
-                          npart,npart_old,npartoftype,dtinject)
-    call update_injected_particles(npart_old,npart,istepfrac,nbinmax,time,dtmax,dt,dtinject)
  endif
+ call init_ptmass_wind(ierr)
+ if (ierr /= 0) call fatal('initial','error initialising winds from sink particles')
+ ! inject particles at t=0, and get timestep constraint on this
+ if (inject_parts .or. use_winds) call inject_particles_and_winds(time,0.,dtmax,dt,dtinject)
 
  ! set initial chemical abundance values
  call initialise_krome()
@@ -558,7 +558,7 @@ subroutine initialise_sink_particle_forces(time,dtextforce,dtsinkgas,logfile,ier
  use mpiutils,         only:reduce_in_place_mpi,reduceall_mpi
  use io,               only:iprint,id,master,nprocs
  use io_control,       only:set_rhofinal1
- use HIIRegion,        only:iH2R,initialize_H2R,update_ionrates
+ use HIIRegion,        only:iH2R,initialize_H2R,update_ionrates,tlast_HII
  use part,             only:ipert
  use subgroup,         only:subgroup_search,subgroup_init,update_kappa
  use utils_subgroup,   only:get_subgroup
@@ -601,6 +601,7 @@ subroutine initialise_sink_particle_forces(time,dtextforce,dtsinkgas,logfile,ier
  if (iH2R > 0) then
     call initialize_H2R
     call update_ionrates(nptmass,xyzmh_ptmass,h_acc)
+    tlast_HII = time
  endif
 
  if (nptmass > 0) then

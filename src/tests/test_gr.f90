@@ -871,7 +871,7 @@ subroutine test_entropy_step(ntests,npass)
        cycle
     endif
     rho = rho_cgs(k)/unit_density
-    u   = get_u_from_rhoT(rho,temp0(k),ieos)
+    u   = get_u_from_rhoT(rho,temp0(k),gmw,ieos)
     vxyzu0(4) = u
     pres = get_pressure(ieos,xyz0,rho,vxyzu0)
     temp = get_temperature(ieos,xyz0,rho,vxyzu0)
@@ -889,7 +889,7 @@ subroutine test_entropy_step(ntests,npass)
        dsdt = dudt/(kboltz*temp)
        dsdt = correct_entropy_derivative(ien_entropy_s,x,dsdt,dt,ieos,xyz0,rho,u,pres)
        call get_p_from_rho_s(ieos,s + dt*dsdt,rho,gmw,pres1,temp1)
-       u1   = get_u_from_rhoT(rho,temp1,ieos)
+       u1   = get_u_from_rhoT(rho,temp1,gmw,ieos)
        call checkval(u1/uexact,1.,tol(k),nerr((k-1)*nx+j),'u/u_exact after s entropy step')
     enddo
  enddo
