@@ -42,7 +42,7 @@ module setup
  integer           :: np,ieos_in,iH2R_in
  real              :: Rsink_au,Rcloud_pc,Mcloud_msun,Temperature,mu,alphavir,beta_rot
  real              :: density_contrast,r_ambient,masstoflux
- logical           :: bdy_layer
+ logical           :: bdy_layer,vfield_from_cube
  ! critical mass-to-flux ratio of a uniform sphere in code units (Mouschovias & Spitzer 1976)
  real, parameter   :: rmasstoflux_crit = 2./3.*0.53*sqrt(5./pi)
  real(kind=8)      :: mass_fac,dist_fac
@@ -62,6 +62,7 @@ contains
 subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,time,fileprefix)
  use physcon,      only:solarm,pc,kboltz,mass_proton_cgs,au,myr
  use velfield_turb, only:set_velfield_turb
+ use velfield,     only:set_velfield_from_cubes
  use setup_params, only:rmax,rhozero,npart_total,ihavesetupB
  use spherical,    only:set_sphere
  use part,         only:igas,set_particle_type,init_rho_from_h,Bxyz
@@ -72,6 +73,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use centreofmass, only:reset_centreofmass
  use ptmass,       only:h_acc,r_crit,rho_crit_cgs,icreate_sinks,tmax_acc,h_soft_sinkgas, &
                         r_merge_uncond,use_regnbody,f_crit_override,tseeds
+ use datafiles,    only:find_phantom_datafile
  use eos,          only:ieos,gmw
  use kernel,       only:hfact_default
  use mpidomain,    only:i_belong
@@ -87,13 +89,21 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real,             intent(out)   :: massoftype(:)
  real,             intent(inout) :: time
  character(len=*), intent(in)    :: fileprefix
+ character(len=20), parameter :: filevx = 'cube_v1.dat'
+ character(len=20), parameter :: filevy = 'cube_v2.dat'
+ character(len=20), parameter :: filevz = 'cube_v3.dat'
  integer                      :: i,ierr,npart_cloud,nbdy
  real                         :: r2,totmass,epotgrav,t_ff,psep,cs2,omega,Bzero
  logical                      :: new_infile
  character(len=16)            :: lattice
+ character(len=120) :: filex,filey,filez
+
+ filex = ''
+ filey = ''
+ filez = ''
 
  !--Set default values
- np          = size(xyzh(1,:))
+ np          = 3000000
  gamma       = 5./3.         ! irrelevant for ieos = 1,8
  Temperature = 10.0          ! Temperature in Kelvin (required for polyK only)
  Rsink_au    = 5.            ! Sink radius [au]
@@ -144,7 +154,14 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  !--Set velocities (turbulent velocity field generated on the fly)
  write(*,"(1x,a)") 'Setting up velocity field on the particles...'
  vxyzu(:,:) = 0.
- call set_velfield_turb(npart,xyzh,vxyzu,rmax,ierr)
+ if (vfield_from_cube) then
+    filex = find_phantom_datafile(filevx,'velfield')
+    filey = find_phantom_datafile(filevy,'velfield')
+    filez = find_phantom_datafile(filevz,'velfield')
+    call set_velfield_from_cubes(xyzh,vxyzu,npartoftype(igas),filex,filey,filez,1.,rmax,.false.,ierr)
+ else
+    call set_velfield_turb(npart,xyzh,vxyzu,rmax,ierr)
+ endif
  if (ierr /= 0) call fatal('setup','error setting up velocity field')
 
  !--Setting the centre of mass of the cloud to be zero
@@ -414,6 +431,7 @@ subroutine get_defaults_cluster(icluster,default_cluster)
  iH2R_in  = 0
  alphavir = 2.
  beta_rot = 0.
+ vfield_from_cube = .false.
  call get_defaults_ambient()
  select case (icluster)
  case(4)
@@ -437,6 +455,7 @@ subroutine get_defaults_cluster(icluster,default_cluster)
     mu          = 2.35    ! mean molecular weight
     iH2R_in     = 1       ! switch HII regions
     Temperature = 10.
+    vfield_from_cube = .true.
     if (maxvxyzu < 4) then
        ieos_in = 1        ! no HII regions without the thermal energy
        iH2R_in = 0
@@ -489,6 +508,7 @@ subroutine get_input_from_prompts()
  call prompt('Enter the mean molecular weight (used for initial sound speed)',mu)
  call prompt('Enter the turbulent virial ratio parameter (2 Ekin/Egrav) ',alphavir)
  call prompt('Enter the rotational energy ratio beta_rot = Erot/|Egrav|',beta_rot,0.)
+ call prompt('Turbulent velocity field from precalculated cubes? (yes: cubes; no: internal)',vfield_from_cube)
  call prompt('Enter the cloud/ambient density contrast (<= 1: no ambient medium)',density_contrast,0.)
  if (density_contrast > 1.) then
     call prompt('Enter the outer radius of the ambient medium (in R_cloud)',r_ambient,1.)
@@ -530,7 +550,8 @@ subroutine write_setupfile(filename)
  write(iunit,"(/,a)") '# options for cloud dynamics'
  call write_inopt(alphavir,'alphavir', 'Turbulent virial parameter', iunit)
  call write_inopt(beta_rot,'beta_rot','rotational energy ratio Erot/|Egrav| (solid body about z)',iunit)
- call write_options_turb(iunit)
+ call write_inopt(vfield_from_cube,'vfield_from_cube','Use precalculated cubes for initial turbulence',iunit)
+ if (.not.(vfield_from_cube)) call write_options_turb(iunit)
  write(iunit,"(/,a)") '# options for ambient medium'
  call write_inopt(density_contrast,'density_contrast','cloud/ambient density contrast (<= 1: no ambient medium)',iunit)
  call write_inopt(r_ambient,'r_ambient','outer radius of the ambient medium in units of R_cloud',iunit)
@@ -576,7 +597,8 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(iH2R_in,'iH2R_in',db,errcount=nerr)
  call read_inopt(ieos_in,'ieos_in',db,errcount=nerr)
  call read_inopt(Rsink_au,'Rsink_au',db,errcount=nerr)
- call read_options_turb(db,nerr)
+ call read_inopt(vfield_from_cube,'vfield_from_cube',db,errcount=nerr)
+ if (.not.vfield_from_cube) call read_options_turb(db,nerr)
  call read_inopt(alphavir,'alphavir', db, errcount=nerr)
  call read_inopt(beta_rot,'beta_rot',db,min=0.,errcount=nerr)
  call read_inopt(density_contrast,'density_contrast',db,min=0.,errcount=nerr)
