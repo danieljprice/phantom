@@ -22,7 +22,7 @@ module test
 !   testiorig, testkdtree, testkernel, testlinalg, testlum, testmpi,
 !   testneigh, testnimhd, testorbits, testpart, testpoly, testptmass,
 !   testradiation, testrwdump, testsedov, testsetdisc, testsethier,
-!   testsetstar, teststep, testunits, testwind, timing
+!   testsetstar, teststep, testunits, testvelfieldturb, testwind, timing
 !
  implicit none
  public :: testsuite

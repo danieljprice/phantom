@@ -13,25 +13,31 @@ module setup
 !
 ! :References: None
 !
-! :Owner: Daniel Price
+! :Owner: Yann Bernard
 !
 ! :Runtime parameters:
-!   - M_cloud     : *mass of cloud in solar masses*
-!   - R_cloud     : *radius of cloud in pc*
-!   - Rsink_au    : *sink radius in au*
-!   - Temperature : *Temperature*
-!   - dist_fac    : *distance unit in pc*
-!   - iH2R_in     : *HII feedback algorithm id*
-!   - ieos_in     : *eq. of state (1: isothermal, 2: adiabatic, 8: barotropic, 21: HII region)*
-!   - mass_fac    : *mass unit in Msun*
-!   - mu          : *mean molecular weight*
-!   - np          : *number of particles in sphere*
-!   - relax       : *relax the cloud?*
+!   - M_cloud          : *mass of cloud in solar masses*
+!   - R_cloud          : *radius of cloud in pc*
+!   - Rsink_au         : *sink radius in au*
+!   - Temperature      : *Temperature*
+!   - alphavir         : *Turbulent virial parameter*
+!   - bdy_layer        : *surround the ambient medium with frozen boundary particles*
+!   - beta_rot         : *rotational energy ratio Erot/|Egrav| (solid body about z)*
+!   - density_contrast : *cloud/ambient density contrast (<= 1: no ambient medium)*
+!   - dist_fac         : *distance unit in pc*
+!   - iH2R_in          : *HII feedback algorithm id*
+!   - ieos_in          : *eq. of state (1: isothermal, 2: adiabatic, 8: barotropic, 21: HII region)*
+!   - mass_fac         : *mass unit in Msun*
+!   - masstoflux       : *mass-to-flux ratio in units of critical (uniform field along z)*
+!   - mu               : *mean molecular weight*
+!   - np               : *number of particles in sphere*
+!   - r_ambient        : *outer radius of the ambient medium in units of R_cloud*
+!   - vfield_from_cube : *Use precalculated cubes for initial turbulence*
 !
 ! :Dependencies: HIIRegion, centreofmass, datafiles, dim, eos,
-!   infile_utils, io, kernel, mpidomain, part, physcon, prompting, ptmass,
-!   setup_params, setvfield, spherical, subgroup, timestep, units,
-!   utils_shuffleparticles, velfield
+!   infile_utils, io, kernel, mpidomain, mpiutils, part, physcon,
+!   prompting, ptmass, setup_params, setvfield, spherical, subgroup,
+!   timestep, units, velfield, velfield_turb
 !
  use dim,     only:maxvxyzu,mhd
  use physcon, only:pi
@@ -193,7 +199,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     if (density_contrast <= 1. .and. id==master) call warning('setup', &
        'MHD without an ambient medium: the field is unconfined at the cloud edge')
  endif
-
 
  ! always set the accretion radius from the value in au given in the .setup file
  h_acc = Rsink_au*au/udist
