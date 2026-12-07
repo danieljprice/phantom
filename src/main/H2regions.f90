@@ -51,7 +51,7 @@ module HIIRegion
  real   , public               :: dt_HII      ! interval until the next update
  real   , public               :: tlast_HII   ! time of the previous update
  integer, public               :: nside_H2R = 1   ! HEALPix Nside of the sectors (iH2R=4): 12*Nside**2 sectors
-                                                  ! (0: whole sphere only)
+ ! (0: whole sphere only)
  integer, public               :: nsec_H2R  = 12
  real   , allocatable, public  :: rstrom_sec(:,:) ! Stromgren radius of each sector of each sink (nsec,maxptmass)
  logical, allocatable, public  :: sectors_on(:)   ! sink solved in sectors (else isotropic) (maxptmass)
