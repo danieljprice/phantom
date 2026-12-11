@@ -256,7 +256,7 @@ subroutine check_and_write_dump(time,tstart,tcpustart,rhomaxnow,nsteps,&
                                 nout,noutput,noutput_dtmax,ncount_fulldumps,&
                                 dumpfile,infile,evfile,logfile,abortrun)
  use dim,              only:ind_timesteps,inject_parts,driving,idumpfile,use_apr
- use io,               only:iprint,iwritein,id,master,flush_warnings
+ use io,               only:iprint,iwritein,id,master,flush_warnings,fatal
  use io_control,       only:at_simulation_end,check_for_full_dump
  use fileutils,        only:getnextfilename
  use forcing,          only:write_forcingdump
@@ -284,6 +284,7 @@ subroutine check_and_write_dump(time,tstart,tcpustart,rhomaxnow,nsteps,&
  logical,          intent(out)   :: abortrun
  logical :: fulldump,writedump
  character(len=120) :: dumpfile_orig
+ integer :: iunder
  real(kind=4) :: t1,t2,tcpu1,tcpu2
 
  dumpfile_orig = trim(dumpfile)
@@ -305,8 +306,10 @@ subroutine check_and_write_dump(time,tstart,tcpustart,rhomaxnow,nsteps,&
        dumpfile = getnextfilename(dumpfile,idumpfile)
        dumpfile_orig = trim(dumpfile)
     else
-       ! an internal write into dumpfile itself is undefined (gives an empty name with ifort)
-       dumpfile = dumpfile(:index(dumpfile,'_')-1)//'.restart'
+       iunder = index(dumpfile,'_',back=.true.)
+       if (iunder < 2 .or. iunder+7 > len(dumpfile)) &
+          call fatal('evolve','cannot make a .restart name from '//trim(dumpfile))
+       dumpfile = dumpfile(:iunder-1)//'.restart'
     endif
  endif
 
