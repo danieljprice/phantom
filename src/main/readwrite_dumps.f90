@@ -44,7 +44,7 @@ contains
 !  (this is everything needed to restart a run)
 !+
 !-------------------------------------------------------------------
-recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
+recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG,ierrwrite)
  use dim,   only:maxp,maxvxyzu,maxalpha,ndivcurlv,ndivcurlB,maxgrav,gravity,use_dust,&
                    track_lum,use_dustgrowth,store_dust_temperature,gr,do_nucleation,&
                    ind_timesteps,mhd_nonideal,use_krome,h2chemistry,update_muGamma,mpi,use_apr
@@ -80,6 +80,7 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
  integer,          intent(in), optional :: iorder(:)
  logical,          intent(in), optional :: sphNG
  integer(kind=8),  intent(in), optional :: ntotal
+ integer,          intent(out), optional :: ierrwrite
 
  integer, parameter :: isteps_sphNG = 0, iphase0 = 0
  integer(kind=8)    :: ilen(4)
@@ -94,6 +95,8 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
  character(len=120)    :: blankarray
  type(dump_h)          :: hdr
  real, allocatable :: temparr(:),temparrdg(:)
+
+ if (present(ierrwrite)) ierrwrite = 0
  !
  !--collect global information from MPI threads
  !
@@ -184,7 +187,10 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
  !--all tasks give up together if the master could not open the file: the others would
  !  otherwise wait in the collective calls below for a master that has already left
  !
- if (reduceall_mpi('max',ierropen) /= 0) return
+ if (reduceall_mpi('max',ierropen) /= 0) then
+    if (present(ierrwrite)) ierrwrite = 1
+    return
+ endif
 
  !
  !--columns computed from other arrays: once here, not in every pass of the
