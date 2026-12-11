@@ -872,7 +872,7 @@ end subroutine init_conservation_checks
 !+
 !----------------------------------------------------------------
 subroutine write_initial_dump(time,dumpfile,infile,logfile,evfile)
- use io,               only:id,master,iprint,idisk1,iwritein
+ use io,               only:id,master,iprint,idisk1,iwritein,fatal
  use readwrite_dumps,  only:write_fulldump
  use readwrite_infile, only:write_infile
  use mpiutils,         only:barrier_mpi
@@ -881,7 +881,7 @@ subroutine write_initial_dump(time,dumpfile,infile,logfile,evfile)
  character(len=*), intent(inout) :: dumpfile
  real,             intent(in)    :: time
  character(len=len(dumpfile)) :: dumpfileold
- integer :: ipostmp
+ integer :: ipostmp,ierr
  logical :: iexist
  !
  ! write initial conditions to output file
@@ -892,7 +892,8 @@ subroutine write_initial_dump(time,dumpfile,infile,logfile,evfile)
     if (ipostmp > 0) then
        dumpfileold = dumpfile
        dumpfile = trim(dumpfile(1:ipostmp-1))
-       call write_fulldump(time,trim(dumpfile))
+       call write_fulldump(time,trim(dumpfile),ierrwrite=ierr)
+       if (ierr /= 0) call fatal('initial','could not write '//trim(dumpfile)//', keeping '//trim(dumpfileold))
        if (id==master) call write_infile(infile,logfile,evfile,trim(dumpfile),iwritein,iprint)
        !
        !  delete temporary dump file dump_00000.tmp if it exists
