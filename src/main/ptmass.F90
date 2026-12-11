@@ -23,7 +23,7 @@ module ptmass
 !
 ! :Runtime parameters:
 !   - f_acc           : *particles < f_acc*h_acc accreted without checks*
-!   - f_crit_override : *sink formation if rho > f_crit_override*rho_crit and 2h < h_acc, other tests ignored*
+!   - f_crit_override : *sink forced if rho > f_crit_override*rho_crit; 2h<h_acc and r_crit still apply*
 !   - h_acc           : *accretion radius for new sink particles*
 !   - h_soft_sinkgas  : *softening length for new sink particles*
 !   - h_soft_sinksink : *softening length between sink particles*
@@ -101,7 +101,8 @@ module ptmass
  real, public :: ck(2)
 
  ! Note for above: if f_crit_override > 0, then will make a sink when rho > f_crit_override*rho_crit_cgs, ignoring the
- ! energy, divv and potential tests; the 2h < h_acc test still applies
+ ! energy, divv and potential tests; the 2h < h_acc test still applies and particles within r_crit of an
+ ! existing sink are never candidates.
  ! This is a dangerous parameter since failure to form a sink might be indicative of another problem.
  ! This is a hard-coded parameter due to this danger, but will appear in the .in file if set > 0.
 
@@ -2632,7 +2633,7 @@ subroutine write_options_ptmass(iunit)
        endif
        if (f_crit_override > 0. .or. l_crit_override) then
           call write_inopt(f_crit_override,'f_crit_override', &
-                           'sink formation if rho > f_crit_override*rho_crit and 2h < h_acc, other tests ignored',iunit)
+                           'sink forced if rho > f_crit_override*rho_crit; 2h<h_acc and r_crit still apply',iunit)
        endif
        call write_inopt(h_soft_sinkgas,'h_soft_sinkgas','softening length for new sink particles', iunit)
     endif
