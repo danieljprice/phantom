@@ -23,7 +23,7 @@ module ptmass
 !
 ! :Runtime parameters:
 !   - f_acc           : *particles < f_acc*h_acc accreted without checks*
-!   - f_crit_override : *unconditional sink formation if rho > f_crit_override*rho_crit*
+!   - f_crit_override : *sink forced if rho > f_crit_override*rho_crit; 2h<h_acc and r_crit still apply*
 !   - h_acc           : *accretion radius for new sink particles*
 !   - h_soft_sinkgas  : *softening length for new sink particles*
 !   - h_soft_sinksink : *softening length between sink particles*
@@ -100,7 +100,9 @@ module ptmass
  real, public :: dk(3)
  real, public :: ck(2)
 
- ! Note for above: if f_crit_override > 0, then will unconditionally make a sink when rho > f_crit_override*rho_crit_cgs
+ ! Note for above: if f_crit_override > 0, then will make a sink when rho > f_crit_override*rho_crit_cgs, ignoring the
+ ! energy, divv, potential and active-neighbour tests; the 2h < h_acc test still applies and particles within r_crit of an
+ ! existing sink are not candidates (with icreate_sinks=2, only sinks with at least the current h_acc count).
  ! This is a dangerous parameter since failure to form a sink might be indicative of another problem.
  ! This is a hard-coded parameter due to this danger, but will appear in the .in file if set > 0.
 
@@ -1174,6 +1176,7 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  real(4) :: divvi,potenj_min,poteni
  integer :: ifail,nacc,j,k,n,nk,itype,itypej,itypek,ifail_array(inosink_max),id_rhomax,nneigh_act,new_nptmass
  logical :: accreted,iactivej,isgasj,isdustj,calc_exact_epot,ForceCreation
+ logical, save :: warned_override_h = .false.
 
  ifail       = 0
  ifail_array = 0
@@ -1198,11 +1201,6 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
 !
  if (id == id_rhomax) then
     if (itest < 0 .or. itest > maxpsph) call fatal('ptmass','index out of range testing for sink creation')
-    if (ForceCreation) then
-       write(iprint,"(/,1x,a,2(Es18.6,a))") 'ptmass_create: WARNING! rhomax = ',rhomax*unit_density,' > ', &
-                                             f_crit_override*rho_crit_cgs,' = f_crit_override*rho_crit  (cgs units)'
-       write(iprint,"(/,1x,a)")             'ptmass_create: WARNING! Forcing sink formation despite tests not passing!'
-    endif
     xi = xyzh(1,itest)
     yi = xyzh(2,itest)
     zi = xyzh(3,itest)
@@ -1285,6 +1283,12 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  if (hi > 0.5*h_acc) then
     if (iverbose >= 1) write(iprint,"(/,1x,2(a,es10.3),a)") 'ptmass_create: FAILED because 2h > h_acc (',2*hi,' > ',h_acc,')'
     call summary_ptmass_fail(inosink_h)
+    if (ForceCreation .and. .not.warned_override_h) then
+       if (id==id_rhomax) write(iprint,"(/,1x,a,es10.3,a)") &
+          'ptmass_create: WARNING! f_crit_override cannot create a sink while 2h > h_acc (rho = ', &
+          rhomax*unit_density,' g/cm^3); reported once'
+       warned_override_h = .true.
+    endif
     if (.not. record_created) return
     ifail_array(inosink_h) = 1
  endif
@@ -1591,6 +1595,8 @@ subroutine ptmass_create(nptmass,npart,itest,xyzh,pxyzu,fxyzu,fext,divcurlv,pote
  if (ForceCreation) then
     if (ifail > 0 .and. is_accretable(itype) .and. hi < 0.5*h_acc) then
        if (id==id_rhomax) then
+          write(iprint,"(/,1x,a,2(Es18.6,a))") 'ptmass_create: WARNING! rhomax = ',rhomax*unit_density,' > ', &
+                                                f_crit_override*rho_crit_cgs,' = f_crit_override*rho_crit  (cgs units)'
           write(iprint,"(/,1x,a)")'ptmass_create: OVERRIDING sink failure creation given high density'
           ! list all failure modes that are overridden
           if (ifail_array(inosink_therm)==1) then
@@ -2626,8 +2632,8 @@ subroutine write_options_ptmass(iunit)
           call write_inopt(merge_release_sort,"merge_release_sort","Sort masses during release of stars (Sink merge)",iunit)
        endif
        if (f_crit_override > 0. .or. l_crit_override) then
-          call write_inopt(f_crit_override,'f_crit_override' ,'unconditional sink formation if rho > f_crit_override*rho_crit',&
-                           iunit)
+          call write_inopt(f_crit_override,'f_crit_override', &
+                           'sink forced if rho > f_crit_override*rho_crit; 2h<h_acc and r_crit still apply',iunit)
        endif
        call write_inopt(h_soft_sinkgas,'h_soft_sinkgas','softening length for new sink particles', iunit)
     endif
