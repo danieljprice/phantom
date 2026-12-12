@@ -467,7 +467,7 @@ end subroutine expensive_leaves_first
 !+
 !-----------------------------------------------------------------------
 subroutine get_neighbour_list(inode,mylistneigh,nneigh,xyzh,xyzcache,ixyzcachesize, &
-                              getj,f,remote_export,cell_xpos,cell_xsizei,cell_rcuti)
+                              getj,f,remote_export,cell_xpos,cell_xsizei,cell_rcuti,cache_h1)
  use io,       only:nprocs,warning,fatal
  use dim,      only:mpi
  use kernel,   only:radkern
@@ -478,7 +478,7 @@ subroutine get_neighbour_list(inode,mylistneigh,nneigh,xyzh,xyzcache,ixyzcachesi
  integer, intent(out) :: nneigh
  real,    intent(in)  :: xyzh(:,:)
  real,    intent(out) :: xyzcache(:,:)
- logical, intent(in),  optional :: getj
+ logical, intent(in),  optional :: getj,cache_h1
  real,    intent(out), optional :: f(lenfgrav)
  logical, intent(out), optional :: remote_export(:)
  real,    intent(in),  optional :: cell_xpos(3),cell_xsizei,cell_rcuti
@@ -486,7 +486,7 @@ subroutine get_neighbour_list(inode,mylistneigh,nneigh,xyzh,xyzcache,ixyzcachesi
  real :: fgrav(lenfgrav)
  real :: xsizei,rcuti
  integer :: nrem,ntr,k
- logical :: get_j,global_search,get_f
+ logical :: get_j,global_search,get_f,do_cache_h1
 !
 !--retrieve geometric centre of the node and the search radius (e.g. 2*hmax)
 !
@@ -517,6 +517,8 @@ subroutine get_neighbour_list(inode,mylistneigh,nneigh,xyzh,xyzcache,ixyzcachesi
  !
  get_j = .false.
  if (present(getj)) get_j = getj
+ do_cache_h1 = .true.
+ if (present(cache_h1)) do_cache_h1 = cache_h1
 
  get_f = (gravity .and. present(f))
 
@@ -547,7 +549,7 @@ subroutine get_neighbour_list(inode,mylistneigh,nneigh,xyzh,xyzcache,ixyzcachesi
                           leaf_is_active,get_j,get_f,fgrav,inode)
  else
     call getneigh(node,xpos,xsizei,rcuti,mylistneigh,nneigh,xyzcache,ixyzcachesize,&
-                     leaf_is_active,get_j,get_f,fgrav)
+                     leaf_is_active,get_j,get_f,fgrav,cache_h1=do_cache_h1)
  endif
 
  if (get_f) f = fgrav
@@ -699,9 +701,9 @@ end subroutine get_leaf_neighbours
 !+
 !----------------------------------------------------------------
 subroutine getneigh(node,xpos,xsizei,rcuti,listneigh,nneigh,xyzcache,ixyzcachesize,leaf_is_active,&
-                    get_hj,get_f,fnode,remote_export,nq)
+                    get_hj,get_f,fnode,remote_export,nq,cache_h1)
  use io,       only:fatal,id
- use part,     only:gravity
+ use part,     only:gravity,periodic
  use kernel,   only:radkern
  type(kdnode), intent(in)  :: node(:) !ncellsmax+1)
  integer,      intent(in)  :: ixyzcachesize
@@ -716,14 +718,15 @@ subroutine getneigh(node,xpos,xsizei,rcuti,listneigh,nneigh,xyzcache,ixyzcachesi
  real,         intent(out), optional :: fnode(lenfgrav)
  logical,      intent(out), optional :: remote_export(:)
  integer,      intent(in),  optional :: nq
+ logical,      intent(in),  optional :: cache_h1
  integer :: maxcache
  integer :: n,istack,il,ir
  integer :: nstack(maxdepth+1)
- real :: dx,dy,dz,xsizej,rcutj
+ real :: dx,dy,dz,xsizej,rcutj,xsize_rcut
  real :: rcut,rcut2,r2
  real :: xoffset,yoffset,zoffset,tree_acc2
  logical :: open_tree_node
- logical :: global_walk
+ logical :: global_walk,do_cache_h1
 #ifdef GRAVITY
  real :: quads(6)
  real :: dr,totmass_node
@@ -733,7 +736,10 @@ subroutine getneigh(node,xpos,xsizei,rcuti,listneigh,nneigh,xyzcache,ixyzcachesi
     call fatal('getneigh','get_f but fnode not passed...')
  endif
  if (present(fnode)) fnode(:) = 0.
- rcut     = rcuti
+ rcut       = rcuti
+ xsize_rcut = xsizei + rcuti
+ do_cache_h1 = .true.
+ if (present(cache_h1)) do_cache_h1 = cache_h1
 
  if (ixyzcachesize > 0) then
     maxcache = size(xyzcache,1)
@@ -752,11 +758,21 @@ subroutine getneigh(node,xpos,xsizei,rcuti,listneigh,nneigh,xyzcache,ixyzcachesi
  istack = 1
  nstack(istack) = irootnode
  open_tree_node = .false.
+ xoffset = 0.
+ yoffset = 0.
+ zoffset = 0.
 
  over_stack: do while(istack /= 0)
     n = nstack(istack)
     istack = istack - 1
-    call get_sep(xpos,node(n)%xcen,dx,dy,dz,xoffset,yoffset,zoffset,r2)
+    if (periodic) then
+       call get_sep(xpos,node(n)%xcen,dx,dy,dz,xoffset,yoffset,zoffset,r2)
+    else
+       dx = node(n)%xcen(1) - xpos(1)
+       dy = node(n)%xcen(2) - xpos(2)
+       dz = node(n)%xcen(3) - xpos(3)
+       r2 = dx*dx + dy*dy + dz*dz
+    endif
     xsizej  = node(n)%size
     il      = node(n)%leftchild
     ir      = node(n)%rightchild
@@ -768,8 +784,10 @@ subroutine getneigh(node,xpos,xsizei,rcuti,listneigh,nneigh,xyzcache,ixyzcachesi
     if (get_hj) then  ! find neighbours within both hi and hj
        rcutj = radkern*node(n)%hmax
        rcut  = max(rcuti,rcutj)
+       rcut2 = (xsizei + xsizej + rcut)**2   ! node size + search radius
+    else
+       rcut2 = (xsize_rcut + xsizej)**2
     endif
-    rcut2 = (xsizei + xsizej + rcut)**2   ! node size + search radius
     ! only open nodes on the gravity criterion when the walk computes gravity.
     if (get_f) open_tree_node = tree_acc2*r2 < (xsizei + xsizej)**2   ! tree opening criterion for self-gravity
     if_open_node: if ((r2 < rcut2) .or. open_tree_node) then
@@ -780,7 +798,7 @@ subroutine getneigh(node,xpos,xsizei,rcuti,listneigh,nneigh,xyzcache,ixyzcachesi
                 remote_export(leaf_is_active(n)) = .true.
              endif
           else
-             call cache_neighbours(nneigh,n,ixyzcachesize,maxcache,listneigh,xyzcache,xoffset,yoffset,zoffset)
+             call cache_neighbours(nneigh,n,ixyzcachesize,maxcache,listneigh,xyzcache,xoffset,yoffset,zoffset,do_cache_h1)
           endif if_global_walk
        else
           if (istack+2 > maxdepth+1) call fatal('getneigh','stack overflow in getneigh')
@@ -1189,16 +1207,19 @@ end subroutine add_remote_leaf
 !  Cache particles within identified neighbour nodes
 !+
 !----------------------------------------------------------------
-subroutine cache_neighbours(nneigh,isrc,ixyzcachesize,maxcache,listneigh,xyzcache,xoffset,yoffset,zoffset)
- use part, only:treecache
+subroutine cache_neighbours(nneigh,isrc,ixyzcachesize,maxcache,listneigh,xyzcache,xoffset,yoffset,zoffset,cache_h1)
+ use part, only:treecache,periodic
  integer, intent(in)    :: isrc,ixyzcachesize,maxcache
  real,    intent(in)    :: xoffset,yoffset,zoffset
  integer, intent(inout) :: nneigh
  integer, intent(out)   :: listneigh(:)
  real,    intent(out)   :: xyzcache(:,:)
- integer :: npnode,ipart,num_to_cache,ip,inode
+ logical, intent(in), optional :: cache_h1
+ integer :: npnode,ipart,num_to_cache,ip,inode,i1
+ logical :: do_h1
 
- npnode = inoderange(2,isrc) - inoderange(1,isrc) + 1
+ i1     = inoderange(1,isrc)
+ npnode = inoderange(2,isrc) - i1 + 1
 
  if (nneigh + npnode <= ixyzcachesize) then
     num_to_cache = npnode
@@ -1208,26 +1229,51 @@ subroutine cache_neighbours(nneigh,isrc,ixyzcachesize,maxcache,listneigh,xyzcach
     num_to_cache = 0
  endif
 
+ do_h1 = (maxcache >= 4)
+ if (present(cache_h1)) do_h1 = (do_h1 .and. cache_h1)
+
  if (num_to_cache > 0) then
-    do ipart=1,num_to_cache
-       inode = inoderange(1,isrc)+ipart-1
-       ip = abs(inodeparts(inode))
-       listneigh(nneigh+ipart)  = ip
-       xyzcache(1,nneigh+ipart) = treecache(1,inode) + xoffset
-       xyzcache(2,nneigh+ipart) = treecache(2,inode) + yoffset
-       xyzcache(3,nneigh+ipart) = treecache(3,inode) + zoffset
-       if (maxcache >= 4) then
-          xyzcache(ih1,nneigh+ipart) = 1./treecache(4,inode)
+    if (.not. do_h1 .and. maxcache >= 5) then
+       if (periodic) then
+          do ipart=1,num_to_cache
+             inode = i1+ipart-1
+             listneigh(nneigh+ipart)   = abs(inodeparts(inode))
+             xyzcache(1,nneigh+ipart)  = treecache(1,inode) + xoffset
+             xyzcache(2,nneigh+ipart)  = treecache(2,inode) + yoffset
+             xyzcache(3,nneigh+ipart)  = treecache(3,inode) + zoffset
+             xyzcache(im,nneigh+ipart) = treecache(5,inode)
+          enddo
+       else
+          do ipart=1,num_to_cache
+             inode = i1+ipart-1
+             listneigh(nneigh+ipart)   = abs(inodeparts(inode))
+             xyzcache(1,nneigh+ipart)  = treecache(1,inode)
+             xyzcache(2,nneigh+ipart)  = treecache(2,inode)
+             xyzcache(3,nneigh+ipart)  = treecache(3,inode)
+             xyzcache(im,nneigh+ipart) = treecache(5,inode)
+          enddo
        endif
-       if (maxcache >= 5) then
-          xyzcache(im,nneigh+ipart) = treecache(5,inode)
-       endif
-    enddo
+    else
+       do ipart=1,num_to_cache
+          inode = i1+ipart-1
+          ip = abs(inodeparts(inode))
+          listneigh(nneigh+ipart)  = ip
+          xyzcache(1,nneigh+ipart) = treecache(1,inode) + xoffset
+          xyzcache(2,nneigh+ipart) = treecache(2,inode) + yoffset
+          xyzcache(3,nneigh+ipart) = treecache(3,inode) + zoffset
+          if (do_h1) then
+             xyzcache(ih1,nneigh+ipart) = 1./treecache(4,inode)
+          endif
+          if (maxcache >= 5) then
+             xyzcache(im,nneigh+ipart) = treecache(5,inode)
+          endif
+       enddo
+    endif
  endif
 
  if (num_to_cache < npnode) then
     do ipart=num_to_cache+1,npnode
-       listneigh(nneigh+ipart) = abs(inodeparts(inoderange(1,isrc)+ipart-1))
+       listneigh(nneigh+ipart) = abs(inodeparts(i1+ipart-1))
     enddo
  endif
 
