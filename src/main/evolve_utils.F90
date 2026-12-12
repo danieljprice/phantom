@@ -284,7 +284,7 @@ subroutine check_and_write_dump(time,tstart,tcpustart,rhomaxnow,nsteps,&
  logical,          intent(out)   :: abortrun
  logical :: fulldump,writedump
  character(len=120) :: dumpfile_orig
- integer :: iunder
+ integer :: iunder,ierr
  real(kind=4) :: t1,t2,tcpu1,tcpu2
 
  dumpfile_orig = trim(dumpfile)
@@ -339,12 +339,14 @@ subroutine check_and_write_dump(time,tstart,tcpustart,rhomaxnow,nsteps,&
  call get_timings(t1,tcpu1)
  if (writedump .and. write_files) then
     if (fulldump) then
-       call write_fulldump(time,dumpfile)
-       if (id==master) then
-          call write_infile(infile,logfile,evfile,dumpfile,iwritein,iprint)
-          if (driving) call write_forcingdump(time,dumpfile)
+       call write_fulldump(time,dumpfile,ierrwrite=ierr)
+       if (ierr == 0) then
+          if (id==master) then
+             call write_infile(infile,logfile,evfile,dumpfile,iwritein,iprint)
+             if (driving) call write_forcingdump(time,dumpfile)
+          endif
+          ncount_fulldumps = ncount_fulldumps + 1
        endif
-       ncount_fulldumps = ncount_fulldumps + 1
     else
        call write_smalldump(time,dumpfile)
     endif
