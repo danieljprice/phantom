@@ -393,7 +393,7 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG,ierrwrite)
        if (id==master) call warning('write_fulldump','parallel write of '//trim(dumpfile)// &
           ' failed: writing it again, and from now on, one task after another')
        dump_parallel_failed = .true.
-       call write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
+       call write_fulldump(t,dumpfile,ntotal,iorder,sphNG,ierrwrite)
        return
     endif
     call barrier_mpi()   ! the dump is complete on return
