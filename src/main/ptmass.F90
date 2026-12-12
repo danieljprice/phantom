@@ -101,7 +101,7 @@ module ptmass
  real, public :: ck(2)
 
  ! Note for above: if f_crit_override > 0, then will make a sink when rho > f_crit_override*rho_crit_cgs, ignoring the
- ! energy, divv and potential tests; the 2h < h_acc test still applies and particles within r_crit of an
+ ! energy, divv, potential and active-neighbour tests; the 2h < h_acc test still applies and particles within r_crit of an
  ! existing sink are never candidates.
  ! This is a dangerous parameter since failure to form a sink might be indicative of another problem.
  ! This is a hard-coded parameter due to this danger, but will appear in the .in file if set > 0.
