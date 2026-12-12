@@ -17,10 +17,10 @@ module evolve
 ! :Runtime parameters: None
 !
 ! :Dependencies: HIIRegion, apr, boundary_dyn, centreofmass,
-!   checkconserved, dim, dynamic_dtmax, easter_egg, energies, evolve_utils,
-!   forcing, growth_coala, inject, io, io_control, io_summary, mpiutils,
-!   part, partinject, ptmass, radiation_utils, step_lf_global, timestep,
-!   timestep_ind, timing
+!   checkconserved, dim, divb_projection, dynamic_dtmax, easter_egg,
+!   energies, evolve_utils, forcing, growth_coala, io, io_control,
+!   io_summary, mpiutils, part, ptmass, radiation_utils, step_lf_global,
+!   timestep, timestep_ind, timing
 !
  use dim, only:ind_timesteps
  implicit none
@@ -168,14 +168,12 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  use apr,          only:update_apr
  use boundary_dyn, only:dynamic_bdy,update_boundaries
  use dynamic_dtmax,only:check_dtmax_for_decrease
- use evolve_utils, only:ptmass_create_and_update_forces
- use inject,       only:inject_particles
- use HIIRegion,    only:iH2R,HIIuprate,HIIdt,HIIupdateflag
+ use evolve_utils, only:ptmass_create_and_update_forces,inject_particles_and_winds
+ use HIIRegion,    only:iH2R,HIIdt,HIIupdateflag,dt_HII,tlast_HII
  use io_control,   only:nfulldump
  use mpiutils,     only:reduceall_mpi
- use part,         only:npart,npartoftype,xyzh,vxyzu,fxyzu,apr_level,&
-                        xyzmh_ptmass,vxyz_ptmass,gravity,iboundary,ntot,ibin,iphase,rho
- use partinject,   only:update_injected_particles
+ use part,         only:npart,xyzh,vxyzu,fxyzu,apr_level,&
+                        gravity,iboundary,ntot,ibin,iphase,use_winds
  use ptmass,       only:icreate_sinks,ipart_createstars
  use timestep,     only:dtextforce,dtinject,rhomaxnow
  use timestep_ind, only:istepfrac,nbinmax,set_active_particles,write_binsummary,nactivetot,maxbins
@@ -186,14 +184,23 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
  integer,      intent(out)   :: nactive
  logical,      intent(in)    :: inject_flag_present
  real(kind=4) :: twallperdump
- integer :: npart_old,nalive,istepHII
+ integer :: nalive,istepHII,ibinHII
+ logical :: doHII,newstars
+
+ !
+ ! Sink creation
+ !
+ newstars = .false.
+ if (gravity .and. icreate_sinks > 0) then
+    newstars = (icreate_sinks == 2 .and. ipart_createstars /= 0)
+    call ptmass_create_and_update_forces(time,dtextforce)
+ endif
+
  !
  ! injection of new particles into simulation
  !
- if (inject_parts .and. .not. inject_flag_present) then
-    npart_old = npart
-    call inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,npart,npart_old,npartoftype,dtinject)
-    call update_injected_particles(npart_old,npart,istepfrac,nbinmax,time,dtmax,dt,dtinject)
+ if ((inject_parts .or. use_winds) .and. .not. inject_flag_present) then
+    call inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
     dtlast = dt
  endif
 
@@ -238,17 +245,19 @@ subroutine evol_prestep(time,dtmax,dt,t1,tcpu1,nactive,inject_flag_present)
     nactive = npart
  endif
 
- if (gravity .and. icreate_sinks > 0) call ptmass_create_and_update_forces(time,dtextforce)
-
  if (iH2R > 0) then
-    istepHII = 1
     if (ind_timesteps) then
-       istepHII = 2**nbinmax/HIIuprate
-       if (istepHII==0) istepHII = 1
+       !--update on the boundaries of the bin of timestep dtmax/2**ibinHII <= dt_HII, at least once per dtmax
+       ibinHII  = min(max(ceiling(log(dtmax/dt_HII)/log(2.)),0),int(nbinmax))
+       istepHII = 2**(nbinmax-ibinHII)
+       doHII    = (mod(istepfrac,istepHII) == 0)
+    else
+       doHII    = (time - tlast_HII >= min(dt_HII,dtmax))
     endif
-    if (mod(istepfrac,istepHII) == 0 .or. istepfrac == 1 .or. (icreate_sinks == 2 .and. ipart_createstars /= 0)) then
+    if (doHII .or. newstars) then
        HIIupdateflag = .true.
-       HIIdt = dtmax/real(HIIuprate)
+       HIIdt     = time - tlast_HII
+       tlast_HII = time
     endif
  endif
 
@@ -262,20 +271,21 @@ end subroutine evol_prestep
 !+
 !----------------------------------------------------------------
 subroutine evol_poststep(infile,logfile,evfile,dumpfile,time,t1,tcpu1,dt,dtmax,nactive,abortrun)
- use dim,           only:driving
- use io,            only:id,master,iprint
- use boundary_dyn,  only:dynamic_bdy,update_boundaries
- use centreofmass,  only:correct_bulk_motions
- use dynamic_dtmax, only:check_dtmax_for_decrease
- use easter_egg,    only:egged,bring_the_egg
- use evolve_utils,  only:update_time_and_dt,write_ev_files,check_and_write_dump,print_log
- use forcing,       only:correct_bulk_motion
- use io_control,    only:nout,nmaxdumps,twallmax,nfulldump
- use io_summary,    only:iosum_nreal,summary_counter,summary_printout,summary_printnow
- use part,          only:npart,nptmass,ntot
- use timing,        only:get_timings,increment_timer,itimer_step,itimer_lastdump,timers,print_time
- use timestep,      only:nsteps,rhomaxnow
- use timestep_ind,  only:istepfrac
+ use dim,             only:driving,mhd
+ use io,              only:id,master,iprint
+ use boundary_dyn,    only:dynamic_bdy,update_boundaries
+ use centreofmass,    only:correct_bulk_motions
+ use dynamic_dtmax,   only:check_dtmax_for_decrease
+ use easter_egg,      only:egged,bring_the_egg
+ use evolve_utils,    only:update_time_and_dt,write_ev_files,check_and_write_dump,print_log
+ use forcing,         only:correct_bulk_motion
+ use io_control,      only:nout,nmaxdumps,twallmax,nfulldump
+ use io_summary,      only:iosum_nreal,summary_counter,summary_printout,summary_printnow
+ use part,            only:npart,nptmass,ntot,xyzh,rho,gradh,Bevol,Bxyz,dBevol,divcurlB
+ use timing,          only:get_timings,increment_timer,itimer_step,itimer_lastdump,timers,print_time
+ use timestep,        only:nsteps,rhomaxnow,use_divb_proj,divb_tol,divb_maxit
+ use timestep_ind,    only:istepfrac
+ use divb_projection, only:project_divb
  character(len=*), intent(in)    :: infile
  character(len=*), intent(inout) :: logfile,evfile,dumpfile
  real,             intent(inout) :: time
@@ -285,6 +295,7 @@ subroutine evol_poststep(infile,logfile,evfile,dumpfile,time,t1,tcpu1,dt,dtmax,n
  logical,          intent(out)   :: abortrun
  real(kind=4) :: t2,tcpu2,twallperdump
  logical      :: at_dump_time,iexist
+ integer      :: ierr_divb
 
  abortrun =.false.
 
@@ -302,6 +313,15 @@ subroutine evol_poststep(infile,logfile,evfile,dumpfile,time,t1,tcpu1,dt,dtmax,n
  !
  call get_timings(t2,tcpu2)
  call increment_timer(itimer_lastdump,t2-t1,tcpu2-tcpu1)
+ !
+ !--div B projection to zero, once per dtmax
+ !
+ if (at_dump_time .and. mhd .and. use_divb_proj) then
+    call project_divb(npart,xyzh,rho,gradh,Bevol,Bxyz,dBevol,divcurlB,&
+                      divb_tol,divb_maxit,nsteps,ierr_divb)
+    if (ierr_divb /= 0 .and. id == master) write(iprint,'(a,i2)') &
+       ' div B projection did not update the field, ierr =',ierr_divb
+ endif
  !
  !--Calculate total energy etc and write to ev file. Do this before writing dumps
  !   so that values calculated in energies are correctly included in the dumpfiles

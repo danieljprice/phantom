@@ -63,7 +63,8 @@ module part
 !
  integer(kind=8)              :: norig
  integer(kind=8), allocatable :: iorig(:)
- integer(kind=8), allocatable :: iseed_sink(:)
+ integer(kind=8), allocatable :: iseed_sink(:)  ! sink that emitted each particle (winds or injection)
+ logical :: use_winds = .false.  ! whether any sink particle emits a wind (mass loss rate > 0)
 !
 !--storage of dust properties
 !
@@ -168,8 +169,8 @@ module part
 !
  integer, public :: ien_type
  integer, public, parameter :: ien_entropy = 1, &
-                               ien_etotal  = 2, &
-                               ien_entropy_s = 3
+                               ien_entropy_s = 2, &
+                               ien_etotal  = 3   ! internal to cons2primsolver, not a runtime option
 !
 !--one-fluid dust (small grains)
 !
@@ -192,6 +193,8 @@ module part
  real, allocatable :: sqrtgs(:) ! sqrtg(maxgr)
 ! cached GR metric-gradient force from kickdrift_gr (reused in get_force)
  real, allocatable :: fgr(:,:)       ! fgr(3,maxgr)
+! coordinate acceleration dv/dt, used in the Cullen & Dehnen shock detector
+ real, allocatable :: agr(:,:)       ! agr(3,maxgr)
 !
 !--sink particles in General relativity
 !
@@ -228,6 +231,14 @@ module part
  integer, parameter :: inseed   = 27 ! number of seeds into a sink (icreate_sinks == 2)
  integer, parameter :: irbondi  = 28 ! Bondi radius
  integer, parameter :: ipbondi  = 29 ! external pressure at the Bondi radius
+ ! number of the next wind shell to emit; before the first emission, minus the number of
+ ! background shells laid down when the wind starts (0 if none)
+ integer, parameter :: iwshell  = 31
+ integer, parameter :: iPpuls   = 32 ! wind pulsation period (0 if the wind does not pulsate)
+ integer, parameter :: ivpuls   = 33 ! velocity amplitude of the pulsation (piston velocity)
+ integer, parameter :: ijetang  = 34 ! half opening angle of polar jets in radians (0 if no jets)
+ integer, parameter :: ivjet    = 35 ! velocity at the edge of the jets
+ integer, parameter :: iBwind   = 36 ! magnetic flux of the wind, B_r r^2 (radial field, falling as 1/r^2)
  integer, parameter :: ndptmass = 13 ! number of properties to conserve after a accretion phase or merge
 
  real,    allocatable :: xyzmh_ptmass(:,:)
@@ -244,7 +255,9 @@ module part
     'tlast    ','lum      ','Teff     ','Reff     ','mdotloss ',&
     'mdotav   ','mprev    ','massenc  ','J2       ','Rstrom   ',&
     'rate_ion ','tbirth   ','vwind    ','Twind    ','ieject   ',&
-    'sftype   ','nseed    ','Rbondi   ','Pr_Bondi ','alpha    '/)
+    'sftype   ','nseed    ','Rbondi   ','Pr_Bondi ','alpha    ',&
+    'wshell   ','Ppuls    ','vpuls    ','jetangle ','vjet     ',&
+    'Bwind    '/)
  character(len=*), parameter :: vxyz_ptmass_label(3) = (/'vx','vy','vz'/)
 !
 !--self-gravity
@@ -290,6 +303,12 @@ module part
 !
  real, allocatable :: T_gas_cool(:)
 !
+!--per-particle state of the Stamatellos cooling (icooling=9), allocated by init_coolra
+!
+ real, allocatable :: ttherm_store(:),ueqi_store(:),tau_store(:),du_store(:)
+ real, allocatable :: gradP_cool(:) ! gradP_cool=gradP/rho
+ real, allocatable :: duSPH(:)
+!
 !--radiation hydro, evolved quantities (which have time derivatives)
 !
  real, allocatable  :: rad(:,:)
@@ -311,9 +330,10 @@ module part
                        ilambda = 9, &
                        iedd   = 10, &
                        icv    = 11, &
-                       maxradprop = 11
+                       itlastrad = 12, & ! time of the last implicit radiation update
+                       maxradprop = 12
  character(len=*), parameter :: radprop_label(maxradprop) = &
-    (/'radFx ','radFy ','radFz ','kappa ','thick ','numph ','vorcl ','radP  ','lambda','edd   ','cv    '/)
+    (/'radFx ','radFy ','radFz ','kappa ','thick ','numph ','vorcl ','radP  ','lambda','edd   ','cv    ','tlast '/)
 !
 !--lightcurves, store du/dt for each particle
 !
@@ -403,9 +423,14 @@ module part
 !
 !
 !--size of the buffer required for transferring particle
-!  information between MPI threads
+!  information between MPI threads: an upper bound on the values packed by
+!  fill_sendbuf, i.e. 142 for all optional fields that do not depend on the
+!  number of dust species, plus the dust arrays and the chemical abundances
 !
- integer, parameter :: ipartbufsize = 131
+ integer, parameter :: ipartbufsize = 142 + 6*maxdustsmall + 2*maxdusttypes &
+                                    + max(nabundances,krome_nmols) &
+                                    + 3 + n_nden_phantom & ! Bxyz, nden_nimhd
+                                    + 6  ! Stamatellos cooling stores
 
  real            :: hfact,Bextx,Bexty,Bextz,tolh
  integer         :: npart
@@ -472,7 +497,7 @@ subroutine allocate_part
  call allocate_array('apr_level',apr_level,maxp_apr)
  call allocate_array('Bxyz', Bxyz, 3, maxmhd)
  call allocate_array('iorig', iorig, maxp)
- call allocate_array('iseed_sink', iseed_sink, maxp*merge(1,0,inject_parts))
+ call allocate_array('iseed_sink', iseed_sink, maxp*merge(1,0,inject_parts .or. use_winds))
  call allocate_array('dustprop', dustprop, 2, maxp_growth)
  call allocate_array('dustgasprop', dustgasprop, 4, maxp_growth)
  call allocate_array('Vrel_disp', Vrel_disp, maxp_growth)
@@ -496,6 +521,7 @@ subroutine allocate_part
  call allocate_array('sqrtgs', sqrtgs, maxgr)
  if (gr) then
     call allocate_array('fgr', fgr, 3, maxgr)
+    call allocate_array('agr', agr, 3, maxgr)
     call allocate_array('fgr_ptmass', fgr_ptmass, 3, maxptmassgr)
  endif
  call allocate_array('pxyzu_ptmass', pxyzu_ptmass, maxvxyzu, maxptmassgr)
@@ -597,6 +623,7 @@ subroutine deallocate_part
  if (allocated(tmunus))       deallocate(tmunus)
  if (allocated(sqrtgs))       deallocate(sqrtgs)
  if (allocated(fgr))          deallocate(fgr)
+ if (allocated(agr))          deallocate(agr)
  if (allocated(fgr_ptmass))     deallocate(fgr_ptmass)
  if (allocated(pxyzu_ptmass)) deallocate(pxyzu_ptmass)
  if (allocated(metrics_ptmass))  deallocate(metrics_ptmass)
@@ -661,6 +688,7 @@ end subroutine deallocate_part
 !+
 !----------------------------------------------------------------
 subroutine init_part
+ use io, only:id,nprocs
  integer :: i
 
  npart = 0
@@ -679,6 +707,10 @@ subroutine init_part
 !--initialise sinktree array
  shortsinktree = 1
  fxyz_ptmass_tree = 0.
+!--initialise external forces and GR metric derivatives, used before being recomputed
+ fext = 0.
+ metricderivs = 0.
+ if (gr) agr = 0.
  ! initialise arrays not passed to setup routine to zero
  rho = 0. ! flags density as not yet computed, see init_rho_from_h
  if (mhd) then
@@ -736,38 +768,54 @@ subroutine init_part
 
  ideadhead = 0
 !
-!--Initialise particle id's
+!--Initialise particle id's, unique across MPI tasks
 !
 !$omp parallel do default(none) &
-!$omp shared(iorig,maxp) &
+!$omp shared(iorig,maxp,id) &
 !$omp private(i)
  do i = 1,maxp
-    iorig(i) = i
+    iorig(i) = i + int(id,kind=8)*maxp
  enddo
 !$omp end parallel do
- norig = maxp
+ norig = int(nprocs,kind=8)*maxp
 
 end subroutine init_part
 
 !----------------------------------------------------------------
 !+
-!  this function determines the mass of the particle
+!  a new particle ID. IDs above norig are given out in turn by the
+!  MPI tasks (task id gives norig+1+id, then norig increases by nprocs),
+!  so no two tasks give out the same ID while every task has the same norig
+!+
+!----------------------------------------------------------------
+integer(kind=8) function new_iorig()
+ use io, only:id,nprocs
+
+ new_iorig = norig + 1 + id
+ norig = norig + nprocs
+
+end function new_iorig
+
+!----------------------------------------------------------------
+!+
+!  this function determines the mass of the particle,
+!  including the refinement level under adaptive particle refinement
 !  where use_gas == .not. (maxphase==maxp)
-!  currently used only in readwrite_dump
 !+
 !----------------------------------------------------------------
 real function get_pmass(i,use_gas)
  integer, intent(in) :: i
  logical, intent(in) :: use_gas
+ integer :: itype
 
- if (use_gas) then
-    get_pmass = massoftype(igas)
+ itype = igas
+ if (.not.use_gas) then
+    if (iphase(i) /= 0) itype = iamtype(iphase(i))
+ endif
+ if (use_apr) then
+    get_pmass = aprmassoftype(itype,apr_level(i))
  else
-    if (iphase(i) /= 0) then
-       get_pmass = massoftype(iamtype(iphase(i)))
-    else
-       get_pmass = massoftype(igas)
-    endif
+    get_pmass = massoftype(itype)
  endif
 
 end function get_pmass
@@ -913,6 +961,8 @@ subroutine init_rho_from_h(i1,i2)
  if (present(i1)) ia = i1
  if (present(i2)) ib = i2
  iamtypei = igas
+ ! massoftype may have just been set by the calling routine
+ call sync_aprmassoftype()
 
  do i=ia,ib
     if (.not. isdead_or_accreted(xyzh(4,i))) then
@@ -946,6 +996,19 @@ logical function sinks_have_luminosity(nptmass,xyzmh_ptmass)
                               xyzmh_ptmass(ilum,1:nptmass) > 0.)
 
 end function sinks_have_luminosity
+
+!------------------------------------------------------------------------
+!+
+!  Query function to see if any sink particles emit a wind
+!+
+!------------------------------------------------------------------------
+logical function sinks_have_winds(nptmass,xyzmh_ptmass)
+ integer, intent(in) :: nptmass
+ real,    intent(in) :: xyzmh_ptmass(:,:)
+
+ sinks_have_winds = any(xyzmh_ptmass(imloss,1:nptmass) > 0.)
+
+end function sinks_have_winds
 
 !------------------------------------------------------------------------
 !+
@@ -1078,6 +1141,24 @@ subroutine recount_npartoftype
  enddo
 
 end subroutine recount_npartoftype
+
+!----------------------------------------------------------------
+!+
+!  set the mass of each particle type at every refinement level
+!  from massoftype (each level halves the mass of the previous one)
+!+
+!----------------------------------------------------------------
+subroutine sync_aprmassoftype
+ integer :: l,nlevels
+
+ ! loop bound is a variable because apr_maxlevel=0 without APR and
+ ! gfortran warns of a zero-trip loop for constant bounds, even inside an if
+ nlevels = apr_maxlevel
+ do l=1,nlevels
+    aprmassoftype(:,l) = massoftype(:)/2.**(l-1)
+ enddo
+
+end subroutine sync_aprmassoftype
 
 !----------------------------------------------
 !+
@@ -1331,7 +1412,6 @@ end function strain_from_dvdx
 !+
 !----------------------------------------------------------------
 subroutine copy_particle(src,dst,new_part)
- use dim, only:inject_parts
  integer, intent(in) :: src, dst
  logical, intent(in) :: new_part
 
@@ -1349,6 +1429,7 @@ subroutine copy_particle(src,dst,new_part)
  if (gr) then
     pxyzu(:,dst) = pxyzu(:,src)
     if (allocated(fgr)) fgr(:,dst) = fgr(:,src)
+    if (allocated(agr)) agr(:,dst) = agr(:,src)
  endif
  divcurlv(:,dst)  = divcurlv(:,src)
  if (maxalpha ==maxp) alphaind(:,dst) = alphaind(:,src)
@@ -1374,14 +1455,14 @@ subroutine copy_particle(src,dst,new_part)
  if (do_nucleation) nucleation(:,dst) = nucleation(:,src)
  if (itau_alloc == 1) tau(dst) = tau(src)
  if (itauL_alloc == 1) tau_lucy(dst) = tau_lucy(src)
+ call copy_stamatellos_stores(src,dst)
 
  if (new_part) then
-    norig      = norig + 1
-    iorig(dst) = norig      ! we are creating a new particle; give it the new ID
+    iorig(dst) = new_iorig() ! we are creating a new particle; give it a new ID
  else
     iorig(dst) = iorig(src) ! we are moving the particle within the list; maintain ID
  endif
- if (inject_parts) iseed_sink(dst) = iseed_sink(src)
+ if (size(iseed_sink) > 0) iseed_sink(dst) = iseed_sink(src)
 
 end subroutine copy_particle
 
@@ -1395,7 +1476,6 @@ end subroutine copy_particle
 !+
 !----------------------------------------------------------------
 subroutine copy_particle_all(src,dst,new_part)
- use dim, only:inject_parts
  integer, intent(in) :: src,dst
  logical, intent(in) :: new_part
 
@@ -1433,6 +1513,7 @@ subroutine copy_particle_all(src,dst,new_part)
     endif
     dens(dst) = dens(src)
     if (allocated(fgr)) fgr(:,dst) = fgr(:,src)
+    if (allocated(agr)) agr(:,dst) = agr(:,src)
  endif
 
  divcurlv(:,dst) = divcurlv(:,src)
@@ -1484,18 +1565,18 @@ subroutine copy_particle_all(src,dst,new_part)
  if (use_krome) then
     T_gas_cool(dst)       = T_gas_cool(src)
  endif
+ call copy_stamatellos_stores(src,dst)
  ibelong(dst) = ibelong(src)
  if (use_apr) then
     apr_level(dst)      = apr_level(src)
  endif
 
  if (new_part) then
-    norig      = norig + 1
-    iorig(dst) = norig      ! we are creating a new particle; give it the new ID
+    iorig(dst) = new_iorig() ! we are creating a new particle; give it a new ID
  else
     iorig(dst) = iorig(src) ! we are moving the particle within the list; maintain ID
  endif
- if (inject_parts) iseed_sink(dst) = iseed_sink(src)
+ if (size(iseed_sink) > 0) iseed_sink(dst) = iseed_sink(src)
 
 end subroutine copy_particle_all
 
@@ -1608,6 +1689,25 @@ subroutine combine_two_particles(keep,discard)
  call kill_particle(discard,npartoftype)
 
 end subroutine combine_two_particles
+
+!------------------------------------------------------------------
+!+
+!  copy per-particle state of Stamatellos cooling (allocated with icooling=9)
+!+
+!------------------------------------------------------------------
+subroutine copy_stamatellos_stores(src,dst)
+ integer, intent(in) :: src,dst
+
+ if (allocated(ttherm_store)) then
+    ttherm_store(dst) = ttherm_store(src)
+    ueqi_store(dst)   = ueqi_store(src)
+    tau_store(dst)    = tau_store(src)
+    du_store(dst)     = du_store(src)
+    gradP_cool(dst)   = gradP_cool(src)
+    duSPH(dst)        = duSPH(src)
+ endif
+
+end subroutine copy_stamatellos_stores
 
 !------------------------------------------------------------------
 !+
@@ -1739,7 +1839,6 @@ end subroutine change_status_pos
 subroutine fill_sendbuf(i,xtemp,nbuf)
  use io,       only:fatal
  use mpiutils, only:fill_buffer
- use dim,      only:inject_parts
  integer, intent(in)  :: i
  real,    intent(out) :: xtemp(ipartbufsize)
  integer, intent(out) :: nbuf
@@ -1756,10 +1855,17 @@ subroutine fill_sendbuf(i,xtemp,nbuf)
        call fill_buffer(xtemp,pxyzu(:,i),nbuf)
        call fill_buffer(xtemp,ppred(:,i),nbuf)
        call fill_buffer(xtemp,dens(i),nbuf)
+       call fill_buffer(xtemp,agr(:,i),nbuf)
+       call fill_buffer(xtemp,fgr(:,i),nbuf)
     endif
     call fill_buffer(xtemp,fxyzu(:,i),nbuf)
     call fill_buffer(xtemp,fext(:,i),nbuf)
-    call fill_buffer(xtemp,divcurlv(1,i),nbuf)
+    !--derived quantities are also sent: with individual timesteps an
+    !  inactive particle keeps them until it is next active
+    call fill_buffer(xtemp,divcurlv(:,i),nbuf)
+    if (ndivcurlB > 0) call fill_buffer(xtemp,divcurlB(:,i),nbuf)
+    if (maxdvdx==maxp) call fill_buffer(xtemp,dvdx(:,i),nbuf)
+    if (maxlum==maxp)  call fill_buffer(xtemp,luminosity(i),nbuf)
     if (maxalpha==maxp) then
        call fill_buffer(xtemp,alphaind(:,i),nbuf)
     endif
@@ -1770,6 +1876,10 @@ subroutine fill_sendbuf(i,xtemp,nbuf)
     if (mhd) then
        call fill_buffer(xtemp,Bevol(:,i),nbuf)
        call fill_buffer(xtemp,Bpred(:,i),nbuf)
+       if (maxmhdan==maxp) call fill_buffer(xtemp,dBevol(:,i),nbuf)
+       if (maxmhdni==maxp) call fill_buffer(xtemp,eta_nimhd(:,i),nbuf)
+       call fill_buffer(xtemp,Bxyz(:,i),nbuf)
+       if (maxmhdni==maxp) call fill_buffer(xtemp,nden_nimhd(:,i),nbuf)
     endif
     if (do_radiation) then
        call fill_buffer(xtemp,rad(:,i),nbuf)
@@ -1784,11 +1894,19 @@ subroutine fill_sendbuf(i,xtemp,nbuf)
        call fill_buffer(xtemp, dustfrac(:,i),nbuf)
        call fill_buffer(xtemp, dustevol(:,i),nbuf)
        call fill_buffer(xtemp, dustpred(:,i),nbuf)
+       if (maxdustan==maxp) then
+          call fill_buffer(xtemp, ddustevol(:,i),nbuf)
+          if (maxdusttypes > 0) call fill_buffer(xtemp, tstop(:,i),nbuf)
+       endif
+       call fill_buffer(xtemp, reshape(deltav(:,:,i),(/size(deltav(:,:,i))/)),nbuf)
        if (use_dustgrowth) then
           call fill_buffer(xtemp, dustprop(:,i),nbuf)
           call fill_buffer(xtemp, dustproppred(:,i),nbuf)
           call fill_buffer(xtemp, dustgasprop(:,i),nbuf)
           call fill_buffer(xtemp, Vrel_disp(i),nbuf)
+          call fill_buffer(xtemp, ddustprop(:,i),nbuf)
+          call fill_buffer(xtemp, VrelVf(:,i),nbuf)
+          call fill_buffer(xtemp, filfacpred(i),nbuf)
        endif
        call fill_buffer(xtemp,fxyz_drag(:,i),nbuf)
        call fill_buffer(xtemp,fxyz_dragold(:,i),nbuf)
@@ -1797,6 +1915,16 @@ subroutine fill_sendbuf(i,xtemp,nbuf)
        call fill_buffer(xtemp, abundance(:,i),nbuf)
     endif
     call fill_buffer(xtemp, eos_vars(:,i),nbuf)
+    if (use_krome) call fill_buffer(xtemp, T_gas_cool(i),nbuf)
+    if (allocated(ttherm_store)) then
+       !--per-particle state of the Stamatellos cooling (icooling=9)
+       call fill_buffer(xtemp, ttherm_store(i),nbuf)
+       call fill_buffer(xtemp, ueqi_store(i),nbuf)
+       call fill_buffer(xtemp, tau_store(i),nbuf)
+       call fill_buffer(xtemp, du_store(i),nbuf)
+       call fill_buffer(xtemp, gradP_cool(i),nbuf)
+       call fill_buffer(xtemp, duSPH(i),nbuf)
+    endif
     if (store_dust_temperature) then
        call fill_buffer(xtemp, dust_temp(i),nbuf)
     endif
@@ -1817,7 +1945,7 @@ subroutine fill_sendbuf(i,xtemp,nbuf)
        call fill_buffer(xtemp,twas(i),nbuf)
     endif
     call fill_buffer(xtemp,iorig(i),nbuf)
-    if (inject_parts) call fill_buffer(xtemp,iseed_sink(i),nbuf)
+    if (size(iseed_sink) > 0) call fill_buffer(xtemp,iseed_sink(i),nbuf)
     if (use_apr) call fill_buffer(xtemp,apr_level(i),nbuf)
  endif
  if (nbuf > ipartbufsize) call fatal('fill_sendbuf','error: send buffer size overflow',var='nbuf',ival=nbuf)
@@ -1832,7 +1960,6 @@ end subroutine fill_sendbuf
 !----------------------------------------------------------------
 subroutine unfill_buffer(ipart,xbuf)
  use mpiutils, only:unfill_buf
- use dim,      only:inject_parts
  integer, intent(in) :: ipart
  real,    intent(in) :: xbuf(ipartbufsize)
  integer :: j
@@ -1845,10 +1972,15 @@ subroutine unfill_buffer(ipart,xbuf)
     pxyzu(:,ipart)       = unfill_buf(xbuf,j,maxvxyzu)
     ppred(:,ipart)       = unfill_buf(xbuf,j,maxvxyzu)
     dens(ipart)          = unfill_buf(xbuf,j)
+    agr(:,ipart)         = unfill_buf(xbuf,j,3)
+    fgr(:,ipart)         = unfill_buf(xbuf,j,3)
  endif
  fxyzu(:,ipart)         = unfill_buf(xbuf,j,maxvxyzu)
  fext(:,ipart)          = unfill_buf(xbuf,j,3)
- divcurlv(1,ipart)      = real(unfill_buf(xbuf,j),kind=kind(divcurlv))
+ divcurlv(:,ipart)      = real(unfill_buf(xbuf,j,size(divcurlv,1)),kind=kind(divcurlv))
+ if (ndivcurlB > 0) divcurlB(:,ipart) = real(unfill_buf(xbuf,j,size(divcurlB,1)),kind=kind(divcurlB))
+ if (maxdvdx==maxp) dvdx(:,ipart) = real(unfill_buf(xbuf,j,size(dvdx,1)),kind=kind(dvdx))
+ if (maxlum==maxp)  luminosity(ipart) = real(unfill_buf(xbuf,j),kind=kind(luminosity))
  if (maxalpha==maxp) then
     alphaind(:,ipart)   = real(unfill_buf(xbuf,j,nalpha),kind(alphaind))
  endif
@@ -1859,6 +1991,10 @@ subroutine unfill_buffer(ipart,xbuf)
  if (mhd) then
     Bevol(:,ipart)      = real(unfill_buf(xbuf,j,maxBevol),kind=kind(Bevol))
     Bpred(:,ipart)      = real(unfill_buf(xbuf,j,maxBevol),kind=kind(Bevol))
+    if (maxmhdan==maxp) dBevol(:,ipart) = real(unfill_buf(xbuf,j,size(dBevol,1)),kind=kind(dBevol))
+    if (maxmhdni==maxp) eta_nimhd(:,ipart) = unfill_buf(xbuf,j,size(eta_nimhd,1))
+    Bxyz(:,ipart) = real(unfill_buf(xbuf,j,3),kind=kind(Bxyz))
+    if (maxmhdni==maxp) nden_nimhd(:,ipart) = unfill_buf(xbuf,j,size(nden_nimhd,1))
  endif
  if (do_radiation) then
     rad(:,ipart)     = real(unfill_buf(xbuf,j,maxirad))
@@ -1873,19 +2009,36 @@ subroutine unfill_buffer(ipart,xbuf)
     dustfrac(:,ipart)   = unfill_buf(xbuf,j,maxdusttypes)
     dustevol(:,ipart)   = unfill_buf(xbuf,j,maxdustsmall)
     dustpred(:,ipart)   = unfill_buf(xbuf,j,maxdustsmall)
+    if (maxdustan==maxp) then
+       ddustevol(:,ipart) = unfill_buf(xbuf,j,size(ddustevol,1))
+       if (maxdusttypes > 0) tstop(:,ipart) = unfill_buf(xbuf,j,size(tstop,1))
+    endif
+    deltav(:,:,ipart) = reshape(unfill_buf(xbuf,j,size(deltav(:,:,ipart))),shape(deltav(:,:,ipart)))
     if (use_dustgrowth) then
        dustprop(:,ipart)       = unfill_buf(xbuf,j,2)
        dustproppred(:,ipart)   = unfill_buf(xbuf,j,2)
        dustgasprop(:,ipart)    = unfill_buf(xbuf,j,4)
        Vrel_disp(ipart)        = unfill_buf(xbuf,j)
+       ddustprop(:,ipart)      = unfill_buf(xbuf,j,size(ddustprop,1))
+       VrelVf(:,ipart)         = unfill_buf(xbuf,j,size(VrelVf,1))
+       filfacpred(ipart)       = unfill_buf(xbuf,j)
     endif
     fxyz_drag(:,ipart)   = unfill_buf(xbuf,j,3)
     fxyz_dragold(:,ipart)   = unfill_buf(xbuf,j,3)
  endif
  if (maxp_h2==maxp .or. maxp_krome==maxp) then
-    abundance(:,ipart)  = unfill_buf(xbuf,j,nabundances)
+    abundance(:,ipart)  = unfill_buf(xbuf,j,size(abundance,1))
  endif
  eos_vars(:,ipart) = unfill_buf(xbuf,j,maxeosvars)
+ if (use_krome) T_gas_cool(ipart) = unfill_buf(xbuf,j)
+ if (allocated(ttherm_store)) then
+    ttherm_store(ipart) = unfill_buf(xbuf,j)
+    ueqi_store(ipart)   = unfill_buf(xbuf,j)
+    tau_store(ipart)    = unfill_buf(xbuf,j)
+    du_store(ipart)     = unfill_buf(xbuf,j)
+    gradP_cool(ipart)   = unfill_buf(xbuf,j)
+    duSPH(ipart)        = unfill_buf(xbuf,j)
+ endif
  if (store_dust_temperature) then
     dust_temp(ipart)    = unfill_buf(xbuf,j)
  endif
@@ -1905,7 +2058,7 @@ subroutine unfill_buffer(ipart,xbuf)
     twas(ipart)         = unfill_buf(xbuf,j)
  endif
  iorig(ipart)           = nint(unfill_buf(xbuf,j),kind=8)
- if (inject_parts) iseed_sink(ipart) = nint(unfill_buf(xbuf,j),kind=8)
+ if (size(iseed_sink) > 0) iseed_sink(ipart) = nint(unfill_buf(xbuf,j),kind=8)
  if (use_apr) apr_level(ipart) = nint(unfill_buf(xbuf,j),kind=kind(apr_level))
 
 !--just to be on the safe side, set other things to zero

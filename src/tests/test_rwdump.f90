@@ -36,8 +36,8 @@ subroutine test_rwdump(ntests,npass)
                            nptmass,nsinkproperties,xyzh_label,xyzmh_ptmass_label,&
                            dustfrac_label,vxyz_ptmass,vxyz_ptmass_label,&
                            vxyzu_label,set_particle_type,iphase,ndustsmall,ndustlarge,ndusttypes,&
-                           iorig,copy_particle_all,norig
- use dim,             only:maxp,maxdustsmall,mpi
+                           iorig,copy_particle_all,norig,imloss,use_winds
+ use dim,             only:maxp,maxp_requested,maxdustsmall,mpi
  use memory,          only:allocate_memory,deallocate_memory
  use testutils,       only:checkval,update_test_scores
  use io,              only:idisk1,id,master,iprint,nprocs
@@ -58,13 +58,14 @@ subroutine test_rwdump(ntests,npass)
  real    :: xminwas,xmaxwas,yminwas,ymaxwas,zminwas,zmaxwas
  logical :: test_speed
  real(kind=4) :: t1
+ real    :: mdotloss(10)  ! one per sink particle written to the test dump
  real, allocatable :: tmparray(:)
 
  if (id==master) write(*,"(/,a,/)") '--> TESTING READ/WRITE from dump file'
  test_speed = .false.
 
  ! This test will reallocate memory, so reset at the end
- maxp_old = maxp
+ maxp_old = maxp_requested
 
  over_tests: do itest = 1,2
 
@@ -246,7 +247,8 @@ subroutine test_rwdump(ntests,npass)
     endif
     if (itest==1) then  ! iorig is not dumped to small dumps
        call checkval(iorig(2),    int(ngas   ,kind=8), 0,nfailed(65),'iorig(2)')
-       call checkval(iorig(ngas), int(npart+1,kind=8), 0,nfailed(66),'iorig(ngas)')
+       ! new IDs are offset by the task number, so they are unique across tasks
+       call checkval(iorig(ngas), int(npart+1+id,kind=8), 0,nfailed(66),'iorig(ngas)')
        call checkval(iorig(npart),int(npart  ,kind=8), 0,nfailed(67),'iorig(N)')
     endif
 
@@ -322,6 +324,12 @@ subroutine test_rwdump(ntests,npass)
        deallocate(tmparray)
        call checkval(ierr,0,0,nfailed(1),'error flag')
        call checkval(npart,xyzh(1,:),2.,tiny(xyzh),nfailed(2),'y')
+       ! sink arrays are stored after the particle arrays, which must be skipped
+       call read_array_from_file(idisk1,'test.dump','mdotloss',mdotloss,ierr,use_block=2,iprint_in=.false.)
+       call checkval(size(mdotloss),mdotloss,real(100+imloss),tiny(mdotloss),nfailed(3),'mdotloss from sink arrays')
+       ! sinks with mdotloss > 0 emit winds, found by read_dump before allocating memory
+       call checkval(use_winds,.true.,nfailed(4),'winds found when reading dump')
+       use_winds = .false.
        ntests = ntests + 1
        if (all(nfailed==0)) npass = npass + 1
     endif

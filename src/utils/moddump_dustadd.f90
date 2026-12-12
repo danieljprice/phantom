@@ -26,25 +26,23 @@ module moddump
 !   - incenterz       : *z coordinate of the centre of the inner sphere*
 !   - inradius        : *inward radius [au]*
 !   - iporosity       : *use porosity (0=no, 1=yes)*
-!   - iremoveparttype : *which particles to delete (0=all, 1=gas only, 2=dust only)*
+!   - iremoveparttype : *particles to delete (0=all, 1=gas, 2=dust)*
 !   - ngrainsizes     : *number of grain sizes*
-!   - np_ratio        : *ratio between number of gas and dust particles (two fluid)*
+!   - np_ratio        : *gas to dust particle number ratio*
 !   - outcenterx      : *x coordinate of the centre of the outer sphere*
 !   - outcentery      : *y coordinate of the centre of the outer sphere*
 !   - outcenterz      : *z coordinate of the centre of the outer sphere*
 !   - outradius       : *outward radius [au]*
-!   - pwl_sizedistrib : *power-law index of the size distribution*
+!   - pwl_sizedistrib : *power-law index of size distribution*
 !   - q_index         : *q index (size distribution)*
-!   - sindex          : *power-law index of the grain-size mass distribution (e.g. MRN)*
+!   - sindex          : *power-law index of grain-size mass distribution*
 !   - sizedistrib     : *set dust size via a size distribution*
 !   - smaxcgs         : *maximum grain size [cm]*
 !   - smincgs         : *minimum grain size [cm]*
 !
-! :Dependencies: dim, dust, growth, infile_utils, io, moddump_utils,
-!   options, part, prompting, set_dust, units
+! :Dependencies: dim, dust, growth, io, moddump_utils, options, part,
+!   prompting, set_dust, units
 !
- use moddump_utils, only:prompt_for_params,write_moddump_header, &
-                         init_moddump=>init_moddump_empty
  implicit none
  character(len=*), parameter, public :: moddump_flags = ''
 
@@ -72,28 +70,25 @@ module moddump
  real    :: outcenter(3) = 0.
  integer :: iremoveparttype = 0    ! 0=all, 1=gas only, 2=dust only
 
- public :: init_moddump,read_moddump,write_moddump
- logical, parameter :: moddump_interactive = .true.
- public :: moddump_interactive
-
 contains
 
 subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
- use dim,          only:use_dust,maxdusttypes,maxdustlarge,maxdustsmall,use_dustgrowth, &
-                        update_max_sizes
- use part,         only:igas,idust,set_particle_type,ndusttypes,ndustsmall,ndustlarge, &
-                        grainsize,graindens,dustfrac,delete_particles_outside_sphere
- use set_dust,     only:set_dustfrac,set_dustbinfrac
- use options,      only:use_dustfrac,use_porosity
- use growth,       only:set_dustprop,convert_to_twofluid,iporosity_growth=>iporosity
- use dust,         only:grainsizecgs,graindenscgs
- use units,        only:umass,udist
- use io,           only:fatal
+ use dim,           only:use_dust,maxdusttypes,maxdustlarge,maxdustsmall,use_dustgrowth, &
+                         update_max_sizes
+ use part,          only:igas,idust,set_particle_type,ndusttypes,ndustsmall,ndustlarge, &
+                         grainsize,graindens,dustfrac
+ use set_dust,      only:set_dustfrac,set_dustbinfrac
+ use options,       only:use_dustfrac,use_porosity
+ use growth,        only:set_dustprop,convert_to_twofluid,iporosity_growth=>iporosity
+ use dust,          only:grainsizecgs,graindenscgs
+ use units,         only:umass,udist
+ use io,            only:fatal
+ use moddump_utils, only:get_moddump_options
  integer, intent(inout) :: npart
  integer, intent(inout) :: npartoftype(:)
  real,    intent(inout) :: massoftype(:)
  real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
- integer :: i,j,itype,ipart,iloc,np_gas,np_dust,maxdust,iremovetype
+ integer :: i,j,itype,ipart,iloc,np_gas,np_dust,maxdust,ifirst,ilast
  real    :: dustbinfrac(maxdusttypes),udens
 
  if (.not. use_dust) then
@@ -112,9 +107,9 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  graindenscgs = 3.
 
  !
- !--prompt only when the driver did not find a parameter file
+ !--read parameters from the .moddump file, prompting if it does not exist
  !
- if (prompt_for_params) call read_interactive_moddumpfile()
+ call get_moddump_options(read_options_moddump,write_options_moddump,moddump_interactive)
 
  ndusttypes = ngrainsizes
  iporosity_growth = iporosity
@@ -129,7 +124,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
     else
        maxdust = maxdustlarge
     endif
-    if (ndusttypes > maxdust) call fatal('moddump_dustadd','ngrainsizes exceeds the maximum for this dust method')
+    if (ndusttypes > maxdust) call fatal('moddump_dustadd','ngrainsizes too large for this dust method')
 
     if (ndusttypes > 1) then
        !--grainsizes + mass distribution
@@ -202,48 +197,66 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  !
  !--delete particles if necessary
  !
- iremovetype = 0
- if (icutinside .or. icutoutside) then
-    select case (iremoveparttype)
-    case (1)
-       iremovetype = igas
-    case (2)
-       iremovetype = idust
-    case default
-       iremovetype = 0
-    end select
- endif
+ ! range of particle types to delete (0 = all types)
+ select case (iremoveparttype)
+ case (1)
+    ifirst = igas
+    ilast  = igas
+ case (2)
+    ifirst = idust                  ! all large dust types
+    ilast  = idust + ndustlarge - 1
+    if (ndustlarge <= 0 .and. (icutinside .or. icutoutside)) print "(a)",' no large dust particles to remove'
+ case default
+    ifirst = 0
+    ilast  = 0
+ end select
 
  if (icutinside) then
     print*,'Phantommoddump: Remove particles inside a particular radius'
     print*,'Removing particles inside radius ',inradius
-    if (iremovetype > 0) then
-       print*,'Removing particles type ',iremovetype
-       call delete_particles_outside_sphere(incenter,inradius,npart,revert=.true.,mytype=iremovetype)
-    else
-       call delete_particles_outside_sphere(incenter,inradius,npart,revert=.true.)
-    endif
+    do itype=ifirst,ilast
+       call cut_sphere(incenter,inradius,npart,.true.,itype)
+    enddo
  endif
 
  if (icutoutside) then
     print*,'Phantommoddump: Remove particles outside a particular radius'
     print*,'Removing particles outside radius ',outradius
-    if (iremovetype > 0) then
-       print*,'Removing particles type ',iremovetype
-       call delete_particles_outside_sphere(outcenter,outradius,npart,mytype=iremovetype)
-    else
-       call delete_particles_outside_sphere(outcenter,outradius,npart)
-    endif
+    do itype=ifirst,ilast
+       call cut_sphere(outcenter,outradius,npart,.false.,itype)
+    enddo
  endif
 
 end subroutine modify_dump
 
 !----------------------------------------------------------------
 !+
+!  delete particles of type itype (or all types if itype=0)
+!  inside or outside a sphere
+!+
+!----------------------------------------------------------------
+subroutine cut_sphere(center,radius,npart,inside,itype)
+ use part, only:delete_particles_outside_sphere
+ real,    intent(in)    :: center(3),radius
+ integer, intent(inout) :: npart
+ logical, intent(in)    :: inside
+ integer, intent(in)    :: itype
+
+ if (itype > 0) then
+    print*,'Removing particles type ',itype
+    call delete_particles_outside_sphere(center,radius,npart,revert=inside,mytype=itype)
+ else
+    call delete_particles_outside_sphere(center,radius,npart,revert=inside)
+ endif
+
+end subroutine cut_sphere
+
+!----------------------------------------------------------------
+!+
 !  interactively set the moddump parameters
 !+
 !----------------------------------------------------------------
-subroutine read_interactive_moddumpfile()
+subroutine moddump_interactive()
  use prompting, only:prompt
  use dim,       only:use_dustgrowth,maxdustsmall,maxdustlarge
  use options,   only:use_dustfrac
@@ -307,23 +320,18 @@ subroutine read_interactive_moddumpfile()
     call prompt('Deleting which particles (0=all, 1=gas only, 2=dust only)?', iremoveparttype)
  endif
 
-end subroutine read_interactive_moddumpfile
+end subroutine moddump_interactive
 
 !----------------------------------------------------------------
 !+
-!  write options to .moddump file
+!  write moddump options to the .moddump file
 !+
 !----------------------------------------------------------------
-subroutine write_moddump(filename)
- use infile_utils, only:write_inopt
- use dim,          only:use_dustgrowth
- use options,      only:use_dustfrac
- character(len=*), intent(in) :: filename
- integer, parameter :: iunit = 20
-
- print "(a)",' writing moddump params file '//trim(filename)
- open(unit=iunit,file=filename,status='replace',form='formatted')
- call write_moddump_header(iunit)
+subroutine write_options_moddump(iunit)
+ use moddump_utils, only:write_inopt
+ use dim,           only:use_dustgrowth
+ use options,       only:use_dustfrac
+ integer, intent(in) :: iunit
 
  if (use_dustgrowth .and. use_dustfrac) then
     write(iunit,"(/,a)") '# converting from one fluid to two fluid (dustgrowth + dustfrac)'
@@ -332,21 +340,21 @@ subroutine write_moddump(filename)
  else
     write(iunit,"(/,a)") '# dust setup'
     call write_inopt(dust_method,'dust_method','dust method (1=one fluid, 2=two fluid)',iunit)
-    if (dust_method == 2) call write_inopt(np_ratio,'np_ratio','ratio between number of gas and dust particles (two fluid)',iunit)
+    if (dust_method == 2) call write_inopt(np_ratio,'np_ratio','gas to dust particle number ratio',iunit)
     call write_inopt(dust_to_gas,'dust_to_gas','total dust to gas ratio',iunit)
     call write_inopt(ngrainsizes,'ngrainsizes','number of grain sizes',iunit)
     if (ngrainsizes > 1) then
        call write_inopt(smincgs,'smincgs','minimum grain size [cm]',iunit)
        call write_inopt(smaxcgs,'smaxcgs','maximum grain size [cm]',iunit)
-       call write_inopt(sindex,'sindex','power-law index of the grain-size mass distribution (e.g. MRN)',iunit)
+       call write_inopt(sindex,'sindex','power-law index of grain-size mass distribution',iunit)
        call write_inopt(graindens_cgs,'graindens_cgs','grain density [g/cm^3]',iunit)
     else
        if (use_dustgrowth) then
           call write_inopt(iporosity,'iporosity','use porosity (0=no, 1=yes)',iunit)
           call write_inopt(sizedistrib,'sizedistrib','set dust size via a size distribution',iunit)
-          call write_inopt(grainsize_cgs,'grainsize_cgs','grain size [cm] (at R_ref if using a size distribution)',iunit)
+          call write_inopt(grainsize_cgs,'grainsize_cgs','grain size [cm] (at R_ref if distribution)',iunit)
           if (sizedistrib) then
-             call write_inopt(pwl_sizedistrib,'pwl_sizedistrib','power-law index of the size distribution',iunit)
+             call write_inopt(pwl_sizedistrib,'pwl_sizedistrib','power-law index of size distribution',iunit)
              call write_inopt(R_ref,'R_ref','reference radius (size distribution)',iunit)
              call write_inopt(H_R_ref,'H_R_ref','H/R at R_ref (size distribution)',iunit)
              call write_inopt(q_index,'q_index','q index (size distribution)',iunit)
@@ -369,31 +377,21 @@ subroutine write_moddump(filename)
  call write_inopt(outcenter(1),'outcenterx','x coordinate of the centre of the outer sphere',iunit)
  call write_inopt(outcenter(2),'outcentery','y coordinate of the centre of the outer sphere',iunit)
  call write_inopt(outcenter(3),'outcenterz','z coordinate of the centre of the outer sphere',iunit)
- call write_inopt(iremoveparttype,'iremoveparttype','which particles to delete (0=all, 1=gas only, 2=dust only)',iunit)
+ call write_inopt(iremoveparttype,'iremoveparttype','particles to delete (0=all, 1=gas, 2=dust)',iunit)
 
- close(iunit)
-
-end subroutine write_moddump
+end subroutine write_options_moddump
 
 !----------------------------------------------------------------
 !+
-!  read options from .moddump file
+!  read moddump options from the .moddump file
 !+
 !----------------------------------------------------------------
-subroutine read_moddump(filename,ierr)
- use infile_utils, only:open_db_from_file,inopts,read_inopt,close_db
- use dim,          only:use_dustgrowth
- use options,      only:use_dustfrac
- character(len=*), intent(in)  :: filename
- integer,          intent(out) :: ierr
- integer, parameter :: iunit = 21
- integer :: nerr
- type(inopts), allocatable :: db(:)
-
- print "(a)",' reading moddump options from '//trim(filename)
- nerr = 0
- call open_db_from_file(db,filename,iunit,ierr)
- if (ierr /= 0) return
+subroutine read_options_moddump(db,nerr)
+ use moddump_utils, only:inopts,read_inopt
+ use dim,           only:use_dustgrowth
+ use options,       only:use_dustfrac
+ type(inopts), intent(inout) :: db(:)
+ integer,      intent(inout) :: nerr
 
  if (use_dustgrowth .and. use_dustfrac) then
     call read_inopt(np_ratio,'np_ratio',db,min=1,errcount=nerr)
@@ -438,9 +436,6 @@ subroutine read_moddump(filename,ierr)
  call read_inopt(outcenter(3),'outcenterz',db,errcount=nerr)
  call read_inopt(iremoveparttype,'iremoveparttype',db,min=0,max=2,errcount=nerr)
 
- call close_db(db)
- if (nerr > 0) ierr = nerr
-
-end subroutine read_moddump
+end subroutine read_options_moddump
 
 end module moddump

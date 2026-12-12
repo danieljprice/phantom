@@ -36,27 +36,25 @@ module moddump
 !   - hsoft_secondary      : *softening length for secondary [code units]*
 !   - hsoft_tertiary       : *softening length for tertiary [code units]*
 !   - infile_name          : *name of the .in file to read omega_corotate from*
-!   - iprimary_grav        : *replace primary core with a fixed potential (if 1 sink)*
+!   - iprimary_grav        : *fixed potential for primary core (if 1 sink)*
 !   - iproperty            : *sink property index to (re)set (0 = none)*
 !   - iremove              : *which sink to remove (2 or 3)*
 !   - iselect              : *which sink particle to (re)set properties for*
 !   - mcomp                : *companion mass [code units]*
 !   - mcut                 : *mass of the created point-mass core [code units]*
-!   - nstar2               : *number of particles in the second dumpfile (0 = same as star 1)*
+!   - nstar2               : *particles in second dumpfile (0 = same as star 1)*
 !   - operation            : *operation to perform (1-13)*
 !   - propval              : *new value for the selected sink property [solar units]*
 !   - second_dumpfile      : *name of the second dumpfile*
 !   - separation           : *orbital separation [Rsun]*
 !   - use_corotating_frame : *transform to a corotating frame*
-!   - vel_shift            : *velocity to add in the direction of the primary [code units]*
+!   - vel_shift            : *velocity to add towards the primary [code units]*
 !
 ! :Dependencies: centreofmass, dim, eos, extern_corotate,
 !   extern_gwinspiral, externalforces, infile_utils, io, moddump_utils,
 !   options, part, physcon, prompting, readwrite_dumps, readwrite_mesa,
 !   setbinary, table_utils, timestep, units, vectorutils
 !
- use moddump_utils, only:prompt_for_params,write_moddump_header, &
-                         init_moddump=>init_moddump_empty
  implicit none
  character(len=*), parameter, public :: moddump_flags = ''
 
@@ -123,10 +121,6 @@ module moddump
  integer :: iproperty = 0
  real    :: propval   = 0.
 
- public :: init_moddump,read_moddump,write_moddump
- logical, parameter :: moddump_interactive = .true.
- public :: moddump_interactive
-
 contains
 
 subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
@@ -142,11 +136,12 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  use extern_corotate,   only:icompanion_grav,companion_xpos,companion_mass_ext=>companion_mass, &
                              primarycore_xpos,primarycore_mass,primarycore_hsoft,hsoft
  use extern_gwinspiral, only:Nstar_gw
- use infile_utils,      only:open_db_from_file,inopts,read_inopt,close_db
  use table_utils,       only:yinterp
  use readwrite_mesa,    only:read_mesa
  use dim,               only:maxptmass,maxp,nsinkproperties
  use io,                only:fatal,idisk1,iprint
+ use infile_utils,      only:open_db_from_file,inopts,read_inopt,close_db
+ use moddump_utils,     only:get_moddump_options
  use timestep,          only:tmax,dtmax
  use readwrite_dumps,   only:read_dump
  use eos,               only:X_in,Z_in
@@ -168,9 +163,9 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  type(inopts), allocatable :: db(:)
 
  !
- ! prompt only when the driver did not find a parameter file
+ ! read parameters from the .moddump file, prompting if it does not exist
  !
- if (prompt_for_params) call read_interactive_moddumpfile()
+ call get_moddump_options(read_options_moddump,write_options_moddump,moddump_interactive)
 
  !
  ! validate that the requested operation is compatible with the sink count
@@ -198,6 +193,9 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
     nstar1 = npart
     pmass1 = massoftype(igas)
     m1 = nstar1 * pmass1
+    ! primary sink properties (zero if the dump has no sink, i.e. no accretion radius)
+    xyzmh1_stash = 0.
+    vxyz1_stash  = 0.
     if (nptmass1 > 1) then
        call fatal('moddump_binary', 'unexpected number of sink particles in dump file (nptmass > 1)')
     elseif (nptmass1 == 1) then  ! there is a sink stellar core
@@ -215,7 +213,8 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
     ! set the binary
     if (use_corotating_frame) then
        iexternalforce = iext_corotate  !turns on corotation
-       call set_binary(m1,m2,a1,ecc,xyzmh1_stash(ihacc),hacc,xyzmh_ptmass,vxyz_ptmass,nptmass,ierr,omega_corotate)
+       call set_binary(m1,m2,a1,ecc,xyzmh1_stash(ihacc),hacc,xyzmh_ptmass,vxyz_ptmass,nptmass,ierr, &
+                       omega_corotate)
        print "(/,a,es18.10,/)", ' The angular velocity in the corotating frame is: ', omega_corotate
        ! set all gas velocities in the corotating frame to 0 (corotating binary)
        do i=1,npart
@@ -252,8 +251,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
 
        ! Move star 1 particles to avoid getting overwritten when reading second dump file.
        if (2*nstar1 > maxp) then  ! Check if particle array is large enough to provide particle-copying buffer
-          call fatal('moddump_binary','Two times number of particles in star 1 > array size. Run with --maxp=N '//&
-                     'where N is desired number of particles')
+          call fatal('moddump_binary','star 1 too large to duplicate: rerun with --maxp=N')
        endif
        if (nstar1 > nstar2) then ! Move ith particle of star 1 to nstar1+i
           do i=1,nstar1
@@ -270,7 +268,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
        if (ierr /= 0) call fatal('read_dump','error reading second dump file')
        nptmass2 = nptmass
        if (nptmass2 > 1) then
-          call fatal('moddump_binary', 'unexpected number of sink particles in second dump file (nptmass > 1)')
+          call fatal('moddump_binary','second dump file has nptmass > 1')
        elseif (nptmass == 1) then
           xyzmh2_stash(4:nsinkproperties) = xyzmh_ptmass(4:nsinkproperties,1)
        endif
@@ -551,8 +549,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  case(9)  ! remove a sink from the simulation (requires nptmass == 3)
     !--------------------------------------------------------------------
     do i=1,nptmass
-       write(*,'(A,I2,A,ES10.3,A,ES10.3)') 'Point mass ',i,': M = ',xyzmh_ptmass(4,i),&
-                                          ' and radial position = ',sqrt(dot_product(xyzmh_ptmass(1:3,i),xyzmh_ptmass(1:3,i)))
+       print "(a,i2,2(a,es10.3))",' sink ',i,': M = ',xyzmh_ptmass(4,i),', r = ',norm2(xyzmh_ptmass(1:3,i))
     enddo
     if (iremove == 3) then
        xyzmh_ptmass(:,iremove) = 0.
@@ -620,10 +617,10 @@ end subroutine modify_dump
 
 !----------------------------------------------------------------
 !+
-!  interactively set the moddump parameters
+!  interactive prompting for moddump parameters
 !+
 !----------------------------------------------------------------
-subroutine read_interactive_moddumpfile()
+subroutine moddump_interactive()
  use prompting, only:prompt
  use part,      only:nptmass,xyzmh_ptmass,xyzmh_ptmass_label
  use dim,       only:nsinkproperties
@@ -655,7 +652,7 @@ subroutine read_interactive_moddumpfile()
        call prompt('Enter accretion radius for the companion in code units', hacc, 0.)
        call prompt('Enter softening length for companion', companion_hsoft, 0.)
     endif
-    call prompt('Do you want to transform to a corotating frame and simulate corotating binary?', use_corotating_frame)
+    call prompt('Transform to a corotating frame?',use_corotating_frame)
     gwinspiral = .false.
     if (.not.use_corotating_frame) then
        call prompt('Do you want to add gravitational radiation reaction?',gwinspiral)
@@ -718,21 +715,17 @@ subroutine read_interactive_moddumpfile()
     if (iproperty > 0) call prompt('What value (in solar units) ?',propval)
  end select
 
-end subroutine read_interactive_moddumpfile
+end subroutine moddump_interactive
 
 !----------------------------------------------------------------
 !+
-!  write options to .moddump file
+!  write moddump options to the .moddump file
 !+
 !----------------------------------------------------------------
-subroutine write_moddump(filename)
- use infile_utils, only:write_inopt
- character(len=*), intent(in) :: filename
- integer, parameter :: iunit = 20
+subroutine write_options_moddump(iunit)
+ use moddump_utils, only:write_inopt
+ integer, intent(in) :: iunit
 
- print "(a)",' writing moddump params file '//trim(filename)
- open(unit=iunit,file=filename,status='replace',form='formatted')
- call write_moddump_header(iunit)
  write(iunit,"(a)") '# operation: 1=add companion, 2=Bfield, 3/4=create core sink, 5=triple,'
  write(iunit,"(a)") '#            6=relax corotating, 7=binary after relax, 8=binary from dump,'
  write(iunit,"(a)") '#            9=remove sink, 10=corotating->inertial, 11=shift companion,'
@@ -754,7 +747,7 @@ subroutine write_moddump(filename)
     endif
     if (operation == 8) then
        call write_inopt(second_dumpfile,'second_dumpfile','name of the second dumpfile',iunit)
-       call write_inopt(nstar2,'nstar2','number of particles in the second dumpfile (0 = same as star 1)',iunit)
+       call write_inopt(nstar2,'nstar2','particles in second dumpfile (0 = same as star 1)',iunit)
     endif
  case(3)
     call write_inopt(densityfile,'densityfile','filename of the input stellar profile',iunit)
@@ -778,7 +771,7 @@ subroutine write_moddump(filename)
     call write_inopt(companion_mass,'companion_mass','companion mass [Msun]',iunit)
     call write_inopt(separation,'separation','orbital separation [Rsun]',iunit)
     call write_inopt(infile_name,'infile_name','name of the .in file (used if no sink in dump)',iunit)
-    call write_inopt(iprimary_grav,'iprimary_grav','replace primary core with a fixed potential (if 1 sink)',iunit)
+    call write_inopt(iprimary_grav,'iprimary_grav','fixed potential for primary core (if 1 sink)',iunit)
  case(7)
     call write_inopt(infile_name,'infile_name','name of the .in file to read companion info from',iunit)
     call write_inopt(ecc,'ecc','orbital eccentricity',iunit)
@@ -791,35 +784,26 @@ subroutine write_moddump(filename)
  case(11)
     call write_inopt(comp_shift,'comp_shift','code units to shift companion (+ve towards primary)',iunit)
  case(12)
-    call write_inopt(vel_shift,'vel_shift','velocity to add in the direction of the primary [code units]',iunit)
+    call write_inopt(vel_shift,'vel_shift','velocity to add towards the primary [code units]',iunit)
  case(13)
     call write_inopt(iselect,'iselect','which sink particle to (re)set properties for',iunit)
     call write_inopt(iproperty,'iproperty','sink property index to (re)set (0 = none)',iunit)
     call write_inopt(propval,'propval','new value for the selected sink property [solar units]',iunit)
  end select
 
- close(iunit)
-
-end subroutine write_moddump
+end subroutine write_options_moddump
 
 !----------------------------------------------------------------
 !+
-!  read options from .moddump file
+!  read moddump options from the .moddump file
 !+
 !----------------------------------------------------------------
-subroutine read_moddump(filename,ierr)
- use infile_utils, only:open_db_from_file,inopts,read_inopt,close_db
- use dim,          only:nsinkproperties
- character(len=*), intent(in)  :: filename
- integer,          intent(out) :: ierr
- integer, parameter :: iunit = 21
- integer :: nerr
- type(inopts), allocatable :: db(:)
+subroutine read_options_moddump(db,nerr)
+ use moddump_utils, only:inopts,read_inopt
+ use dim,           only:nsinkproperties
+ type(inopts), intent(inout) :: db(:)
+ integer,      intent(inout) :: nerr
 
- print "(a)",' reading moddump options from '//trim(filename)
- nerr = 0
- call open_db_from_file(db,filename,iunit,ierr)
- if (ierr /= 0) return
  call read_inopt(operation,'operation',db,min=1,max=13,errcount=nerr)
 
  select case(operation)
@@ -883,10 +867,7 @@ subroutine read_moddump(filename,ierr)
     call read_inopt(propval,'propval',db,errcount=nerr)
  end select
 
- call close_db(db)
- if (nerr > 0) ierr = nerr
-
-end subroutine read_moddump
+end subroutine read_options_moddump
 
 !----------------------------------------------------------------
 !+
@@ -903,12 +884,12 @@ subroutine reset_sink_property(xyzmh_ptmass)
  integer :: j
  real    :: fac
 
+ if (iselect < 1 .or. iselect > nptmass) stop 'wrong sink particle number'
  do j = 1,nsinkproperties
     write(iprint,"(3x,i2,1x,a,es10.3)")  j,xyzmh_ptmass_label(j),xyzmh_ptmass(j,iselect)
  enddo
 
  if (iproperty < 1 .or. iproperty > nsinkproperties) return
- if (iselect < 1 .or. iselect > nptmass) stop 'wrong sink particle number'
 
  select case (iproperty)
  case (ihacc,ihsoft,iReff)

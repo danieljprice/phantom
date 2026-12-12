@@ -70,7 +70,7 @@ module setup
 !   - ramp            : *Do you want to ramp up the planet mass slowly?*
 !   - rho_branch_cgs  : *EOS density threshold for warm branch in g cm^-3*
 !   - rho_core        : *planet core density (cgs units)*
-!   - rho_warm_cgs    : *initial atomic warm neutral background density in g cm^-3*
+!   - rho_warm_cgs    : *initial warm medium density in g/cm^3*
 !   - rms_mach        : *RMS Mach number of turbulence*
 !   - set_freefall    : *Set the sphere in freefall (0=no freefall, 1=freefall)*
 !   - subst           : *star to substitute*
@@ -86,11 +86,11 @@ module setup
 ! :Dependencies: boundary, centreofmass, datafiles, dim, eos,
 !   eos_stamatellos, extern_binary, extern_corotate, extern_lensethirring,
 !   externalforces, fileutils, grids_for_setup, growth, infile_utils, io,
-!   io_control, kernel, memory, options, orbits, part, partinject, physcon,
-!   prompting, radiation_utils, set_dust, set_dust_options, setbinary,
-!   setdisc, sethier_utils, sethierarchical, setorbit, setunits,
-!   shock_capturing, spherical, systemutils, timestep, units, vectorutils,
-!   velfield
+!   io_control, kernel, memory, mpidomain, mpiutils, options, orbits, part,
+!   partinject, physcon, prompting, radiation_utils, set_dust,
+!   set_dust_options, setbinary, setdisc, sethier_utils, sethierarchical,
+!   setorbit, setunits, shock_capturing, spherical, timestep, unifdis,
+!   units, vectorutils, velfield
 !
  use dim,              only:use_dust,maxalpha,use_dustgrowth,maxdusttypes,&
                             maxdustlarge,maxdustsmall,compiled_with_mcfost,gr
@@ -112,7 +112,7 @@ module setup
  use physcon,          only:au,solarm,jupiterm,earthm,pi,twopi,years,hours,deg_to_rad
  use setdisc,          only:scaled_sigma,get_disc_mass,maxbins,get_cs_from_lum
  use set_dust_options, only:set_dust_default_options,dust_method,dust_to_gas,&
-                            ndusttypesinp,ndustlargeinp,ndustsmallinp,isetdust,idust_to_gas_norm,&
+                            ndusttypesinp,ndustlargeinp,ndustsmallinp,isetdust,renorm_dust,&
                             dustbinfrac,check_dust_method,set_dust_grain_distribution
  use units,            only:umass,udist,utime
  use dim,              only:do_radiation
@@ -283,7 +283,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     if (.not.periodic) call fatal('setpart','periodic_domain=T requires compiling with PERIODIC=yes')
     if (box_size <= 0.) call fatal('setpart','periodic_domain requires box_size > 0')
     call set_boundary(l=box_size*au/udist)
-    call print_boundaries(6,.true.)
+    if (id==master) call print_boundaries(6,.true.)
  endif
 
  !--allocate memory
@@ -301,7 +301,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  call equation_of_state(gamma)
  if (add_warm) then
     ieos = 26
-    print "(/,a)",' setting ieos=26 for two-phase locally isothermal/atomic warm neutral gas'
+    if (id==master) print "(/,a)",' setting ieos=26: locally isothermal disc in a warm neutral medium'
  endif
 
  !--set surface density profile based on setup options
@@ -341,9 +341,9 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
 
  !--reset centre of mass to the origin
  if (periodic_domain) then
-    write(*,*) 'Periodic warm-background setup: not resetting centre of mass.'
+    if (id==master) print "(a)",' Periodic warm-background setup: not resetting centre of mass.'
  elseif (any(iecc)) then !Means if eccentricity is present in .setup even if e0=0, it does not reset CM
-    print*,'!!!!!!!!! Not resetting CM because one disc is eccentric: CM and ellipse focus do not match !!!!!!!!!'!,e0>0
+    if (id==master) print "(a)",' Not resetting centre of mass: eccentric disc, so CM and focus differ'
  else
     call set_centreofmass(npart,xyzh,vxyzu)
  endif
@@ -374,90 +374,96 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
 
 end subroutine setpart
 
+!--------------------------------------------------------------------------
+!+
+!  fill the periodic box with a uniform warm neutral background,
+!  skipping lattice sites inside sink accretion radii
+!+
+!--------------------------------------------------------------------------
 subroutine set_warm_neutral_box(id,npart,xyzh,vxyzu,npartoftype,massoftype,hfact)
- use dim,        only:maxp
- use io,         only:master,fatal
- use part,       only:igas,nptmass,xyzmh_ptmass,ihacc
- use partinject, only:add_or_update_particle
- use units,      only:umass,udist
+ use io,        only:master,fatal
+ use mpidomain, only:i_belong
+ use mpiutils,  only:reduceall_mpi
+ use part,      only:igas,set_particle_type
+ use unifdis,   only:set_unifdis
+ use units,     only:umass,udist
  integer, intent(in)    :: id
  integer, intent(inout) :: npart
  integer, intent(inout) :: npartoftype(:)
  real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
- real,    intent(inout) :: massoftype(:)
+ real,    intent(in)    :: massoftype(:)
  real,    intent(in)    :: hfact
- real :: rho_unit,rho_warm_code,box_code,mass_warm_code,pmass,h_warm,dx
- real :: xyzi(3),vxyz(3),dr_sink(3),racc2,x,y,z
- integer :: n_warm,nx,i,j,k,ipart,n_added,n_excluded,isink
- logical :: inside_sink
+ real    :: box_code,rho_warm_code,xmin,xmax
+ integer :: nx,i,npart_old,nlattice
+ integer(kind=8) :: nptot,nadded,nskipped
 
- box_code = box_size*au/udist
- rho_unit = umass/udist**3
- rho_warm_code = rho_warm_cgs/rho_unit
- pmass = massoftype(igas)
-
+ box_code      = box_size*au/udist
+ rho_warm_code = rho_warm_cgs/(umass/udist**3)
  if (box_code <= 0.) call fatal('set_warm_neutral_box','box_size must be positive')
  if (rho_warm_code <= 0.) call fatal('set_warm_neutral_box','rho_warm_cgs must be positive')
- if (pmass <= 0.) call fatal('set_warm_neutral_box','gas particle mass must be positive')
+ if (massoftype(igas) <= 0.) call fatal('set_warm_neutral_box','gas particle mass must be positive')
 
- mass_warm_code = rho_warm_code*box_code**3
- n_warm = nint(mass_warm_code/pmass)
- if (n_warm <= 0) then
-    if (id==master) write(*,*) 'Warm neutral background requested, but n_warm <= 0; skipping.'
+ ! cubic lattice with the same particle mass as the disc gas
+ nx = nint((rho_warm_code*box_code**3/massoftype(igas))**(1./3.))
+ if (nx <= 0) then
+    if (id==master) print "(a)",' warm neutral background has < 1 particle: skipping'
     return
  endif
- if (npart + n_warm > maxp) then
-    call fatal('set_warm_neutral_box','atomic warm neutral particle count exceeds maxp',var='n_warm',ival=n_warm)
- endif
 
- h_warm = hfact*(pmass/rho_warm_code)**(1./3.)
- nx = max(1,ceiling(real(n_warm)**(1./3.)))
+ ! each MPI thread keeps only its share of the lattice, indexed by the global particle count
+ npart_old = npart
+ nptot = reduceall_mpi('+',npart)
+ xmin = -0.5*box_code
+ xmax =  0.5*box_code
+ call set_unifdis('cubic',id,master,xmin,xmax,xmin,xmax,xmin,xmax,box_code/nx,hfact,npart,xyzh, &
+                  .true.,nptot=nptot,mask=i_belong,verbose=.false.)
+ nlattice = npart - npart_old
 
- dx = box_code/real(nx)
- vxyz = 0.
- ipart = npart + 1
- n_added = 0
- n_excluded = 0
- fill_box: do k=0,nx-1
-    z = -0.5*box_code + (real(k) + 0.5)*dx
-    do j=0,nx-1
-       y = -0.5*box_code + (real(j) + 0.5)*dx
-       do i=0,nx-1
-          x = -0.5*box_code + (real(i) + 0.5)*dx
-          xyzi = (/x,y,z/)
-          inside_sink = .false.
-          do isink=1,nptmass
-             racc2 = xyzmh_ptmass(ihacc,isink)**2
-             if (racc2 <= 0.) cycle
-             dr_sink = xyzi - xyzmh_ptmass(1:3,isink)
-             if (periodic_domain) dr_sink = dr_sink - box_code*anint(dr_sink/box_code)
-             if (dot_product(dr_sink,dr_sink) <= racc2) then
-                inside_sink = .true.
-                exit
-             endif
-          enddo
-          if (inside_sink) then
-             n_excluded = n_excluded + 1
-             cycle
-          endif
-          call add_or_update_particle(igas,xyzi,vxyz,h_warm,0.,ipart,npart,npartoftype,xyzh,vxyzu)
-          ipart = ipart + 1
-          n_added = n_added + 1
-          if (n_added >= n_warm) exit fill_box
-       enddo
-    enddo
- enddo fill_box
+ ! keep only particles outside sink accretion radii
+ npart = npart_old
+ do i=npart_old+1,npart_old+nlattice
+    if (inside_any_sink(xyzh(1:3,i),box_code)) cycle
+    npart = npart + 1
+    xyzh(:,npart) = xyzh(:,i)
+    vxyzu(:,npart) = 0.
+    call set_particle_type(npart,igas)
+ enddo
+ npartoftype(igas) = npartoftype(igas) + npart - npart_old
 
- if (n_added < n_warm) then
-    call fatal('set_warm_neutral_box','not enough lattice sites outside sink accretion radii', &
-               var='n_added',ival=n_added)
- endif
-
+ ! totals across all MPI threads for reporting
+ nadded   = reduceall_mpi('+',npart-npart_old)
+ nskipped = reduceall_mpi('+',nlattice-(npart-npart_old))
  if (id==master) then
-    write(*,"(/,a,i0,a,es10.3,a)") ' Added ',n_added,' atomic warm neutral particles at rho = ',rho_warm_cgs,' g cm^-3'
-    if (n_excluded > 0) write(*,"(a,i0,a)") ' Skipped ',n_excluded,' warm-background lattice sites inside sink accretion radii'
+    print "(/,a,i0,a,es10.3,a)",' added ',nadded,' warm particles with rho = ',rho_warm_cgs,' g/cc'
+    if (nskipped > 0) print "(a,i0,a)",' skipped ',nskipped,' sites inside sink accretion radii'
  endif
+
 end subroutine set_warm_neutral_box
+
+!--------------------------------------------------------------------------
+!+
+!  check whether a position lies inside the accretion radius of any sink,
+!  using the minimum image in the periodic box
+!+
+!--------------------------------------------------------------------------
+logical function inside_any_sink(xyz,box_code)
+ use part, only:nptmass,xyzmh_ptmass,ihacc
+ real, intent(in) :: xyz(3),box_code
+ real    :: dr(3)
+ integer :: isink
+
+ inside_any_sink = .false.
+ do isink=1,nptmass
+    if (xyzmh_ptmass(ihacc,isink) <= 0.) cycle
+    dr = xyz - xyzmh_ptmass(1:3,isink)
+    if (periodic_domain) dr = dr - box_code*anint(dr/box_code)
+    if (dot_product(dr,dr) <= xyzmh_ptmass(ihacc,isink)**2) then
+       inside_any_sink = .true.
+       return
+    endif
+ enddo
+
+end function inside_any_sink
 
 !--------------------------------------------------------------------------
 !
@@ -467,52 +473,40 @@ end subroutine set_warm_neutral_box
 !--------------------------------------------------------------------------
 subroutine set_periodic_boundary_from_particles(npart,xyzh)
  use boundary, only:set_boundary,print_boundaries
- implicit none
+ use io,       only:id,master
+ use mpiutils, only:reduceall_mpi
  integer, intent(in) :: npart
  real,    intent(in) :: xyzh(:,:)
- real :: xminp,xmaxp,yminp,ymaxp,zminp,zmaxp
- real :: dx,dy,dz,span,pad
+ real :: xmin(3),xmax(3),dx(3),span
+ integer :: i
 
- if (npart <= 0) return
+ ! extent of particles across all MPI threads (threads with no particles do not contribute)
+ xmin = huge(xmin)
+ xmax = -huge(xmax)
+ do i=1,npart
+    xmin = min(xmin,xyzh(1:3,i))
+    xmax = max(xmax,xyzh(1:3,i))
+ enddo
+ xmin = reduceall_mpi('min',xmin)
+ xmax = reduceall_mpi('max',xmax)
+ if (any(xmax < xmin)) return   ! no particles anywhere
 
- xminp = minval(xyzh(1,1:npart))
- xmaxp = maxval(xyzh(1,1:npart))
- yminp = minval(xyzh(2,1:npart))
- ymaxp = maxval(xyzh(2,1:npart))
- zminp = minval(xyzh(3,1:npart))
- zmaxp = maxval(xyzh(3,1:npart))
+ ! pad by 5 per cent of the largest extent, or by half of it along flat directions
+ dx   = xmax - xmin
+ span = max(maxval(dx),1.0)
+ where (dx <= 0.)
+    xmin = xmin - 0.5*span
+    xmax = xmax + 0.5*span
+ elsewhere
+    xmin = xmin - 0.05*span
+    xmax = xmax + 0.05*span
+ end where
 
- dx = xmaxp - xminp
- dy = ymaxp - yminp
- dz = zmaxp - zminp
- span = max(dx,dy,dz,1.0)
- pad = 0.05*span
-
- if (dx <= 0.) then
-    xminp = xminp - 0.5*span
-    xmaxp = xmaxp + 0.5*span
- else
-    xminp = xminp - pad
-    xmaxp = xmaxp + pad
+ call set_boundary(xmin(1),xmax(1),xmin(2),xmax(2),xmin(3),xmax(3))
+ if (id==master) then
+    print "(/,a)",' Periodic setup boundary set from disc particle extent.'
+    call print_boundaries(6,.true.)
  endif
- if (dy <= 0.) then
-    yminp = yminp - 0.5*span
-    ymaxp = ymaxp + 0.5*span
- else
-    yminp = yminp - pad
-    ymaxp = ymaxp + pad
- endif
- if (dz <= 0.) then
-    zminp = zminp - 0.5*span
-    zmaxp = zmaxp + 0.5*span
- else
-    zminp = zminp - pad
-    zmaxp = zmaxp + pad
- endif
-
- call set_boundary(xminp,xmaxp,yminp,ymaxp,zminp,zmaxp)
- write(*,"(/,a)") 'Periodic setup boundary set from disc particle extent.'
- call print_boundaries(6,.true.)
 
 end subroutine set_periodic_boundary_from_particles
 
@@ -524,7 +518,6 @@ end subroutine set_periodic_boundary_from_particles
 subroutine set_default_options()
  use eos,             only:T_warm,mu_warm,rho_branch_cgs
  use sethierarchical, only:set_hierarchical_default_options
- use systemutils,     only:get_command_option
  use setorbit,        only:set_defaults_orbit
  use setunits,        only:dist_unit,mass_unit
  use sethier_utils,   only:findloc_local
@@ -674,7 +667,7 @@ subroutine set_default_options()
 
  !--resolution, default is 1000000 but can be set with --np=N
  !  command line option (used to keep the test suite running fast)
- np = int(get_command_option('np',default=1000000))
+ np = 1000000
  np_dust = np/maxdustlarge/5
 
  !--planets
@@ -719,58 +712,42 @@ end subroutine set_default_options
 !
 !--------------------------------------------------------------------------
 subroutine get_setup_parameters(id,fileprefix)
+ use infile_utils, only:get_options
  integer,          intent(in) :: id
  character(len=*), intent(in) :: fileprefix
  logical :: iexist,seq_exists
  integer :: j,ierr
 
+ !--read setup file, or prompt and write one (options can be set with --option=value)
  filename=trim(fileprefix)//'.setup'
- inquire(file=filename,exist=iexist)
- if (iexist) then
-    !--read from setup file
-    call read_setupfile(filename,ierr)
-    if (id==master) call write_setupfile(filename)
-    if (ierr /= 0) then
-       stop
-    endif
-
-    !--setup multiple discs each with different orbital parameters
-    !  specified in orbits.dat
-    inquire(file='orbits.dat',exist=iexist)
-    inquire(file=trim(fileprefix)//'A.setup',exist=seq_exists)
-    if (iexist .and. .not.seq_exists) then
-       open(unit=23,file='orbits.dat',status='old',iostat=ierr)
-       j = 0
-       do while(ierr==0)
-          binary%input_type = 0
-          read(23,*,iostat=ierr) binary%a,binary%e,binary%i,binary%O,binary%w,binary%f
-          write(binary%elems%a,"(g0)") binary%a
-          binary%elems%a = trim(adjustl(binary%elems%a)) ! convert to string
-          if (ierr==0) then
-             j = j + 1
-             write(filename,"(a)") trim(fileprefix)//achar(j+64)//'.setup'
-             if (id==master) call write_setupfile(filename)
-          endif
-       enddo
-       close(unit=23)
-       stop
-    endif
-
- elseif (id==master) then
-
-    !--interactive setup
-    print "(a,/)",' '//trim(filename)//' not found: using interactive setup'
-    call setup_interactive(id)
-
-    !--write setup file from interactive setup
-    call write_setupfile(filename)
-    print "(/,a)",' >>> please edit '//trim(filename)//' to set parameters for your problem then rerun phantomsetup <<<'
+ call get_options(filename,id==master,ierr,read_setupfile,write_setupfile,setup_interactive)
+ if (ierr /= 0) then
+    if (id==master) print "(/,a)",' >>> please edit '//trim(filename)// &
+                              ' to set parameters for your problem then rerun phantomsetup <<<'
     stop
+ endif
+ if (id==master) call write_setupfile(filename)
 
- else
-
+ !--setup multiple discs each with different orbital parameters
+ !  specified in orbits.dat
+ inquire(file='orbits.dat',exist=iexist)
+ inquire(file=trim(fileprefix)//'A.setup',exist=seq_exists)
+ if (iexist .and. .not.seq_exists) then
+    open(unit=23,file='orbits.dat',status='old',iostat=ierr)
+    j = 0
+    do while(ierr==0)
+       binary%input_type = 0
+       read(23,*,iostat=ierr) binary%a,binary%e,binary%i,binary%O,binary%w,binary%f
+       write(binary%elems%a,"(g0)") binary%a
+       binary%elems%a = trim(adjustl(binary%elems%a)) ! convert to string
+       if (ierr==0) then
+          j = j + 1
+          write(filename,"(a)") trim(fileprefix)//achar(j+64)//'.setup'
+          if (id==master) call write_setupfile(filename)
+       endif
+    enddo
+    close(unit=23)
     stop
-
  endif
 
 end subroutine get_setup_parameters
@@ -802,6 +779,7 @@ end subroutine number_of_discs
 subroutine equation_of_state(gamma)
  use eos,             only:isink,qfacdisc,qfacdisc2,polyk2,beta_z,z0,cs_min,gmw,&
                            ieos,icooling,ipdv_heating,ishock_heating
+ use io,              only:id
  use io_control,      only:nfulldump
  use shock_capturing, only:alphau
  use eos_stamatellos, only:init_coolra,read_optab,eos_file
@@ -940,7 +918,7 @@ subroutine equation_of_state(gamma)
  endif
 
  if ( any( ieos==(/3,6,7,13,14/) ) ) then
-    print "(/,a,g0,a)",' Setting floor temperature to ', T_floor, ' K.'
+    if (id==master) print "(/,a,g0,a)",' Setting floor temperature to ', T_floor, ' K.'
     cs_min = sqrt(Rg*T_floor/gmw)/unit_velocity
  endif
 
@@ -2394,7 +2372,7 @@ end subroutine set_tmax_dtmax
 !  Prompt user for desired setup options
 !
 !--------------------------------------------------------------------------
-subroutine setup_interactive(id)
+subroutine setup_interactive()
  use prompting,        only:prompt
  use eos,              only:T_warm,mu_warm,rho_branch_cgs
  use set_dust_options, only:set_dust_interactive
@@ -2402,7 +2380,6 @@ subroutine setup_interactive(id)
  use sethierarchical,  only:hs,hierarchy,print_chess_logo,generate_hierarchy_string
  use sethier_utils,    only:findloc_local
 
- integer, intent(in) :: id
  integer :: i
  real    :: disc_mfac(maxdiscs)
 
@@ -2796,7 +2773,7 @@ subroutine setup_interactive(id)
     call prompt('Use a finite periodic computational domain for the warm background?',periodic_domain)
     if (periodic_domain) call prompt('Enter periodic cube side length in au',box_size,0.)
     call prompt('Enter warm background temperature in K',T_warm,0.)
-    call prompt('Enter warm background mean molecular weight',mu_warm,0.)
+    call prompt('Enter warm background mean molecular weight',mu_warm,0.1)
     call prompt('Enter warm background density in g/cm^3',rho_warm_cgs,0.)
     call prompt('Enter EOS warm branch density threshold in g/cm^3',rho_branch_cgs,0.)
  endif
@@ -3254,7 +3231,7 @@ subroutine write_setupfile(filename)
     call write_inopt(box_size,'box_size','user-specified periodic cube side length in au',iunit)
     call write_inopt(T_warm,'T_warm','temperature of atomic warm neutral background in K',iunit)
     call write_inopt(mu_warm,'mu_warm','mean molecular weight of atomic warm neutral background',iunit)
-    call write_inopt(rho_warm_cgs,'rho_warm_cgs','initial atomic warm neutral background density in g cm^-3',iunit)
+    call write_inopt(rho_warm_cgs,'rho_warm_cgs','initial warm medium density in g/cm^3',iunit)
     call write_inopt(rho_branch_cgs,'rho_branch_cgs','EOS density threshold for warm branch in g cm^-3',iunit)
  endif
  !--sphere of gas around disc
@@ -3496,7 +3473,7 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(box_size,'box_size',db,min=0.,errcount=nerr,default=box_size)
  call read_inopt(add_warm,'add_warm',db,errcount=nerr,default=add_warm)
  call read_inopt(T_warm,'T_warm',db,min=0.,errcount=nerr,default=T_warm)
- call read_inopt(mu_warm,'mu_warm',db,min=0.,errcount=nerr,default=mu_warm)
+ call read_inopt(mu_warm,'mu_warm',db,min=0.1,errcount=nerr,default=mu_warm)
  call read_inopt(rho_warm_cgs,'rho_warm_cgs',db,min=0.,errcount=nerr,default=rho_warm_cgs)
  call read_inopt(rho_branch_cgs,'rho_branch_cgs',db,min=0.,errcount=nerr,default=rho_branch_cgs)
  call read_inopt(discstrat,'discstrat',db,errcount=nerr)
@@ -3917,7 +3894,7 @@ subroutine set_dustfrac(disc_index,ipart_start,ipart_end,xyzh,xorigini)
 
  !--Determine a global scaling to enforce the requested dust_to_gas
  dust_to_gas_scale = 1.
- if (idust_to_gas_norm == 1) then
+ if (renorm_dust) then
     if (maxval(dust_to_gas_sum_part) > 0.) then
        dust_to_gas_scale_lo = 0.
        dust_to_gas_scale_hi = 1.
@@ -4028,7 +4005,7 @@ subroutine set_dustfrac(disc_index,ipart_start,ipart_end,xyzh,xorigini)
  if (abs(dust_to_gas_disc-dust_to_gas)/dust_to_gas > tol) then
     write(*,"(a,es15.8)") ' Requested dust-to-gas ratio is ',dust_to_gas
     write(*,"(a,es15.8)") '    Actual dust-to-gas ratio is ',dust_to_gas_disc
-    if (idust_to_gas_norm == 0) then
+    if (.not.renorm_dust) then
        call warning('setup_disc','dust-to-gas ratio differs from requested')
     else
        call fatal('setup_disc','dust-to-gas ratio is not correct')
@@ -4145,7 +4122,7 @@ end subroutine temp_to_HR
 
 subroutine get_hier_disc_label(i, disclabel)
  use sethierarchical, only:hs!sink_num, sink_labels, hl_labels
- character(len=10), intent(out) :: disclabel
+ character(len=*),  intent(out) :: disclabel
  integer,           intent(in)  :: i
 
  if (i <= hs%labels%sink_num) then

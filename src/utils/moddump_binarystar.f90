@@ -14,19 +14,18 @@ module moddump
 !
 ! :Runtime parameters:
 !   - fac             : *radial pulsation factor, where v_r = fac*r (ioperation=6)*
-!   - icreate         : *how to create 2nd star for GW/pulsation (0=none,1=duplicate,2=add from dump)*
+!   - icreate         : *2nd star for GW/pulsation (0=none,1=duplicate,2=from dump)*
+!   - ioperation      : *1=duplicate,2=add dump,3=adjust sep,4=Bfield,5=GW,*
 !   - omega_inner     : *angular velocity at centre (ioperation=7)*
 !   - omega_outer     : *angular velocity at surface (ioperation=7)*
-!   - second_dumpfile : *name of second dumpfile to add (ioperation/icreate=2)*
+!   - second_dumpfile : *dumpfile to add (if ioperation/icreate=2)*
 !   - sep             : *radial separation between stars [code units]*
 !   - synchro         : *synchronise the binary rotation to the orbit*
 !
 ! :Dependencies: centreofmass, checkconserved, dim, extern_gwinspiral,
-!   externalforces, infile_utils, io, moddump_utils, options, part,
-!   physcon, prompting, readwrite_dumps, timestep, units
+!   externalforces, io, moddump_utils, options, part, physcon, prompting,
+!   readwrite_dumps, timestep, units
 !
- use moddump_utils, only:prompt_for_params,write_moddump_header, &
-                         init_moddump=>init_moddump_empty
  implicit none
  character(len=*), parameter, public :: moddump_flags = ''
 
@@ -39,10 +38,6 @@ module moddump
  real    :: omega_outer = 0.014! angular velocity at surface
  character(len=120) :: second_dumpfile = ''  ! name of second dumpfile to add
 
- public :: init_moddump,read_moddump,write_moddump
- logical, parameter :: moddump_interactive = .true.
- public :: moddump_interactive
-
 contains
 
 subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
@@ -54,6 +49,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  use checkconserved, only:get_conserv
  use options,        only:iexternalforce
  use externalforces, only:iext_gwinspiral
+ use moddump_utils,  only:get_moddump_options
 
  integer, intent(inout) :: npart
  integer, intent(inout) :: npartoftype(:)
@@ -68,9 +64,9 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
 
  print *, 'Running moddump_binarystar:'
  !
- ! prompt only when the driver did not find a parameter file
+ ! read parameters from .moddump file, or prompt and write one if not found
  !
- if (prompt_for_params) call read_interactive_moddumpfile()
+ call get_moddump_options(read_options_moddump,write_options_moddump,moddump_interactive)
 
  add_gw = .false.
  add_v  = .false.
@@ -187,7 +183,7 @@ end subroutine modify_dump
 !
 !---Interactively set the moddump parameters--------------------------------
 !
-subroutine read_interactive_moddumpfile()
+subroutine moddump_interactive()
  use prompting, only:prompt
  integer :: opt
 
@@ -242,59 +238,53 @@ subroutine read_interactive_moddumpfile()
 
  if (opt == 2) call prompt('Name of second dumpfile',second_dumpfile)
 
-end subroutine read_interactive_moddumpfile
+end subroutine moddump_interactive
 
-!
-!---Write the moddump parameter file----------------------------------------
-!
-subroutine write_moddump(filename)
- use infile_utils, only:write_inopt
- character(len=*), intent(in) :: filename
- integer, parameter :: iunit = 20
+!----------------------------------------------------------------
+!+
+!  write moddump options to the .moddump file
+!+
+!----------------------------------------------------------------
+subroutine write_options_moddump(iunit)
+ use moddump_utils, only:write_inopt
+ integer, intent(in) :: iunit
 
- print "(a)",' writing moddump params file '//trim(filename)
- open(unit=iunit,file=filename,status='replace',form='formatted')
- call write_moddump_header(iunit)
- call write_inopt(ioperation,'ioperation',&
-   'operation (1=duplicate,2=add from dump,3=adjust sep,4=add Bfield,5=add GW,6=radial puls,7=rot puls)',iunit)
- call write_inopt(icreate,'icreate','how to create 2nd star for GW/pulsation (0=none,1=duplicate,2=add from dump)',iunit)
+ call write_inopt(ioperation,'ioperation','1=duplicate,2=add dump,3=adjust sep,4=Bfield,5=GW,'// &
+                  '6=radial pulsation,7=rotational pulsation',iunit)
+ call write_inopt(icreate,'icreate','2nd star for GW/pulsation (0=none,1=duplicate,2=from dump)',iunit)
  call write_inopt(sep,'sep','radial separation between stars [code units]',iunit)
  call write_inopt(synchro,'synchro','synchronise the binary rotation to the orbit',iunit)
  call write_inopt(fac,'fac','radial pulsation factor, where v_r = fac*r (ioperation=6)',iunit)
  call write_inopt(omega_inner,'omega_inner','angular velocity at centre (ioperation=7)',iunit)
  call write_inopt(omega_outer,'omega_outer','angular velocity at surface (ioperation=7)',iunit)
- call write_inopt(second_dumpfile,'second_dumpfile','name of second dumpfile to add (ioperation/icreate=2)',iunit)
- close(iunit)
+ call write_inopt(second_dumpfile,'second_dumpfile','dumpfile to add (if ioperation/icreate=2)',iunit)
 
-end subroutine write_moddump
+end subroutine write_options_moddump
 
-!
-!---Read the moddump parameter file-----------------------------------------
-!
-subroutine read_moddump(filename,ierr)
- use infile_utils, only:open_db_from_file,inopts,read_inopt,close_db
- character(len=*), intent(in)  :: filename
- integer,          intent(out) :: ierr
- integer, parameter :: iunit = 21
- integer :: nerr
- type(inopts), allocatable :: db(:)
+!----------------------------------------------------------------
+!+
+!  read moddump options from the .moddump file
+!+
+!----------------------------------------------------------------
+subroutine read_options_moddump(db,nerr)
+ use moddump_utils, only:inopts,read_inopt
+ type(inopts), intent(inout) :: db(:)
+ integer,      intent(inout) :: nerr
 
- print "(a)",' reading moddump options from '//trim(filename)
- nerr = 0
- call open_db_from_file(db,filename,iunit,ierr)
- if (ierr /= 0) return
  call read_inopt(ioperation,'ioperation',db,min=1,max=7,errcount=nerr)
  call read_inopt(icreate,'icreate',db,min=0,max=2,errcount=nerr)
+ if (ioperation == 5 .and. icreate == 0) then
+    print "(a)",' ERROR: ioperation=5 (add GW) requires icreate = 1 or 2'
+    nerr = nerr + 1
+ endif
  call read_inopt(sep,'sep',db,min=0.,errcount=nerr)
  call read_inopt(synchro,'synchro',db,errcount=nerr)
  call read_inopt(fac,'fac',db,min=0.,errcount=nerr)
  call read_inopt(omega_inner,'omega_inner',db,errcount=nerr)
  call read_inopt(omega_outer,'omega_outer',db,errcount=nerr)
  call read_inopt(second_dumpfile,'second_dumpfile',db,errcount=nerr)
- call close_db(db)
- if (nerr > 0) ierr = nerr
 
-end subroutine read_moddump
+end subroutine read_options_moddump
 
 !
 ! Take the star from the input file and duplicate it some distance apart.

@@ -347,7 +347,7 @@ subroutine get_imurec(logd,T,X,Y,imurec,dimurecdlnT,dimurecdlnd)
  if (present(dimurecdlnd)) then
     call get_xion(logd+dlog,T,Y,xi)
     imurec2 = imurec1(xi,X,Y)
-    dimurecdlnd = (imurec2-imurec)/dlog
+    dimurecdlnd = (imurec2-imurec)/(dlog*log(10.))  ! logd is log10(rho), so convert to d/dln(rho)
  endif
 
 end subroutine get_imurec

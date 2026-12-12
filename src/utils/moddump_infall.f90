@@ -16,10 +16,10 @@ module moddump
 !   - add_turbulence     : *add turbulence (0=no, 1=yes)*
 !   - b                  : *impact parameter [code units]*
 !   - b_frac             : *impact parameter b as fraction of b_crit*
-!   - cloud_control_mode : *cloud control mode (0=manual, 1=N sets size, 2=size sets mass)*
+!   - cloud_control_mode : *0=manual,1=N sets size,2=size sets mass*
 !   - eccentricity       : *eccentricity*
-!   - ieos_infall        : *eos to set after infall (6=isothermal about sink, 14=binary)*
-!   - in_mass            : *infall mass per cloud (sym_infall > 0 doubles total)*
+!   - ieos_infall        : *eos after infall (6=isothermal on sink,14=binary)*
+!   - in_mass            : *infall mass per cloud in Msun (sym_infall > 0 doubles total)*
 !   - in_orbit           : *orbit type (0=parabolic, 1=hyperbolic)*
 !   - in_shape           : *infall material shape (0=sphere, 1=ellipse)*
 !   - incx               : *rotation on x axis (deg)*
@@ -36,14 +36,14 @@ module moddump
 !   - r_soft             : *softening radius*
 !   - rho_mode           : *density mode (0=current, 1=Dullemond Eq4/Eq5)*
 !   - rms_mach           : *rms Mach number*
+!   - sym_infall         : *companion ang. mom. (0=no,1=Lx/Ly,2=all,3=Lz)*
 !   - tfact              : *tfact*
 !   - v_inf              : *velocity at infinity [km/s]*
 !
-! :Dependencies: datafiles, dim, eos, infile_utils, io, kernel,
-!   moddump_utils, options, part, partinject, physcon, prompting,
-!   spherical, stretchmap, units, vectorutils, velfield
+! :Dependencies: datafiles, dim, eos, io, kernel, moddump_utils, options,
+!   part, partinject, physcon, prompting, spherical, stretchmap, units,
+!   vectorutils, velfield
 !
- use moddump_utils, only:prompt_for_params,write_moddump_header
  implicit none
  character(len=*), parameter, public :: moddump_flags = ''
 
@@ -59,10 +59,6 @@ module moddump
  real    :: m_gas = 0.0
  integer :: ieos_infall = 6
 
- public :: init_moddump,read_moddump,write_moddump
- logical, parameter :: moddump_interactive = .true.
- public :: moddump_interactive
-
 contains
 
 subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
@@ -71,12 +67,13 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  use options,        only:use_dustfrac
  use part,           only:igas,xyzmh_ptmass,nptmass,gravity, &
                           dustfrac
- use units,          only:udist,utime,get_G_code
+ use units,          only:udist,utime,umass,get_G_code
  use io,             only:id,master,fatal
+ use moddump_utils,  only:get_moddump_options
  use spherical,      only:set_sphere,set_ellipse
  use stretchmap,     only:rho_func
  use kernel,         only:hfact_default
- use physcon,        only:pi,au
+ use physcon,        only:pi,au,solarm
  use vectorutils,    only:cross_product3D,rotatevec
  use eos,            only:ieos,isink,get_spsound
  use velfield,       only:set_velfield_from_cubes
@@ -89,7 +86,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  real, allocatable :: xyzh_add(:,:),vxyzu_add(:,:)
  integer :: ipart,i,np,ierr
  integer(kind=8) :: nptot
- real    :: pmass,delta,big_omega,b_crit
+ real    :: pmass,delta,big_omega,b_crit,msun_code
  real    :: vp(3), xp(3), rellipsoid(3)
  real    :: dma,n0,pf,m0,x0,y0,z0,r0,vx0,vy0,vz0,mtot,tiny_number,n1
  real    :: y1,x1,dx,x_prime,y_prime
@@ -127,8 +124,12 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  z0 = 0.
  vol_obj = 0.
 
- ! The driver has read the .moddump file; prompt only on the first run.
- if (prompt_for_params) call read_interactive_moddumpfile()
+ ! read parameters from the .moddump file, prompting if it does not exist
+ call set_defaults()
+ call get_moddump_options(read_options_moddump,write_options_moddump,moddump_interactive)
+
+ ! masses (in_mass, m_gas) are input in Msun; msun_code converts them to code units
+ msun_code = solarm/umass
 
  ! udist default is cm
  unit_velocity = udist/utime ! cm/s
@@ -149,26 +150,27 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  ! gas particle mass for empty simulations
  if ((cloud_control_mode == 1 .or. cloud_control_mode == 2) .and. empty_sim) then
     write(*,*) "WARNING: Simulation has no mass, massoftype(igas) is not set."
-    if (m_gas <= 0.) call fatal('moddump_infall',&
-       'empty simulation: set m_gas (gas particle mass in Msun) in the .moddump file')
-    pmass = m_gas
+    if (m_gas <= 0.) call fatal('moddump_infall','empty simulation: set m_gas (Msun) in .moddump file')
+    pmass = m_gas*msun_code
     massoftype(igas) = pmass
  elseif (cloud_control_mode == 0 .and. empty_sim) then
     if (n_add <= 0) call fatal('moddump_infall','n_add must be > 0 for empty simulations')
-    pmass = in_mass/real(n_add)
+    pmass = in_mass*msun_code/real(n_add)
+    massoftype(igas) = pmass
  endif
 
- if (cloud_control_mode == 0) then
-    n_add = int(in_mass/pmass)
+ ! number of particles from the cloud mass (n_add is already set for empty simulations)
+ if (cloud_control_mode == 0 .and. .not.empty_sim) then
+    n_add = int(in_mass*msun_code/pmass)
  endif
 
  if (cloud_control_mode == 1 .and. .not. empty_sim) then
-    if (n_add <= 0 .and. pmass > 0.) n_add = int(in_mass/pmass)
+    if (n_add <= 0 .and. pmass > 0.) n_add = int(in_mass*msun_code/pmass)
  endif
 
  if (cloud_control_mode == 1) then
     ! n_add sets size (basically in_mass), this sets r_equiv
-    in_mass = real(n_add)*pmass
+    in_mass = real(n_add)*pmass/msun_code
     r_equiv = (in_mass/0.01)**(1./2.3) * 5000.
  elseif (in_shape == 0) then
     r_equiv = r_in
@@ -179,7 +181,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  if (cloud_control_mode == 2) then
     ! size sets mass, we already set r_in, r_a, so get the mass
     in_mass = 0.01*(r_equiv/5000.)**2.3
-    if (pmass > 0.) n_add = int(in_mass/pmass)
+    if (pmass > 0.) n_add = int(in_mass*msun_code/pmass)
  endif
 
  if (n_add <= 0) call fatal('moddump_infall','number of particles to add must be > 0')
@@ -312,7 +314,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
        vol_obj = (4.0/3.0)*pi*r_in*r_in*r_a
     endif
 
-    rhoi = in_mass/vol_obj
+    rhoi = in_mass*msun_code/vol_obj
     spsound = get_spsound(ieos,xp,rhoi,vxyzu_add(:,1)) ! eos_type,xyzi,rhoi,vxyzui
     rms_in = spsound*rms_mach
 
@@ -372,7 +374,7 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
     hyp_h = b*v_inf_code
     v0 = sqrt(v_inf_code**2 + 2.0*mu/r0)
     vt0 = hyp_h/r0
-    if (vt0 > v0) call fatal('moddump_infall','invalid hyperbolic orbit: tangential speed exceeds total speed')
+    if (vt0 > v0) call fatal('moddump_infall','hyperbolic orbit requires vt0 <= v0')
     vr0 = -sqrt(max(0.0,v0**2 - vt0**2))
     rhat = xp/r0
     that = (/ -rhat(2), rhat(1), 0.0 /)
@@ -470,19 +472,17 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
 
  enddo
 
- ! The input disc typically uses ieos=3 (locally isothermal about the
- ! origin), which no longer makes sense once infall has been added. Swap
- ! it for the user-requested eos: 6 (locally isothermal about sink isink)
- ! or 14 (binary).
- if (ieos==3) then
+ ! The input disc typically uses a locally isothermal eos about the origin
+ ! (ieos=3) or about the central sink (ieos=6). Swap it for the
+ ! user-requested eos: 6 (locally isothermal about sink isink) or 14 (binary).
+ if (ieos==3 .or. ieos==6) then
     select case (ieos_infall)
     case (6)
-       if (isink > nptmass) call fatal('moddump_infall',&
-          'ieos_infall=6 requires isink <= nptmass')
-       write(*,*) "WARNING: Changing ieos from 3 to 6, centred on sink ", isink
+       if (isink > nptmass) call fatal('moddump_infall','ieos_infall=6 requires isink <= nptmass')
+       print "(a,i0,a,i0)",' WARNING: Changing ieos from ',ieos,' to 6, centred on sink ',isink
        ieos = 6
     case (14)
-       write(*,*) "WARNING: Changing ieos from 3 to 14."
+       print "(a,i0,a)",' WARNING: Changing ieos from ',ieos,' to 14'
        ieos = 14
     end select
  endif
@@ -491,14 +491,14 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
 
 end subroutine modify_dump
 
-!----------------------------------------------------------------
+!---------------------------------------------------------------------
 !+
 !  Return the pi rotation that gives a companion cloud with the
 !  requested angular-momentum symmetry.  A proper rotation R applied
 !  to both r and v gives L' = R L exactly, including any turbulent
 !  contribution to the cloud angular momentum.
 !+
-!----------------------------------------------------------------
+!---------------------------------------------------------------------
 subroutine get_symmetry_rotation(mode,L,cloud_centre,axis,angle,L_target)
  use physcon,     only:pi
  use vectorutils, only:cross_product3D,make_perp_frame
@@ -568,14 +568,13 @@ end function rhofunc
 !  set parameters interactively (when no .moddump file is found)
 !+
 !----------------------------------------------------------------
-subroutine read_interactive_moddumpfile()
+subroutine moddump_interactive()
  use prompting, only:prompt
  use eos,       only:isink
  use part,      only:npartoftype,igas
 
  call prompt('Enter the infall material shape (0=sphere, 1=ellipse)',in_shape,0,1)
- call prompt('Enter cloud control mode (0=manual mass+size (rho not fixed), 1=mass/n_add set radius (fixed rho), '&
-            //'2=radius sets mass/n_add (fixed rho))',cloud_control_mode,0,2)
+ call prompt('Cloud control (0=set mass+size, 1=mass sets size, 2=size sets mass)',cloud_control_mode,0,2)
 
  if (cloud_control_mode == 0 .or. cloud_control_mode == 2) then
     if (in_shape == 0) then
@@ -627,28 +626,25 @@ subroutine read_interactive_moddumpfile()
  enddo
  if (ieos_infall == 6) call prompt('Enter index of the sink the eos is centred on:', isink, 1)
 
-end subroutine read_interactive_moddumpfile
+end subroutine moddump_interactive
 
 !----------------------------------------------------------------
 !+
-!  write the moddump parameters to the .moddump file
+!  write moddump options to the .moddump file
 !+
 !----------------------------------------------------------------
-subroutine write_moddump(filename)
- use infile_utils, only:write_inopt
- use eos,          only:isink
- character(len=*), intent(in) :: filename
- integer, parameter :: iunit = 23
+subroutine write_options_moddump(iunit)
+ use moddump_utils, only:write_inopt
+ use eos,           only:isink
+ integer, intent(in) :: iunit
 
- open(unit=iunit,file=filename,status='replace',form='formatted')
- call write_moddump_header(iunit)
  write(iunit,"(/,a)") '# Infall parameters'
  call write_inopt(in_shape,'in_shape','infall material shape (0=sphere, 1=ellipse)',iunit)
  call write_inopt(in_orbit,'in_orbit','orbit type (0=parabolic, 1=hyperbolic)',iunit)
  call write_inopt(rho_mode,'rho_mode','density mode (0=current, 1=Dullemond Eq4/Eq5)',iunit)
- call write_inopt(cloud_control_mode,'cloud_control_mode','cloud control mode (0=manual, 1=N sets size, 2=size sets mass)',iunit)
+ call write_inopt(cloud_control_mode,'cloud_control_mode','0=manual,1=N sets size,2=size sets mass',iunit)
  call write_inopt(n_add,'n_add','number of particles per cloud (sym_infall > 0 doubles total)',iunit)
- call write_inopt(in_mass,'in_mass','infall mass per cloud (sym_infall > 0 doubles total)',iunit)
+ call write_inopt(in_mass,'in_mass','infall mass per cloud in Msun (sym_infall > 0 doubles total)',iunit)
  call write_inopt(m_gas,'m_gas','gas particle mass in Msun for empty simulations (0 = use existing)',iunit)
  call write_inopt(r_in,'r_in','radius of shape (or semi-minor axis)',iunit)
  if (in_shape==1) call write_inopt(r_a,'r_a','semi-major axis of ellipse',iunit)
@@ -670,8 +666,7 @@ subroutine write_moddump(filename)
  call write_inopt(incx,'incx','rotation on x axis (deg)',iunit)
  call write_inopt(incy,'incy','rotation on y axis (deg)',iunit)
  call write_inopt(incz,'incz','rotation on z axis (deg)',iunit)
- call write_inopt(sym_infall,'sym_infall', &
-                  'companion cloud angular momentum (0=no, 1=Lx/Ly, 2=all, 3=Lz)',iunit)
+ call write_inopt(sym_infall,'sym_infall','companion ang. mom. (0=no,1=Lx/Ly,2=all,3=Lz)',iunit)
 
  call write_inopt(add_turbulence,'add_turbulence','add turbulence (0=no, 1=yes)',iunit)
  if (add_turbulence==1) then
@@ -679,32 +674,21 @@ subroutine write_moddump(filename)
     call write_inopt(tfact,'tfact','tfact',iunit)
  endif
 
- call write_inopt(ieos_infall,'ieos_infall','eos to set after infall (6=isothermal about sink, 14=binary)',iunit)
+ call write_inopt(ieos_infall,'ieos_infall','eos after infall (6=isothermal on sink,14=binary)',iunit)
  if (ieos_infall==6) call write_inopt(isink,'isink','index of the sink the eos is centred on',iunit)
 
- close(iunit)
-
-end subroutine write_moddump
+end subroutine write_options_moddump
 
 !----------------------------------------------------------------
 !+
-!  read the moddump parameters from the .moddump file; ierr counts
-!  missing or invalid options (so get_moddump_options can top up the file
-!  and ask the user to edit it)
+!  read moddump options from the .moddump file
 !+
 !----------------------------------------------------------------
-subroutine read_moddump(filename,ierr)
- use infile_utils, only:open_db_from_file,inopts,read_inopt,close_db
- use eos,          only:isink
- character(len=*), intent(in)  :: filename
- integer,          intent(out) :: ierr
- integer, parameter :: iunit = 23
- type(inopts), allocatable :: db(:)
- integer :: nerr
-
- nerr = 0
- call open_db_from_file(db,filename,iunit,ierr)
- if (ierr /= 0) return
+subroutine read_options_moddump(db,nerr)
+ use moddump_utils, only:inopts,read_inopt
+ use eos,           only:isink
+ type(inopts), intent(inout) :: db(:)
+ integer,      intent(inout) :: nerr
 
  ! control options: read these first as they determine which
  ! dependent options below are required
@@ -751,15 +735,18 @@ subroutine read_moddump(filename,ierr)
  endif
  if (ieos_infall==6) call read_inopt(isink,'isink',db,errcount=nerr,min=1)
 
- call close_db(db)
- if (nerr > 0) ierr = nerr
+end subroutine read_options_moddump
 
-end subroutine read_moddump
-
-subroutine init_moddump()
+!----------------------------------------------------------------
+!+
+!  set default values of moddump parameters
+!+
+!----------------------------------------------------------------
+subroutine set_defaults()
  use eos, only:isink
 
  isink = 1
-end subroutine init_moddump
+
+end subroutine set_defaults
 
 end module moddump
