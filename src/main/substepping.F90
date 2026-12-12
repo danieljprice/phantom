@@ -511,10 +511,12 @@ subroutine kick(dki,dt,npart,nptmass,ntypes,xyzh,pxyzu,xyzmh_ptmass,pxyz_ptmass,
  real,    intent(inout) :: xyzmh_ptmass(:,:),pxyz_ptmass(:,:),fxyz_ptmass(:,:),dsdt_ptmass(:,:)
  integer         :: i,itype
  real            :: dkdt,tiny_h
+ logical         :: check_bound
 
- itype = igas
- dkdt = dki*dt
- tiny_h = tiny(tiny_h)
+ itype       = igas
+ dkdt        = dki*dt
+ tiny_h      = tiny(tiny_h)
+ check_bound = (ntypes > 1 .and. maxphase==maxp)
  !
  ! Kick sink particles
  !
@@ -531,35 +533,23 @@ subroutine kick(dki,dt,npart,nptmass,ntypes,xyzh,pxyzu,xyzmh_ptmass,pxyz_ptmass,
  ! Kick gas particles
  !
  if (npart > 0) then
-    if (ntypes > 1 .and. maxphase==maxp) then
-       !$omp parallel do default(none) &
-       !$omp shared(iphase,npart,fext,xyzh,pxyzu,dkdt,tiny_h) &
-       !$omp private(i,itype)
-       do i=1,npart
-          if (xyzh(4,i) >= tiny_h) then
+    !$omp parallel do default(none) &
+    !$omp shared(iphase,npart,fext,xyzh,pxyzu,dkdt,tiny_h,check_bound) &
+    !$omp private(i,itype)
+    do i=1,npart
+       if (xyzh(4,i) >= tiny_h) then
+          if (check_bound) then
              itype = abs(int(iphase(i)))
              if (itype /= igas) then
                 if (iamboundary(itype)) cycle
              endif
-             pxyzu(1,i) = pxyzu(1,i) + dkdt*fext(1,i)
-             pxyzu(2,i) = pxyzu(2,i) + dkdt*fext(2,i)
-             pxyzu(3,i) = pxyzu(3,i) + dkdt*fext(3,i)
           endif
-       enddo
-       !$omp end parallel do
-    else
-       !$omp parallel do default(none) &
-       !$omp shared(npart,fext,xyzh,pxyzu,dkdt,tiny_h) &
-       !$omp private(i)
-       do i=1,npart
-          if (xyzh(4,i) >= tiny_h) then
-             pxyzu(1,i) = pxyzu(1,i) + dkdt*fext(1,i)
-             pxyzu(2,i) = pxyzu(2,i) + dkdt*fext(2,i)
-             pxyzu(3,i) = pxyzu(3,i) + dkdt*fext(3,i)
-          endif
-       enddo
-       !$omp end parallel do
-    endif
+          pxyzu(1,i) = pxyzu(1,i) + dkdt*fext(1,i)
+          pxyzu(2,i) = pxyzu(2,i) + dkdt*fext(2,i)
+          pxyzu(3,i) = pxyzu(3,i) + dkdt*fext(3,i)
+       endif
+    enddo
+    !$omp end parallel do
  endif
 
 end subroutine kick
@@ -585,6 +575,7 @@ subroutine kickdrift(dki,cki,dt,time_par,npart,nptmass,ntypes,xyzh,vxyzu,fext, &
  integer, intent(inout) :: group_info(:,:)
  integer :: i,itype
  real    :: dkdt,ckdt,tiny_h
+ logical :: check_bound,do_kick
  !
  ! Kick then drift sink particles only
  !
@@ -596,44 +587,32 @@ subroutine kickdrift(dki,cki,dt,time_par,npart,nptmass,ntypes,xyzh,vxyzu,fext, &
  !
  ! Kick then drift gas particles
  !
- dkdt   = dki*dt
- ckdt   = cki*dt
- tiny_h = tiny(tiny_h)
+ dkdt        = dki*dt
+ ckdt        = cki*dt
+ tiny_h      = tiny(tiny_h)
+ check_bound = (ntypes > 1 .and. maxphase==maxp)
  if (npart > 0) then
-    if (ntypes > 1 .and. maxphase==maxp) then
-       !$omp parallel do default(none) &
-       !$omp shared(iphase,npart,fext,xyzh,vxyzu,dkdt,ckdt,tiny_h) &
-       !$omp private(i,itype)
-       do i=1,npart
-          if (xyzh(4,i) >= tiny_h) then
+    !$omp parallel do default(none) &
+    !$omp shared(iphase,npart,fext,xyzh,vxyzu,dkdt,ckdt,tiny_h,check_bound) &
+    !$omp private(i,itype,do_kick)
+    do i=1,npart
+       if (xyzh(4,i) >= tiny_h) then
+          do_kick = .true.
+          if (check_bound) then
              itype = abs(int(iphase(i)))
-             if (itype == igas .or. .not.iamboundary(itype)) then
-                vxyzu(1,i) = vxyzu(1,i) + dkdt*fext(1,i)
-                vxyzu(2,i) = vxyzu(2,i) + dkdt*fext(2,i)
-                vxyzu(3,i) = vxyzu(3,i) + dkdt*fext(3,i)
-             endif
-             xyzh(1,i) = xyzh(1,i) + ckdt*vxyzu(1,i)
-             xyzh(2,i) = xyzh(2,i) + ckdt*vxyzu(2,i)
-             xyzh(3,i) = xyzh(3,i) + ckdt*vxyzu(3,i)
+             if (itype /= igas) do_kick = .not.iamboundary(itype)
           endif
-       enddo
-       !$omp end parallel do
-    else
-       !$omp parallel do default(none) &
-       !$omp shared(npart,fext,xyzh,vxyzu,dkdt,ckdt,tiny_h) &
-       !$omp private(i)
-       do i=1,npart
-          if (xyzh(4,i) >= tiny_h) then
+          if (do_kick) then
              vxyzu(1,i) = vxyzu(1,i) + dkdt*fext(1,i)
              vxyzu(2,i) = vxyzu(2,i) + dkdt*fext(2,i)
              vxyzu(3,i) = vxyzu(3,i) + dkdt*fext(3,i)
-             xyzh(1,i) = xyzh(1,i) + ckdt*vxyzu(1,i)
-             xyzh(2,i) = xyzh(2,i) + ckdt*vxyzu(2,i)
-             xyzh(3,i) = xyzh(3,i) + ckdt*vxyzu(3,i)
           endif
-       enddo
-       !$omp end parallel do
-    endif
+          xyzh(1,i) = xyzh(1,i) + ckdt*vxyzu(1,i)
+          xyzh(2,i) = xyzh(2,i) + ckdt*vxyzu(2,i)
+          xyzh(3,i) = xyzh(3,i) + ckdt*vxyzu(3,i)
+       endif
+    enddo
+    !$omp end parallel do
  endif
 
 end subroutine kickdrift
@@ -705,9 +684,7 @@ subroutine accretion(npart,nptmass,ntypes,xyzh,pxyzu,xyzmh_ptmass,pxyz_ptmass,&
              if (xyzmh_ptmass(itbirth,k) + tmax_acc < timei) cycle
           endif
           ncheck = ncheck + 1
-          xsink_acc(1,ncheck) = xyzmh_ptmass(1,k)
-          xsink_acc(2,ncheck) = xyzmh_ptmass(2,k)
-          xsink_acc(3,ncheck) = xyzmh_ptmass(3,k)
+          xsink_acc(:,ncheck) = xyzmh_ptmass(1:3,k)
           hacc2(ncheck) = (facc_scale*xyzmh_ptmass(ihacc,k))**2
        enddo
     endif

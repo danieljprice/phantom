@@ -1107,6 +1107,10 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  pri           = xpartveci(ipri)
  pro2i         = xpartveci(ipro2i)
  alphai        = xpartveci(ialphai)
+ sxxi = 0.; sxyi = 0.; sxzi = 0.; syyi = 0.; syzi = 0.; szzi = 0.
+ visctermiso = 0.; visctermaniso = 0.; divBi = 0.
+ etaohmi = 0.; etahalli = 0.; etaambii = 0.; jcbcbi = 0.; jcbi = 0.; curlBi = 0.
+ fxi_drag = 0.; fyi_drag = 0.; fzi_drag = 0.; dvdxi = 0.
  if (need_stress) then
     sxxi          = xpartveci(isxxi)
     sxyi          = xpartveci(isxyi)
@@ -1116,32 +1120,16 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
     szzi          = xpartveci(iszzi)
     visctermiso   = xpartveci(ivisctermisoi)
     visctermaniso = xpartveci(ivisctermanisoi)
- else
-    sxxi = 0.; sxyi = 0.; sxzi = 0.; syyi = 0.; syzi = 0.; szzi = 0.
-    visctermiso = 0.; visctermaniso = 0.
  endif
  if (mhd_nonideal) then
-    etaohmi       = xpartveci(ietaohmi)
-    etahalli      = xpartveci(ietahalli)
-    etaambii      = xpartveci(ietaambii)
-    jcbcbi(1)     = xpartveci(ijcbcbxi)
-    jcbcbi(2)     = xpartveci(ijcbcbyi)
-    jcbcbi(3)     = xpartveci(ijcbcbzi)
-    jcbi(1)       = xpartveci(ijcbxi)
-    jcbi(2)       = xpartveci(ijcbyi)
-    jcbi(3)       = xpartveci(ijcbzi)
-    curlBi(1)     = xpartveci(icurlBxi)
-    curlBi(2)     = xpartveci(icurlByi)
-    curlBi(3)     = xpartveci(icurlBzi)
- else
-    etaohmi = 0.; etahalli = 0.; etaambii = 0.
-    jcbcbi = 0.; jcbi = 0.; curlBi = 0.
+    etaohmi  = xpartveci(ietaohmi)
+    etahalli = xpartveci(ietahalli)
+    etaambii = xpartveci(ietaambii)
+    jcbcbi   = xpartveci(ijcbcbxi:ijcbcbzi)
+    jcbi     = xpartveci(ijcbxi:ijcbzi)
+    curlBi   = xpartveci(icurlBxi:icurlBzi)
  endif
- if (mhd) then
-    divBi = xpartveci(idivBi)
- else
-    divBi = 0.
- endif
+ if (mhd) divBi = xpartveci(idivBi)
 
  if (gr) then
     densi      = xpartveci(idensGRi)
@@ -1165,17 +1153,9 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
     fxi_drag = xpartveci(ifxi_drag)
     fyi_drag = xpartveci(ifyi_drag)
     fzi_drag = xpartveci(ifzi_drag)
- else
-    fxi_drag = 0.; fyi_drag = 0.; fzi_drag = 0.
  endif
- if (ind_timesteps) then
-    dti      = xpartveci(idti)
- endif
- if (maxdvdx==maxp .and. (use_dust .or. gr)) then
-    dvdxi(1:9) = xpartveci(idvxdxi:idvzdzi)
- else
-    dvdxi(1:9) = 0.
- endif
+ if (ind_timesteps) dti = xpartveci(idti)
+ if (maxdvdx==maxp .and. (use_dust .or. gr)) dvdxi(1:9) = xpartveci(idvxdxi:idvzdzi)
 
  if (gr) then
     veli = [vxi,vyi,vzi]
@@ -1662,19 +1642,13 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
           gradpj    = 0.
           if (maxvxyzu >= 4) autermj = 0.
           if (mhd) then
-             avBtermj = 0.
-             psij     = 0.
-             projBj   = 0.
+             avBtermj = 0.; psij = 0.; projBj = 0.
           endif
           if (need_stress) then
              projsxj = 0.; projsyj = 0.; projszj = 0.
              sxxj = 0.; sxyj = 0.; sxzj = 0.; syyj = 0.; syzj = 0.; szzj = 0.
           endif
-          prj       = 0.
-          pro2j     = 0.
-          vwavej    = 0.
-          vsigavj   = 0.
-          spsoundj  = 0.
+          prj = 0.; pro2j = 0.; vwavej = 0.; vsigavj = 0.; spsoundj = 0.
           if (use_dust) then
              dustfracj = 0.; dustfracjsum = 0.; sqrtrhodustfracj = 0.
           endif

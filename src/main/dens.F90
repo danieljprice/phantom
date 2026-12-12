@@ -591,32 +591,21 @@ subroutine init_rho_from_h(npart,xyzh,apr_level)
  integer,         intent(in) :: npart
  real,            intent(in) :: xyzh(:,:)
  integer(kind=1), intent(in) :: apr_level(:)
- integer :: i,itype,ntypes
+ integer :: i,itype
  real    :: hi,pmassi,tiny_h,hf_on_h
+ logical :: single_gas
 
- tiny_h = tiny(tiny_h)
- ntypes = get_ntypes(npartoftype)
+ tiny_h     = tiny(tiny_h)
+ single_gas = (.not. use_apr .and. get_ntypes(npartoftype) == 1 .and. npartoftype(igas) > 0)
+ pmassi     = massoftype(igas)
 
- if (.not. use_apr .and. ntypes == 1 .and. npartoftype(igas) > 0) then
-    pmassi = massoftype(igas)
-    !$omp parallel do default(none) schedule(static) &
-    !$omp shared(npart,xyzh,rho,pmassi,hfact,tiny_h) &
-    !$omp private(i,hi,hf_on_h)
-    do i = 1,npart
-       hi = xyzh(4,i)
-       if (hi >= tiny_h) then
-          hf_on_h = hfact/hi
-          rho(i)  = pmassi*hf_on_h*hf_on_h*hf_on_h
-       endif
-    enddo
-    !$omp end parallel do
- else
-    !$omp parallel do default(none) schedule(static) &
-    !$omp shared(npart,xyzh,rho,iphase,apr_level,maxp,maxphase,massoftype,aprmassoftype,hfact,tiny_h) &
-    !$omp private(i,itype,hi,pmassi,hf_on_h)
-    do i = 1,npart
-       hi = xyzh(4,i)
-       if (hi < tiny_h) cycle
+ !$omp parallel do default(none) schedule(static) &
+ !$omp shared(npart,xyzh,rho,iphase,apr_level,maxp,maxphase,massoftype,aprmassoftype,hfact,tiny_h,single_gas) &
+ !$omp private(i,itype,hi,hf_on_h) firstprivate(pmassi)
+ do i = 1,npart
+    hi = xyzh(4,i)
+    if (hi < tiny_h) cycle
+    if (.not. single_gas) then
        if (use_apr .and. rho(i) > 0.) cycle
        if (maxphase==maxp) then
           itype = abs(int(iphase(i)))
@@ -628,11 +617,11 @@ subroutine init_rho_from_h(npart,xyzh,apr_level)
        else
           pmassi = massoftype(itype)
        endif
-       hf_on_h = hfact/hi
-       rho(i)  = pmassi*hf_on_h*hf_on_h*hf_on_h
-    enddo
-    !$omp end parallel do
- endif
+    endif
+    hf_on_h = hfact/hi
+    rho(i)  = pmassi*hf_on_h*hf_on_h*hf_on_h
+ enddo
+ !$omp end parallel do
 
 end subroutine init_rho_from_h
 
@@ -696,44 +685,22 @@ pure subroutine get_density_sums(i,xpartveci,hi,hi1,hi21,iamtypei,iamgasi,iamdus
  real                        :: wabi,grkerni,dwdhi,dphidhi
  real                        :: wtilde,grkern_tilde,dwdhi_n
  real                        :: dvx,dvy,dvz,dax,day,daz
- real                        :: projdB,dBx,dBy,dBz,fxj,fyj,fzj
+ real                        :: projdB,dBx,dBy,dBz
  real                        :: rhoi,rhoj,pmassj
  real                        :: dradenij,runix_t,runiy_t,runiz_t
  real                        :: s_rho,s_gradh,s_gradsoft,s_n,s_gradhn,s_divv
- real                        :: s_dvxdx,s_dvxdy,s_dvxdz
- real                        :: s_dvydx,s_dvydy,s_dvydz
- real                        :: s_dvzdx,s_dvzdy,s_dvzdz
- real                        :: s_daxdx,s_daxdy,s_daxdz
- real                        :: s_daydx,s_daydy,s_daydz
- real                        :: s_dazdx,s_dazdy,s_dazdz
- real                        :: s_rxx,s_rxy,s_rxz,s_ryy,s_ryz,s_rzz
+ real                        :: s_dv(9),s_da(9),s_rm(6)
  logical                     :: same_type,gas_gas,iamdustj
  logical                     :: wtot,need_gradv,do_derivs
 
  ! with unequal masses the derivatives need the extra sums over grad Wtilde
  wtot = use_wtot_sums()
  if (full_rhosum) rhosum(idivBi:nrhosum_copy) = 0.
- if (ignoreself) then
-    nneighi = 1   ! self
- else
-    nneighi = 0
- endif
+ nneighi = merge(1,0,ignoreself)
 
- ! scalar accumulators for hydro sums
- s_rho      = 0.
- s_gradh    = 0.
- s_gradsoft = 0.
- s_n        = 0.
- s_gradhn   = 0.
- s_divv     = 0.
- s_dvxdx    = 0.; s_dvxdy = 0.; s_dvxdz = 0.
- s_dvydx    = 0.; s_dvydy = 0.; s_dvydz = 0.
- s_dvzdx    = 0.; s_dvzdy = 0.; s_dvzdz = 0.
- s_daxdx    = 0.; s_daxdy = 0.; s_daxdz = 0.
- s_daydx    = 0.; s_daydy = 0.; s_daydz = 0.
- s_dazdx    = 0.; s_dazdy = 0.; s_dazdz = 0.
- s_rxx      = 0.; s_rxy   = 0.; s_rxz   = 0.
- s_ryy      = 0.; s_ryz   = 0.; s_rzz   = 0.
+ ! local accumulators for hydro sums
+ s_rho = 0.; s_gradh = 0.; s_gradsoft = 0.; s_n = 0.; s_gradhn = 0.; s_divv = 0.
+ s_dv  = 0.; s_da    = 0.; s_rm       = 0.
 
  ! defaults for type determination
  same_type  = .true.
@@ -840,18 +807,12 @@ pure subroutine get_density_sums(i,xpartveci,hi,hi1,hi21,iamtypei,iamgasi,iamdus
 
        if (use_attr_cache) then
           if (.not. attr_cached(n)) then
-             vcache(1,n) = vxyzu(1,j)
-             vcache(2,n) = vxyzu(2,j)
-             vcache(3,n) = vxyzu(3,j)
+             vcache(:,n) = vxyzu(1:3,j)
              if (nalpha > 1) then
                 if (gr) then
-                   fcache(1,n) = agr(1,j)
-                   fcache(2,n) = agr(2,j)
-                   fcache(3,n) = agr(3,j)
+                   fcache(:,n) = agr(1:3,j)
                 else
-                   fcache(1,n) = fxyzu(1,j) + fext(1,j)
-                   fcache(2,n) = fxyzu(2,j) + fext(2,j)
-                   fcache(3,n) = fxyzu(3,j) + fext(3,j)
+                   fcache(:,n) = fxyzu(1:3,j) + fext(1:3,j)
                 endif
              endif
              if (maxphase==maxp) icache(n) = abs(iphase(j))
@@ -952,19 +913,14 @@ pure subroutine get_density_sums(i,xpartveci,hi,hi1,hi21,iamtypei,iamgasi,iamdus
                       dax = fxi - fcache(1,n)
                       day = fyi - fcache(2,n)
                       daz = fzi - fcache(3,n)
+                   elseif (gr) then
+                      dax = fxi - agr(1,j)
+                      day = fyi - agr(2,j)
+                      daz = fzi - agr(3,j)
                    else
-                      if (gr) then
-                         fxj = agr(1,j)
-                         fyj = agr(2,j)
-                         fzj = agr(3,j)
-                      else
-                         fxj = fxyzu(1,j) + fext(1,j)
-                         fyj = fxyzu(2,j) + fext(2,j)
-                         fzj = fxyzu(3,j) + fext(3,j)
-                      endif
-                      dax = fxi - fxj
-                      day = fyi - fyj
-                      daz = fzi - fzj
+                      dax = fxi - (fxyzu(1,j) + fext(1,j))
+                      day = fyi - (fxyzu(2,j) + fext(2,j))
+                      daz = fzi - (fxyzu(3,j) + fext(3,j))
                    endif
                    t_dax(ns) = dax
                    t_day(ns) = day
@@ -1046,35 +1002,35 @@ pure subroutine get_density_sums(i,xpartveci,hi,hi1,hi21,iamtypei,iamgasi,iamdus
     if (ns > 0) then
        if (need_gradv) then
           do m = 1,ns
-             s_dvxdx = s_dvxdx + t_dvx(m)*t_rx(m)
-             s_dvxdy = s_dvxdy + t_dvx(m)*t_ry(m)
-             s_dvxdz = s_dvxdz + t_dvx(m)*t_rz(m)
-             s_dvydx = s_dvydx + t_dvy(m)*t_rx(m)
-             s_dvydy = s_dvydy + t_dvy(m)*t_ry(m)
-             s_dvydz = s_dvydz + t_dvy(m)*t_rz(m)
-             s_dvzdx = s_dvzdx + t_dvz(m)*t_rx(m)
-             s_dvzdy = s_dvzdy + t_dvz(m)*t_ry(m)
-             s_dvzdz = s_dvzdz + t_dvz(m)*t_rz(m)
+             s_dv(1) = s_dv(1) + t_dvx(m)*t_rx(m)
+             s_dv(2) = s_dv(2) + t_dvx(m)*t_ry(m)
+             s_dv(3) = s_dv(3) + t_dvx(m)*t_rz(m)
+             s_dv(4) = s_dv(4) + t_dvy(m)*t_rx(m)
+             s_dv(5) = s_dv(5) + t_dvy(m)*t_ry(m)
+             s_dv(6) = s_dv(6) + t_dvy(m)*t_rz(m)
+             s_dv(7) = s_dv(7) + t_dvz(m)*t_rx(m)
+             s_dv(8) = s_dv(8) + t_dvz(m)*t_ry(m)
+             s_dv(9) = s_dv(9) + t_dvz(m)*t_rz(m)
           enddo
           do m = 1,ns
-             s_rxx = s_rxx - t_dx(m)*t_rx(m)
-             s_rxy = s_rxy - t_dx(m)*t_ry(m)
-             s_rxz = s_rxz - t_dx(m)*t_rz(m)
-             s_ryy = s_ryy - t_dy(m)*t_ry(m)
-             s_ryz = s_ryz - t_dy(m)*t_rz(m)
-             s_rzz = s_rzz - t_dz(m)*t_rz(m)
+             s_rm(1) = s_rm(1) - t_dx(m)*t_rx(m)
+             s_rm(2) = s_rm(2) - t_dx(m)*t_ry(m)
+             s_rm(3) = s_rm(3) - t_dx(m)*t_rz(m)
+             s_rm(4) = s_rm(4) - t_dy(m)*t_ry(m)
+             s_rm(5) = s_rm(5) - t_dy(m)*t_rz(m)
+             s_rm(6) = s_rm(6) - t_dz(m)*t_rz(m)
           enddo
           if (nalpha > 1 .and. iamgasi) then
              do m = 1,ns
-                s_daxdx = s_daxdx + t_dax(m)*t_rx(m)
-                s_daxdy = s_daxdy + t_dax(m)*t_ry(m)
-                s_daxdz = s_daxdz + t_dax(m)*t_rz(m)
-                s_daydx = s_daydx + t_day(m)*t_rx(m)
-                s_daydy = s_daydy + t_day(m)*t_ry(m)
-                s_daydz = s_daydz + t_day(m)*t_rz(m)
-                s_dazdx = s_dazdx + t_daz(m)*t_rx(m)
-                s_dazdy = s_dazdy + t_daz(m)*t_ry(m)
-                s_dazdz = s_dazdz + t_daz(m)*t_rz(m)
+                s_da(1) = s_da(1) + t_dax(m)*t_rx(m)
+                s_da(2) = s_da(2) + t_dax(m)*t_ry(m)
+                s_da(3) = s_da(3) + t_dax(m)*t_rz(m)
+                s_da(4) = s_da(4) + t_day(m)*t_rx(m)
+                s_da(5) = s_da(5) + t_day(m)*t_ry(m)
+                s_da(6) = s_da(6) + t_day(m)*t_rz(m)
+                s_da(7) = s_da(7) + t_daz(m)*t_rx(m)
+                s_da(8) = s_da(8) + t_daz(m)*t_ry(m)
+                s_da(9) = s_da(9) + t_daz(m)*t_rz(m)
              enddo
           endif
        else
@@ -1085,41 +1041,17 @@ pure subroutine get_density_sums(i,xpartveci,hi,hi1,hi21,iamtypei,iamgasi,iamdus
     endif
  enddo over_tiles
 
- if (need_gradv .and. getdv .and. calculate_divcurlB) then
-    s_divv = s_dvxdx + s_dvydy + s_dvzdz
- endif
+ if (need_gradv .and. getdv .and. calculate_divcurlB) s_divv = s_dv(1) + s_dv(5) + s_dv(9)
 
- ! unpack scalar accumulators into rhosum
- rhosum(irhoi)      = s_rho
- rhosum(igradhi)    = s_gradh
- rhosum(igradsofti) = s_gradsoft
- rhosum(idivvi)     = s_divv
- rhosum(idvxdxi)    = s_dvxdx
- rhosum(idvxdyi)    = s_dvxdy
- rhosum(idvxdzi)    = s_dvxdz
- rhosum(idvydxi)    = s_dvydx
- rhosum(idvydyi)    = s_dvydy
- rhosum(idvydzi)    = s_dvydz
- rhosum(idvzdxi)    = s_dvzdx
- rhosum(idvzdyi)    = s_dvzdy
- rhosum(idvzdzi)    = s_dvzdz
- rhosum(idaxdxi)    = s_daxdx
- rhosum(idaxdyi)    = s_daxdy
- rhosum(idaxdzi)    = s_daxdz
- rhosum(idaydxi)    = s_daydx
- rhosum(idaydyi)    = s_daydy
- rhosum(idaydzi)    = s_daydz
- rhosum(idazdxi)    = s_dazdx
- rhosum(idazdyi)    = s_dazdy
- rhosum(idazdzi)    = s_dazdz
- rhosum(irxxi)      = s_rxx
- rhosum(irxyi)      = s_rxy
- rhosum(irxzi)      = s_rxz
- rhosum(iryyi)      = s_ryy
- rhosum(iryzi)      = s_ryz
- rhosum(irzzi)      = s_rzz
- rhosum(ini)        = s_n
- rhosum(igradhni)   = s_gradhn
+ rhosum(irhoi)           = s_rho
+ rhosum(igradhi)         = s_gradh
+ rhosum(igradsofti)      = s_gradsoft
+ rhosum(idivvi)          = s_divv
+ rhosum(idvxdxi:idvzdzi) = s_dv
+ rhosum(idaxdxi:idazdzi) = s_da
+ rhosum(irxxi:irzzi)     = s_rm
+ rhosum(ini)             = s_n
+ rhosum(igradhni)        = s_gradhn
 
 end subroutine get_density_sums
 
@@ -1587,33 +1519,22 @@ pure subroutine compute_cell(cell,listneigh,nneigh,getdv,getdB,Bevol,xyzh,vxyzu,
     nb = n2 - n1 + 1
 
     if (nb > 0) then
-       if (n1 == 1 .and. nb <= isizecellcache) then
-          do n = 1,nb
-             xc(n) = xyzcache(1,n)
-             yc(n) = xyzcache(2,n)
-             zc(n) = xyzcache(3,n)
-          enddo
-       else
-          ncached = 0
-          if (n1 == 1) ncached = min(nb,isizecellcache)
-          do n = 1,ncached
-             xc(n) = xyzcache(1,n)
-             yc(n) = xyzcache(2,n)
-             zc(n) = xyzcache(3,n)
-          enddo
-          do n = ncached+1,nb
-             j = listneigh(n1+n-1)
-             if (j <= maxpsph) then
-                xc(n) = xyzh(1,j)
-                yc(n) = xyzh(2,j)
-                zc(n) = xyzh(3,j)
-             else
-                xc(n) = 0.
-                yc(n) = 0.
-                zc(n) = 0.
-             endif
-          enddo
-       endif
+       ncached = merge(min(nb,isizecellcache),0,n1 == 1)
+       do n = 1,ncached
+          xc(n) = xyzcache(1,n)
+          yc(n) = xyzcache(2,n)
+          zc(n) = xyzcache(3,n)
+       enddo
+       do n = ncached+1,nb
+          j = listneigh(n1+n-1)
+          if (j <= maxpsph) then
+             xc(n) = xyzh(1,j)
+             yc(n) = xyzh(2,j)
+             zc(n) = xyzh(3,j)
+          else
+             xc(n) = 0.; yc(n) = 0.; zc(n) = 0.
+          endif
+       enddo
        if (use_attr_cache) attr_cached(1:nb) = .false.
     endif
 
@@ -1662,24 +1583,22 @@ pure subroutine compute_cell(cell,listneigh,nneigh,getdv,getdB,Bevol,xyzh,vxyzu,
                           vxyzu,Bevol,fxyzu,fext,ignoreself,rad,apr_level)
 
        cell%nneightry = nneigh
-       if (full_rhosum) then
-          if (n1 == 1) then
+       if (n1 == 1) then
+          if (full_rhosum) then
              cell%rhosums(1:nrhosum_copy,i) = rhosum(1:nrhosum_copy)
-             cell%nneigh(i)                 = nneighi
           else
-             cell%rhosums(1:nrhosum_copy,i) = cell%rhosums(1:nrhosum_copy,i) + rhosum(1:nrhosum_copy)
-             cell%nneigh(i)                 = cell%nneigh(i) + nneighi - merge(1,0,ignoreself)
-          endif
-       else
-          if (n1 == 1) then
              cell%rhosums(1:irzzi,i)      = rhosum(1:irzzi)
              cell%rhosums(ini:igradhni,i) = rhosum(ini:igradhni)
-             cell%nneigh(i)               = nneighi
+          endif
+          cell%nneigh(i) = nneighi
+       else
+          if (full_rhosum) then
+             cell%rhosums(1:nrhosum_copy,i) = cell%rhosums(1:nrhosum_copy,i) + rhosum(1:nrhosum_copy)
           else
              cell%rhosums(1:irzzi,i)      = cell%rhosums(1:irzzi,i) + rhosum(1:irzzi)
              cell%rhosums(ini:igradhni,i) = cell%rhosums(ini:igradhni,i) + rhosum(ini:igradhni)
-             cell%nneigh(i)               = cell%nneigh(i) + nneighi - merge(1,0,ignoreself)
           endif
+          cell%nneigh(i) = cell%nneigh(i) + nneighi - merge(1,0,ignoreself)
        endif
     enddo over_parts
  enddo over_blocks
@@ -1988,15 +1907,11 @@ subroutine store_results(icall,cell,getdv,getdb,realviscosity,stressmax,xyzh,&
                          dustfrac,rhomax,nneightry,nneighact,maxneightry,&
                          maxneighact,minneighact,np,ncalc,radprop)
  use part,        only:hn,get_partinfo,iamgas,&
-                       mhd,maxphase,massoftype,igas,ndustlarge,ndustsmall,treecache,&
-                       maxgradh,idust,ifluxx,ifluxz,ithick,aprmassoftype,rho
- use io,          only:fatal,real4
- use dim,         only:maxp,ndivcurlB,nalpha,use_dust,do_radiation,use_apr,gravity,&
-                       igradomega,igradzeta,igradsoft
- use options,     only:use_dustfrac,implicit_radiation,two_kernel
- use viscosity,   only:bulkvisc,shearparam
- use neighkdtree, only:set_hmaxcell
- use kernel,      only:radkern
+                       maxphase,massoftype,igas,ndustlarge,ndustsmall,treecache,&
+                       maxgradh,aprmassoftype,rho
+ use io,          only:fatal
+ use dim,         only:maxp,use_dust,use_apr,gravity,igradomega,igradzeta,igradsoft
+ use options,     only:use_dustfrac,two_kernel
  use kdtree,      only:inodeparts
 
  integer,         intent(in)    :: icall
@@ -2026,15 +1941,12 @@ subroutine store_results(icall,cell,getdv,getdb,realviscosity,stressmax,xyzh,&
  real         :: rhosum(maxrhosum)
 
  integer(kind=1) :: iphasei
- integer      :: iamtypei,i,lli,l,apri,ndivcurlv
+ integer      :: iamtypei,i,lli,l,apri
  logical      :: iactivei,iamgasi,iamdusti,wtot
- logical      :: igotrmatrix
  real         :: hi,hi1,hi21,hi31,hi41
  real         :: pmassi,rhoi,ni,zeta
  real(kind=8) :: gradhi,gradsofti
- real         :: divcurlvi(5),rmatrix(6),dvdxi(9)
- real         :: divcurlBi(ndivcurlB)
- real         :: rho1i,term,denom,rhodusti(maxdustlarge)
+ real         :: rho1i,term,rhodusti(maxdustlarge)
 
  wtot = use_wtot_sums()
  do i = 1,cell%npcell
@@ -2117,74 +2029,18 @@ subroutine store_results(icall,cell,getdv,getdb,realviscosity,stressmax,xyzh,&
        !
        ! store divv and curl v and related quantities
        !
-       igotrmatrix = .false.
-
        if (wtot) then
           rhosum = cell%rhosums(:,i)
           ! grad W + (zeta/Omega) grad Wtilde/m_j, normalised by C/(rho h^4)
-          if (two_kernel) then
-             call fold_wtot_sums(rhosum,zeta,gradhi,cnormk_tilde)
-          else
-             call fold_wtot_sums(rhosum,zeta,gradhi,cnormk)
-          endif
+          call fold_wtot_sums(rhosum,zeta,gradhi,merge(cnormk_tilde,cnormk,two_kernel))
           term = cnormk*rho1i*hi41
-          if (getdv) then
-             ndivcurlv = size(divcurlv,dim=1)
-             call calculate_rmatrix_from_sums(rhosum,denom,rmatrix,igotrmatrix)
-             call calculate_divcurlv_from_sums(rhosum,term,divcurlvi,ndivcurlv,denom,rmatrix)
-             divcurlv(1:ndivcurlv,lli) = real(divcurlvi(1:ndivcurlv),kind=kind(divcurlv)) ! save to global memory
-             if (nalpha >= 3) alphaind(3,lli) = real4(divcurlvi(5))
-          else ! we always need div v for h prediction
-             divcurlv(1,lli) = -real4(rhosum(idivvi)*term)
-             if (nalpha >= 2) alphaind(2,lli) = 0.
-          endif
-          if (mhd .and. iamgasi) then
-             if (getdB) then
-                call calculate_divcurlB_from_sums(rhosum,term,divcurlBi,ndivcurlB)
-                divcurlB(:,lli) = real(divcurlBi(:),kind=kind(divcurlB))
-             else
-                divcurlBi(:) = 0.
-             endif
-          endif
-          if (maxdvdx==maxp .and. getdv) then
-             if (.not.igotrmatrix) call calculate_rmatrix_from_sums(rhosum,denom,rmatrix,igotrmatrix)
-             call calculate_strain_from_sums(rhosum,term,denom,rmatrix,dvdxi,.not.realviscosity)
-             if (realviscosity) call get_max_stress(dvdxi,divcurlvi(1),rho1i,stressmax,shearparam,bulkvisc)
-             dvdx(:,lli) = real(dvdxi(:),kind=kind(dvdx))
-          endif
-          if (do_radiation .and. iamgasi .and. .not. implicit_radiation) then
-             radprop(ifluxx:ifluxz,lli) = rhosum(iradfxi:iradfzi)*term
-          endif
+          call store_divcurl_results(rhosum,lli,term,rho1i,iamgasi,getdv,getdB,realviscosity,&
+                                     stressmax,divcurlv,divcurlB,alphaind,dvdx,radprop)
        else
           ! equal masses: the same derivative is grad W/Omega (no copy of rhosums needed)
           term = real(cnormk*gradhi*rho1i*hi41)
-          if (getdv) then
-             ndivcurlv = size(divcurlv,dim=1)
-             call calculate_rmatrix_from_sums(cell%rhosums(:,i),denom,rmatrix,igotrmatrix)
-             call calculate_divcurlv_from_sums(cell%rhosums(:,i),term,divcurlvi,ndivcurlv,denom,rmatrix)
-             divcurlv(1:ndivcurlv,lli) = real(divcurlvi(1:ndivcurlv),kind=kind(divcurlv)) ! save to global memory
-             if (nalpha >= 3) alphaind(3,lli) = real4(divcurlvi(5))
-          else ! we always need div v for h prediction
-             divcurlv(1,lli) = -real4(cell%rhosums(idivvi,i)*term)
-             if (nalpha >= 2) alphaind(2,lli) = 0.
-          endif
-          if (mhd .and. iamgasi) then
-             if (getdB) then
-                call calculate_divcurlB_from_sums(cell%rhosums(:,i),term,divcurlBi,ndivcurlB)
-                divcurlB(:,lli) = real(divcurlBi(:),kind=kind(divcurlB))
-             else
-                divcurlBi(:) = 0.
-             endif
-          endif
-          if (maxdvdx==maxp .and. getdv) then
-             if (.not.igotrmatrix) call calculate_rmatrix_from_sums(cell%rhosums(:,i),denom,rmatrix,igotrmatrix)
-             call calculate_strain_from_sums(cell%rhosums(:,i),term,denom,rmatrix,dvdxi,.not.realviscosity)
-             if (realviscosity) call get_max_stress(dvdxi,divcurlvi(1),rho1i,stressmax,shearparam,bulkvisc)
-             dvdx(:,lli) = real(dvdxi(:),kind=kind(dvdx))
-          endif
-          if (do_radiation .and. iamgasi .and. .not. implicit_radiation) then
-             radprop(ifluxx:ifluxz,lli) = cell%rhosums(iradfxi:iradfzi,i)*term
-          endif
+          call store_divcurl_results(cell%rhosums(:,i),lli,term,rho1i,iamgasi,getdv,getdB,realviscosity,&
+                                     stressmax,divcurlv,divcurlB,alphaind,dvdx,radprop)
        endif
     endif
 
@@ -2201,6 +2057,56 @@ subroutine store_results(icall,cell,getdv,getdb,realviscosity,stressmax,xyzh,&
  ncalc = ncalc + cell%npcell * cell%nits
 
 end subroutine store_results
+
+!--------------------------------------------------------------------------
+!+
+!  Extract and store div/curl v, div/curl B, strain tensor, and rad flux
+!  from a particle's accumulated rhosum vector
+!+
+!--------------------------------------------------------------------------
+subroutine store_divcurl_results(rhosum,lli,term,rho1i,iamgasi,getdv,getdB,realviscosity,&
+                                 stressmax,divcurlv,divcurlB,alphaind,dvdx,radprop)
+ use part,      only:mhd,ifluxx,ifluxz
+ use io,        only:real4
+ use dim,       only:ndivcurlB,nalpha,do_radiation
+ use options,   only:implicit_radiation
+ use viscosity, only:bulkvisc,shearparam
+ real,         intent(in)    :: rhosum(:),term,rho1i
+ integer,      intent(in)    :: lli
+ logical,      intent(in)    :: iamgasi,getdv,getdB,realviscosity
+ real,         intent(inout) :: stressmax
+ real(kind=4), intent(inout) :: divcurlv(:,:),divcurlB(:,:),alphaind(:,:),dvdx(:,:)
+ real,         intent(inout) :: radprop(:,:)
+ integer :: ndivcurlv
+ logical :: igotrmatrix
+ real    :: denom,divcurlvi(5),rmatrix(6),dvdxi(9),divcurlBi(ndivcurlB)
+
+ igotrmatrix = .false.
+ if (getdv) then
+    ndivcurlv = size(divcurlv,dim=1)
+    call calculate_rmatrix_from_sums(rhosum,denom,rmatrix,igotrmatrix)
+    call calculate_divcurlv_from_sums(rhosum,term,divcurlvi,ndivcurlv,denom,rmatrix)
+    divcurlv(1:ndivcurlv,lli) = real(divcurlvi(1:ndivcurlv),kind=kind(divcurlv))
+    if (nalpha >= 3) alphaind(3,lli) = real4(divcurlvi(5))
+ else ! we always need div v for h prediction
+    divcurlv(1,lli) = -real4(rhosum(idivvi)*term)
+    if (nalpha >= 2) alphaind(2,lli) = 0.
+ endif
+ if (mhd .and. iamgasi .and. getdB) then
+    call calculate_divcurlB_from_sums(rhosum,term,divcurlBi,ndivcurlB)
+    divcurlB(:,lli) = real(divcurlBi(:),kind=kind(divcurlB))
+ endif
+ if (maxdvdx==maxp .and. getdv) then
+    if (.not.igotrmatrix) call calculate_rmatrix_from_sums(rhosum,denom,rmatrix,igotrmatrix)
+    call calculate_strain_from_sums(rhosum,term,denom,rmatrix,dvdxi,.not.realviscosity)
+    if (realviscosity) call get_max_stress(dvdxi,divcurlvi(1),rho1i,stressmax,shearparam,bulkvisc)
+    dvdx(:,lli) = real(dvdxi(:),kind=kind(dvdx))
+ endif
+ if (do_radiation .and. iamgasi .and. .not. implicit_radiation) then
+    radprop(ifluxx:ifluxz,lli) = rhosum(iradfxi:iradfzi)*term
+ endif
+
+end subroutine store_divcurl_results
 
 subroutine get_density_at_pos(x,rho,itype)
  use neighkdtree, only:listneigh=>listneigh_global,getneigh_pos,leaf_is_active

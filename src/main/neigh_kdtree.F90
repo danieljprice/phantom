@@ -1208,14 +1208,14 @@ end subroutine add_remote_leaf
 !+
 !----------------------------------------------------------------
 subroutine cache_neighbours(nneigh,isrc,ixyzcachesize,maxcache,listneigh,xyzcache,xoffset,yoffset,zoffset,cache_h1)
- use part, only:treecache,periodic
+ use part, only:treecache
  integer, intent(in)    :: isrc,ixyzcachesize,maxcache
  real,    intent(in)    :: xoffset,yoffset,zoffset
  integer, intent(inout) :: nneigh
  integer, intent(out)   :: listneigh(:)
  real,    intent(out)   :: xyzcache(:,:)
  logical, intent(in), optional :: cache_h1
- integer :: npnode,ipart,num_to_cache,ip,inode,i1
+ integer :: npnode,ipart,num_to_cache,inode,i1
  logical :: do_h1
 
  i1     = inoderange(1,isrc)
@@ -1233,42 +1233,15 @@ subroutine cache_neighbours(nneigh,isrc,ixyzcachesize,maxcache,listneigh,xyzcach
  if (present(cache_h1)) do_h1 = (do_h1 .and. cache_h1)
 
  if (num_to_cache > 0) then
-    if (.not. do_h1 .and. maxcache >= 5) then
-       if (periodic) then
-          do ipart=1,num_to_cache
-             inode = i1+ipart-1
-             listneigh(nneigh+ipart)   = abs(inodeparts(inode))
-             xyzcache(1,nneigh+ipart)  = treecache(1,inode) + xoffset
-             xyzcache(2,nneigh+ipart)  = treecache(2,inode) + yoffset
-             xyzcache(3,nneigh+ipart)  = treecache(3,inode) + zoffset
-             xyzcache(im,nneigh+ipart) = treecache(5,inode)
-          enddo
-       else
-          do ipart=1,num_to_cache
-             inode = i1+ipart-1
-             listneigh(nneigh+ipart)   = abs(inodeparts(inode))
-             xyzcache(1,nneigh+ipart)  = treecache(1,inode)
-             xyzcache(2,nneigh+ipart)  = treecache(2,inode)
-             xyzcache(3,nneigh+ipart)  = treecache(3,inode)
-             xyzcache(im,nneigh+ipart) = treecache(5,inode)
-          enddo
-       endif
-    else
-       do ipart=1,num_to_cache
-          inode = i1+ipart-1
-          ip = abs(inodeparts(inode))
-          listneigh(nneigh+ipart)  = ip
-          xyzcache(1,nneigh+ipart) = treecache(1,inode) + xoffset
-          xyzcache(2,nneigh+ipart) = treecache(2,inode) + yoffset
-          xyzcache(3,nneigh+ipart) = treecache(3,inode) + zoffset
-          if (do_h1) then
-             xyzcache(ih1,nneigh+ipart) = 1./treecache(4,inode)
-          endif
-          if (maxcache >= 5) then
-             xyzcache(im,nneigh+ipart) = treecache(5,inode)
-          endif
-       enddo
-    endif
+    do ipart=1,num_to_cache
+       inode = i1+ipart-1
+       listneigh(nneigh+ipart)  = abs(inodeparts(inode))
+       xyzcache(1,nneigh+ipart) = treecache(1,inode) + xoffset
+       xyzcache(2,nneigh+ipart) = treecache(2,inode) + yoffset
+       xyzcache(3,nneigh+ipart) = treecache(3,inode) + zoffset
+       if (do_h1) xyzcache(ih1,nneigh+ipart) = 1./treecache(4,inode)
+       if (maxcache >= 5) xyzcache(im,nneigh+ipart) = treecache(5,inode)
+    enddo
  endif
 
  if (num_to_cache < npnode) then
