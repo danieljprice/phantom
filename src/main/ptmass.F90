@@ -52,7 +52,7 @@ module ptmass
 
  public :: init_ptmass, finish_ptmass
  public :: pt_write_sinkev, pt_close_sinkev
- public :: get_accel_sink_gas, get_accel_sink_sink
+ public :: get_accel_sink_gas, get_accel_sink_gas_all, get_accel_sink_sink
  public :: merge_sinks,ptmass_merge_release
  public :: ptmass_kick,ptmass_drift,ptmass_vdependent_correction
  public :: ptmass_accrete, ptmass_create
@@ -340,6 +340,283 @@ end subroutine get_accel_sink_gas
 
 !----------------------------------------------------------------
 !+
+!  Batched fast path for Newtonian sink-gas accelerations across
+!  all SPH particles when no sink uses softening, oblateness,
+!  surface potential, or regularised N-body subgroups.
+!  Sets done_fast = .false. so the caller falls back to the
+!  per-particle get_accel_sink_gas loop for specialised sinks.
+!+
+!----------------------------------------------------------------
+subroutine get_accel_sink_gas_all(nptmass,npart,ntypes,xyzh,fext,iphase,apr_level, &
+                                  xyzmh_ptmass,fxyz_ptmass,fonrmax,dtphi2, &
+                                  need_dt,extrapfac,done_fast,fsink_old)
+ use dim,  only:maxp,maxphase,use_apr
+ use part, only:igas,massoftype,aprmassoftype
+ integer,         intent(in)    :: nptmass,npart,ntypes
+ real,            intent(in)    :: xyzh(:,:)
+ real,            intent(inout) :: fext(:,:)
+ integer(kind=1), intent(in)    :: iphase(:)
+ integer(kind=1), intent(in)    :: apr_level(:)
+ real,            intent(in)    :: xyzmh_ptmass(nsinkproperties,nptmass)
+ real,            intent(inout) :: fxyz_ptmass(4,nptmass)
+ real,            intent(inout) :: fonrmax,dtphi2
+ logical,         intent(in)    :: need_dt
+ real,            intent(in)    :: extrapfac
+ logical,         intent(out)   :: done_fast
+ real,            intent(in), optional :: fsink_old(4,nptmass)
+ integer :: i,j,k,itype,nact,isink_idx(nptmass)
+ real    :: xsink(3,nptmass),msink(nptmass),fxyz_pt(3,nptmass)
+ real    :: xs,ys,zs,ms,fsx,fsy,fsz
+ real    :: xi,yi,zi,hi,pmassi,dx,dy,dz,rr2,ddr,dr3,f1,f2
+ real    :: ftmpxi,ftmpyi,ftmpzi,phi,fmag2,tiny_h
+ logical :: var_mass,extrap
+
+ done_fast = .false.
+ if (isink_potential /= 0 .or. use_regnbody) return
+ extrap = present(fsink_old)
+
+ ! collect active sinks and verify none require softening or oblateness
+ nact = 0
+ do j = 1,nptmass
+    if (xyzmh_ptmass(4,j) < 0.) cycle
+    if (abs(xyzmh_ptmass(ihsoft,j)) > 0. .or. abs(xyzmh_ptmass(iJ2,j)) > 0.) return
+    nact = nact + 1
+    isink_idx(nact) = j
+    if (extrap) then
+       xsink(1,nact) = xyzmh_ptmass(1,j) + extrapfac*fsink_old(1,j)
+       xsink(2,nact) = xyzmh_ptmass(2,j) + extrapfac*fsink_old(2,j)
+       xsink(3,nact) = xyzmh_ptmass(3,j) + extrapfac*fsink_old(3,j)
+    else
+       xsink(1,nact) = xyzmh_ptmass(1,j)
+       xsink(2,nact) = xyzmh_ptmass(2,j)
+       xsink(3,nact) = xyzmh_ptmass(3,j)
+    endif
+    msink(nact) = xyzmh_ptmass(4,j)
+ enddo
+
+ done_fast = .true.
+ if (npart <= 0) return
+
+ tiny_h = tiny(tiny_h)
+
+ if (nact == 0) then
+    !$omp parallel do default(none) schedule(static) &
+    !$omp shared(npart,xyzh,fext,tiny_h) private(i)
+    do i = 1,npart
+       if (xyzh(4,i) >= tiny_h) then
+          fext(1,i) = 0.
+          fext(2,i) = 0.
+          fext(3,i) = 0.
+       endif
+    enddo
+    !$omp end parallel do
+    return
+ endif
+
+ var_mass = (ntypes > 1 .and. maxphase==maxp) .or. use_apr
+ pmassi   = massoftype(igas)
+
+ if (nact == 1) then
+    xs = xsink(1,1)
+    ys = xsink(2,1)
+    zs = xsink(3,1)
+    ms = msink(1)
+    fsx = 0.
+    fsy = 0.
+    fsz = 0.
+    if (.not. var_mass) then
+       !$omp parallel do default(none) schedule(static) &
+       !$omp shared(npart,xyzh,fext,xs,ys,zs,ms,pmassi,extrap,extrapfac,need_dt,dtfacphi2,tiny_h) &
+       !$omp private(i,xi,yi,zi,hi,dx,dy,dz,rr2,ddr,dr3,f1,f2,ftmpxi,ftmpyi,ftmpzi,phi,fmag2) &
+       !$omp reduction(+:fsx,fsy,fsz) &
+       !$omp reduction(max:fonrmax) &
+       !$omp reduction(min:dtphi2)
+       do i = 1,npart
+          hi = xyzh(4,i)
+          if (hi >= tiny_h) then
+             if (extrap) then
+                xi = xyzh(1,i) + extrapfac*fext(1,i)
+                yi = xyzh(2,i) + extrapfac*fext(2,i)
+                zi = xyzh(3,i) + extrapfac*fext(3,i)
+             else
+                xi = xyzh(1,i)
+                yi = xyzh(2,i)
+                zi = xyzh(3,i)
+             endif
+             dx     = xi - xs
+             dy     = yi - ys
+             dz     = zi - zs
+             rr2    = dx*dx + dy*dy + dz*dz + epsilon(rr2)
+             ddr    = 1./sqrt(rr2)
+             dr3    = ddr*ddr*ddr
+             f1     = ms*dr3
+             f2     = pmassi*dr3
+             ftmpxi = -dx*f1
+             ftmpyi = -dy*f1
+             ftmpzi = -dz*f1
+             fext(1,i) = ftmpxi
+             fext(2,i) = ftmpyi
+             fext(3,i) = ftmpzi
+             fsx = fsx + dx*f2
+             fsy = fsy + dy*f2
+             fsz = fsz + dz*f2
+             if (need_dt) then
+                fonrmax = max(fonrmax,f1,f2)
+                phi = ms*ddr
+                if (phi > epsilon(phi)) then
+                   fmag2  = ftmpxi*ftmpxi + ftmpyi*ftmpyi + ftmpzi*ftmpzi
+                   dtphi2 = min(dtphi2,dtfacphi2*phi/fmag2)
+                endif
+             endif
+          endif
+       enddo
+       !$omp end parallel do
+    else
+       !$omp parallel do default(none) schedule(static) &
+       !$omp shared(npart,ntypes,maxp,maxphase,xyzh,fext,iphase,apr_level,massoftype,aprmassoftype) &
+       !$omp shared(xs,ys,zs,ms,extrap,extrapfac,need_dt,dtfacphi2,tiny_h) &
+       !$omp private(i,itype,xi,yi,zi,hi,dx,dy,dz,rr2,ddr,dr3,f1,f2,ftmpxi,ftmpyi,ftmpzi,phi,fmag2) &
+       !$omp firstprivate(pmassi) &
+       !$omp reduction(+:fsx,fsy,fsz) &
+       !$omp reduction(max:fonrmax) &
+       !$omp reduction(min:dtphi2)
+       do i = 1,npart
+          hi = xyzh(4,i)
+          if (hi >= tiny_h) then
+             if (ntypes > 1 .and. maxphase==maxp) then
+                itype = abs(int(iphase(i)))
+                if (use_apr) then
+                   pmassi = aprmassoftype(itype,apr_level(i))
+                else
+                   pmassi = massoftype(itype)
+                endif
+             elseif (use_apr) then
+                pmassi = aprmassoftype(igas,apr_level(i))
+             endif
+             if (extrap) then
+                xi = xyzh(1,i) + extrapfac*fext(1,i)
+                yi = xyzh(2,i) + extrapfac*fext(2,i)
+                zi = xyzh(3,i) + extrapfac*fext(3,i)
+             else
+                xi = xyzh(1,i)
+                yi = xyzh(2,i)
+                zi = xyzh(3,i)
+             endif
+             dx     = xi - xs
+             dy     = yi - ys
+             dz     = zi - zs
+             rr2    = dx*dx + dy*dy + dz*dz + epsilon(rr2)
+             ddr    = 1./sqrt(rr2)
+             dr3    = ddr*ddr*ddr
+             f1     = ms*dr3
+             f2     = pmassi*dr3
+             ftmpxi = -dx*f1
+             ftmpyi = -dy*f1
+             ftmpzi = -dz*f1
+             fext(1,i) = ftmpxi
+             fext(2,i) = ftmpyi
+             fext(3,i) = ftmpzi
+             fsx = fsx + dx*f2
+             fsy = fsy + dy*f2
+             fsz = fsz + dz*f2
+             if (need_dt) then
+                fonrmax = max(fonrmax,f1,f2)
+                phi = ms*ddr
+                if (phi > epsilon(phi)) then
+                   fmag2  = ftmpxi*ftmpxi + ftmpyi*ftmpyi + ftmpzi*ftmpzi
+                   dtphi2 = min(dtphi2,dtfacphi2*phi/fmag2)
+                endif
+             endif
+          endif
+       enddo
+       !$omp end parallel do
+    endif
+    k = isink_idx(1)
+    fxyz_ptmass(1,k) = fxyz_ptmass(1,k) + fsx
+    fxyz_ptmass(2,k) = fxyz_ptmass(2,k) + fsy
+    fxyz_ptmass(3,k) = fxyz_ptmass(3,k) + fsz
+ else
+    fxyz_pt = 0.
+    !$omp parallel do default(none) schedule(static) &
+    !$omp shared(npart,nact,ntypes,maxp,maxphase,var_mass,xyzh,fext,iphase,apr_level,massoftype,aprmassoftype) &
+    !$omp shared(xsink,msink,extrap,extrapfac,need_dt,dtfacphi2,tiny_h) &
+    !$omp private(i,j,itype,xi,yi,zi,hi,dx,dy,dz,rr2,ddr,dr3,f1,f2,ftmpxi,ftmpyi,ftmpzi,phi,fmag2) &
+    !$omp firstprivate(pmassi) &
+    !$omp reduction(+:fxyz_pt) &
+    !$omp reduction(max:fonrmax) &
+    !$omp reduction(min:dtphi2)
+    do i = 1,npart
+       hi = xyzh(4,i)
+       if (hi >= tiny_h) then
+          if (var_mass) then
+             if (ntypes > 1 .and. maxphase==maxp) then
+                itype = abs(int(iphase(i)))
+                if (use_apr) then
+                   pmassi = aprmassoftype(itype,apr_level(i))
+                else
+                   pmassi = massoftype(itype)
+                endif
+             elseif (use_apr) then
+                pmassi = aprmassoftype(igas,apr_level(i))
+             endif
+          endif
+          if (extrap) then
+             xi = xyzh(1,i) + extrapfac*fext(1,i)
+             yi = xyzh(2,i) + extrapfac*fext(2,i)
+             zi = xyzh(3,i) + extrapfac*fext(3,i)
+          else
+             xi = xyzh(1,i)
+             yi = xyzh(2,i)
+             zi = xyzh(3,i)
+          endif
+          ftmpxi = 0.
+          ftmpyi = 0.
+          ftmpzi = 0.
+          phi    = 0.
+          do j = 1,nact
+             dx     = xi - xsink(1,j)
+             dy     = yi - xsink(2,j)
+             dz     = zi - xsink(3,j)
+             rr2    = dx*dx + dy*dy + dz*dz + epsilon(rr2)
+             ddr    = 1./sqrt(rr2)
+             dr3    = ddr*ddr*ddr
+             f1     = msink(j)*dr3
+             f2     = pmassi*dr3
+             ftmpxi = ftmpxi - dx*f1
+             ftmpyi = ftmpyi - dy*f1
+             ftmpzi = ftmpzi - dz*f1
+             fxyz_pt(1,j) = fxyz_pt(1,j) + dx*f2
+             fxyz_pt(2,j) = fxyz_pt(2,j) + dy*f2
+             fxyz_pt(3,j) = fxyz_pt(3,j) + dz*f2
+             if (need_dt) then
+                phi     = phi - msink(j)*ddr
+                fonrmax = max(fonrmax,f1,f2)
+             endif
+          enddo
+          fext(1,i) = ftmpxi
+          fext(2,i) = ftmpyi
+          fext(3,i) = ftmpzi
+          if (need_dt) then
+             if (abs(phi) > epsilon(phi)) then
+                fmag2  = ftmpxi*ftmpxi + ftmpyi*ftmpyi + ftmpzi*ftmpzi
+                dtphi2 = min(dtphi2,dtfacphi2*abs(phi)/fmag2)
+             endif
+          endif
+       endif
+    enddo
+    !$omp end parallel do
+    do j = 1,nact
+       k = isink_idx(j)
+       fxyz_ptmass(1,k) = fxyz_ptmass(1,k) + fxyz_pt(1,j)
+       fxyz_ptmass(2,k) = fxyz_ptmass(2,k) + fxyz_pt(2,j)
+       fxyz_ptmass(3,k) = fxyz_ptmass(3,k) + fxyz_pt(3,j)
+    enddo
+ endif
+
+end subroutine get_accel_sink_gas_all
+
+!----------------------------------------------------------------
+!+
 !  Compute force on sink particles due to other sinks and
 !  from external potentials
 !+
@@ -397,6 +674,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  gidi = 0
  gidj = 0
  if (nptmass <= 0) return
+ if (nptmass == 1 .and. iexternalforce == 0 .and. .not. calc_gr .and. .not. use_regnbody) return
  ! check if it is a force computed using Omelyan extrapolation method for FSI
  if (present(extrapfac) .and. present(fsink_old)) then
     extrap = .true.
@@ -419,7 +697,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  !
  !--compute N^2 forces on point mass particles due to each other
  !
- !$omp parallel do default(none) &
+ !$omp parallel do if (nptmass > 16) default(none) &
  !$omp shared(nptmass,xyzmh_ptmass,fxyz_ptmass,merge_ij,r_merge2,dsdt_ptmass) &
  !$omp shared(iexternalforce,ti,h_soft_sinksink,potensoft0,hsoft1,hsoft21) &
  !$omp shared(extrapfac,extrap,fsink_old,h_acc,icreate_sinks,use_sinktree) &
@@ -704,7 +982,7 @@ subroutine ptmass_drift(nptmass,ckdt,xyzmh_ptmass,vxyz_ptmass,group_info,n_ingro
     wsub = .false.
  endif
 
- !$omp parallel do schedule(static) default(none) &
+ !$omp parallel do if (nptmass > 16) schedule(static) default(none) &
  !$omp shared(nptmass,ckdt,xyzmh_ptmass,vxyz_ptmass) &
  !$omp shared(n_ingroup,group_info,wsub,istart_ptmass) &
  !$omp private(i,k)
@@ -743,7 +1021,7 @@ subroutine ptmass_kick(nptmass,dkdt,pxyz_ptmass,fxyz_ptmass,xyzmh_ptmass,dsdt_pt
  fullkick = .true.
  if (present(velonly)) fullkick = .false.
 
- !$omp parallel do schedule(static) default(none) &
+ !$omp parallel do if (nptmass > 16) schedule(static) default(none) &
  !$omp shared(xyzmh_ptmass,pxyz_ptmass,fxyz_ptmass,dsdt_ptmass,dkdt,nptmass,fullkick) &
  !$omp private(i)
  do i=1,nptmass
@@ -1058,7 +1336,7 @@ subroutine update_ptmass(dptmass,xyzmh_ptmass,pxyz_ptmass,fxyz_ptmass,nptmass)
  real                   :: newm,newm1
  integer                :: i
 
- !$omp parallel do default(none)&
+ !$omp parallel do if (nptmass > 16) default(none) &
  !$omp shared(xyzmh_ptmass,pxyz_ptmass,fxyz_ptmass,nptmass,dptmass) &
  !$omp private(i,newm,newm1)
  do i=1,nptmass
