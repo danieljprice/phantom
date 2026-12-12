@@ -80,7 +80,7 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG,ierrwrite)
  integer,          intent(in), optional :: iorder(:)
  logical,          intent(in), optional :: sphNG
  integer(kind=8),  intent(in), optional :: ntotal
- integer,          intent(out), optional :: ierrwrite
+ integer,          intent(out), optional :: ierrwrite   ! 1 if the dump file could not be opened
 
  integer, parameter :: isteps_sphNG = 0, iphase0 = 0
  integer(kind=8)    :: ilen(4)
