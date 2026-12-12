@@ -83,9 +83,9 @@ On a Lustre file system, all MPI tasks write a full dump at the same time where 
     export OMPI_MCA_io_romio321_priority=100     # Open MPI 4.x
     export OMPI_MCA_io_romio341_priority=100     # Open MPI 5.x
 
-It helps most when the run directory is striped over many storage targets, e.g. ``lfs setstripe -c 16 -S 1M .`` before the dumps are written. Otherwise the tasks take turns, as they also do with ``export PHANTOM_DUMP_PARALLEL=no``. With export PHANTOM_DUMP_PARALLEL=always the tasks write at the same time even without direct I/O. If MPI-IO can't open the file, or an earlier parallel write failed, they still take turns.
+It helps most when the run directory is striped over many storage targets, e.g. ``lfs setstripe -c 16 -S 1M .`` before the dumps are written. Otherwise the tasks take turns, as they also do with ``export PHANTOM_DUMP_PARALLEL=no``. With ``export PHANTOM_DUMP_PARALLEL=always`` phantom skips only the direct I/O check. The tasks still take turns if phantom wasn't compiled with gfortran or Intel Fortran, if MPI-IO can't open the file, or if an earlier parallel write failed.
 
-So far this has been tested with Open MPI and Intel MPI only. Other MPI libraries (e.g. MPICH, MVAPICH2, Cray MPICH) are untested: they write at the same time only if their MPI-IO reports direct I/O on Lustre or PHANTOM_DUMP_PARALLEL=always is set,
+So far this has been tested with Open MPI and Intel MPI only. Other MPI libraries (e.g. MPICH, MVAPICH2, Cray MPICH) are untested: they write at the same time only if their MPI-IO reports direct I/O on Lustre or ``PHANTOM_DUMP_PARALLEL=always`` is set, and otherwise take turns.
 
 Running on a cluster
 --------------------
