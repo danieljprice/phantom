@@ -21,14 +21,14 @@ module ionization_mod
 
  real, allocatable, public :: eion(:)
  logical, public                          :: done_ion_setup = .false.
- real, allocatable, private :: logeion(:),arec(:),brec(:),crec(:),drec(:),arec1c(:),brec1c(:)
- real, private                            :: frec,edge,tanh_c,dtanh_c,Trot,Tvib,sigrot,sigvib
+ real, allocatable, private :: logeion(:),arec(:),brec(:),crec(:),drec(:)
+ real, private                            :: frec,tanh_c,dtanh_c,Trot,Tvib,sigrot,sigvib
  real, parameter, private                 :: sigm_edge = 1.43713233658279d0, &
                                              dlog=1.e-4
  real, private :: tanh_edge
 
  public:: cvmol
- private::rapid_tanh,rapid_dtanh,arec1,brec1,rapid_sigm,get_cveff,imurec1
+ private::rapid_tanh,rapid_dtanh,rapid_sigm,get_cveff,imurec1
 
 contains
 
@@ -125,8 +125,7 @@ subroutine ionization_setup
  real :: x
 
  if (.not. done_ion_setup) then
-    allocate(eion(1:4),arec(2:4),brec(2:4),crec(1:4),drec(1:4),&
-             arec1c(1:2),brec1c(1:2),logeion(1:4))
+    allocate(eion(1:4),arec(2:4),brec(2:4),crec(1:4),drec(1:4),logeion(1:4))
  endif
 
  call solve_tanh_edge(tanh_edge)
@@ -139,14 +138,10 @@ subroutine ionization_setup
 
  ! These fitting parameters are tuned for eosDT in the range X=0.6-0.8
  frec = 0.005
- arec(2:4) = (/ 0.821, 0.829, 0.846 /)
- brec(2:4) = (/ 0.055, 0.055, 0.055 /)
+ arec(1:4) = (/ 0.753, 0.821, 0.829, 0.846 /)
+ brec(1:4) = (/ 0.055, 0.055, 0.055, 0.055 /)
  crec(1:4) = (/ 0.02, 0.025, 0.015, 0.015 /)
  drec(1:4) = (/ 0.05, 0.05, 0.05, 0.05 /)
-
- arec1c(1:2) = (/ log10(3500.)/logeion(1), 0.753 /)
- brec1c(1:2) = (/ 0., 0.055 /)
- edge = -9.4
 
  ! Parameter for rapid tanh function
  x=tanh_edge
@@ -163,31 +158,6 @@ subroutine ionization_setup
  done_ion_setup = .true.
 
 end subroutine ionization_setup
-
-!-----------------------------------------------------------------------
-!+
-!  Molecular hydrogen fit coefficients
-!+
-!-----------------------------------------------------------------------
-real function arec1(x)
- real, intent(in) :: x ! logd
-
- if (x<edge) then
-    arec1 = arec1c(1)
- else
-    arec1 = arec1c(2)
- endif
-end function arec1
-
-real function brec1(x)
- real, intent(in) :: x
-
- if (x<edge) then
-    brec1 = brec1c(1)
- else
-    brec1 = brec1c(2)
- endif
-end function brec1
 
 !-----------------------------------------------------------------------
 !+
@@ -242,22 +212,17 @@ subroutine get_xion(logd,T,Y,xion,dxion)
 
  Yfac = 1.-frec*Y
 
- Ttra (1)   = arec1(logd)*logeion(1)+brec1(logd)*logQ
- Ttra (2:4) = Yfac*arec(2:4)*logeion(2:4)+brec(2:4)*logQ
+ Ttra (1:4) = Yfac*arec(1:4)*logeion(1:4)+brec(1:4)*logQ
  width(1:4) = Ttra(1:4)*crec(1:4)*(1.+drec(1:4)*logQ)
  arg  (1:4) = (logT-Ttra(1:4))/width(1:4)
 
  xion(1:4) = 0.5*(rapid_tanh(arg(1:4))+1.)
 
  if (present(dxion)) then
-    dxion(1) = ( width(1)*(1.+2.*brec1(logd)) &
-                + 2.*crec(1)*(logT-Ttra(1))&
-                  *(brec1(logd)*(1.+drec(1)*logQ)+drec(1)*Ttra(1)) )&
-              / (2.*T*width(1)*width(1)) * rapid_dtanh(arg(1))
-    dxion(2:4) = ( width(2:4)*(1.+2.*brec(2:4)) &
-                 + 2.*crec(2:4)*(logT-Ttra(2:4))&
-                   *(brec(2:4)*(1.+drec(2:4)*logQ)+drec(2:4)*Ttra(2:4)) )&
-                / (2.*T*width(2:4)*width(2:4)) * rapid_dtanh(arg(2:4))
+    dxion(1:4) = ( width(1:4)*(1.+2.*brec(1:4)) &
+                 + 2.*crec(1:4)*(logT-Ttra(1:4))&
+                   *(brec(1:4)*(1.+drec(1:4)*logQ)+drec(1:4)*Ttra(1:4)) )&
+                / (2.*T*width(1:4)*width(1:4)) * rapid_dtanh(arg(1:4))
  endif
 
  if (any(xion<0)) then
