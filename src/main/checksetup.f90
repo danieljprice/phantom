@@ -15,9 +15,9 @@ module checksetup
 ! :Runtime parameters: None
 !
 ! :Dependencies: HIIRegion, apr, boundary, boundary_dyn, centreofmass, dim,
-!   dust, dust_formation, eos, externalforces, inject, io, metric,
-!   metric_tools, nicil, options, part, physcon, ptmass, ptmass_radiation,
-!   sortutils, timestep, units, utils_gr
+!   dust, dust_formation, eos, externalforces, io, metric, metric_tools,
+!   nicil, options, part, physcon, ptmass, ptmass_radiation, sortutils,
+!   timestep, units, utils_gr
 !
  implicit none
  public :: check_setup
@@ -38,17 +38,19 @@ contains
 !+
 !------------------------------------------------------------------
 subroutine check_setup(nerror,nwarn,restart)
+ use, intrinsic :: ieee_arithmetic, only:ieee_is_nan
  use dim,  only:maxp,maxvxyzu,periodic,use_dust,ndim,mhd,use_dustgrowth, &
-                do_radiation,n_nden_phantom,mhd_nonideal,do_nucleation,use_krome,ind_timesteps,use_apr
+                do_radiation,n_nden_phantom,mhd_nonideal,do_nucleation,use_krome,ind_timesteps,use_apr,&
+                maxdvdx
  use part, only:xyzh,massoftype,hfact,vxyzu,npart,npartoftype,nptmass,gravity, &
                 iphase,maxphase,isetphase,labeltype,igas,maxtypes,&
                 idust,xyzmh_ptmass,vxyz_ptmass,iboundary,isdeadh,ll,ideadhead,&
                 kill_particle,shuffle_part,iamtype,iamdust,Bxyz,rad,radprop, &
-                remove_particle_from_npartoftype,ien_type,ien_etotal,gr,eos_vars,itemp
+                remove_particle_from_npartoftype,gr,eos_vars,itemp,sinks_have_winds
  use eos,             only:gamma,polyk,eos_requires_polyk,ieos_helmholtz
  use centreofmass,    only:get_centreofmass
  use apr,             only:sync_aprmassoftype
- use options,         only:ieos,iexternalforce,use_dustfrac,use_hybrid
+ use options,         only:ieos,iexternalforce,use_dustfrac,use_hybrid,ireconav
  use io,              only:id,master
  use externalforces,  only:accrete_particles,update_externalforce,accradius1,iext_star
  use timestep,        only:time
@@ -59,7 +61,6 @@ subroutine check_setup(nerror,nwarn,restart)
  use metric_tools,    only:imetric,imet_minkowski
  use physcon,         only:au,solarm
  use dust,            only:drag_implicit
- use inject,          only:inject_type
  integer, intent(out) :: nerror,nwarn
  logical, intent(in), optional :: restart
  integer      :: i,nbad,itype,iu,ndead
@@ -99,11 +100,11 @@ subroutine check_setup(nerror,nwarn,restart)
     print*,'ERROR: sum of npartoftype  /=  npart: np=',npart,' but sum=',sum(npartoftype)
     nerror = nerror + 1
  endif
- if (hfact < 1. .or. isnan(hfact)) then
+ if (hfact < 1. .or. ieee_is_nan(hfact)) then
     print*,'ERROR: hfact = ',hfact,', should be >= 1'
     nerror = nerror + 1
  endif
- if (polyk < 0. .or. isnan(polyk)) then
+ if (polyk < 0. .or. ieee_is_nan(polyk)) then
     print*,'ERROR: polyk = ',polyk,', should be >= 0'
     nerror = nerror + 1
  endif
@@ -122,13 +123,18 @@ subroutine check_setup(nerror,nwarn,restart)
        nwarn = nwarn + 1
     endif
  endif
+ ! reconstruction in the shock viscosity needs the stored velocity gradients
+ if (gr .and. ireconav >= 0 .and. maxdvdx /= maxp) then
+    print*,'ERROR: ireconav >= 0 requires velocity gradients to be stored (maxdvdx = maxp)'
+    nerror = nerror + 1
+ endif
  if (npart < 0) then
     print*,'ERROR: npart = ',npart,', should be >= 0'
     nerror = nerror + 1
  elseif (npart==0 .and. nptmass==0) then
     if (id==master) print*,'WARNING! setup: npart = 0 (and no sink particles either)'
     nwarn = nwarn + 1
- elseif (npart==0 .and. inject_type /= 'wind') then
+ elseif (npart==0 .and. .not.sinks_have_winds(nptmass,xyzmh_ptmass)) then
     if (id==master) print*,'WARNING! setup contains no SPH particles (but has ',nptmass,' point masses)'
     nwarn = nwarn + 1
  endif
@@ -247,7 +253,7 @@ subroutine check_setup(nerror,nwarn,restart)
        nerror = nerror + 1
     endif
  else
-    if (abs(gamma-1.) > tiny(gamma) .and. (ieos /= 2 .and. ieos /= 5 .and. ieos /=9 .and. ieos /=22)) then
+    if (abs(gamma-1.) > tiny(gamma) .and. (ieos /= 2 .and. ieos /= 5 .and. ieos /=9)) then
        print*,'*** ERROR: using isothermal EOS, but gamma = ',gamma
        gamma = 1.
        print*,'*** Resetting gamma to 1, gamma = ',gamma
@@ -274,7 +280,7 @@ subroutine check_setup(nerror,nwarn,restart)
 !--check that mass of each type has been set
 !
  do itype=1,maxtypes
-    if (isnan(massoftype(itype))) then
+    if (ieee_is_nan(massoftype(itype))) then
        print*,'WARNING: massoftype = NaN for '//trim(labeltype(itype))//' particles'
        nwarn = nwarn + 1
        massoftype(itype) = 0.
@@ -380,10 +386,6 @@ subroutine check_setup(nerror,nwarn,restart)
           nerror = nerror + 1
        endif
     endif
- endif
- if (.not. gr .and. (gravity .or. mhd) .and. ien_type == ien_etotal) then
-    if (id==master) print*,'Cannot use total energy with self gravity or mhd'
-    nerror = nerror + 1
  endif
 !
 !--sanity checks on magnetic field
@@ -512,6 +514,7 @@ end subroutine check_setup
 !+
 !----------------------------------------------------
 subroutine check_NaN(npart,array,label,nerror)
+ use, intrinsic :: ieee_arithmetic, only:ieee_is_nan
  integer,          intent(in)    :: npart
  real,             intent(in)    :: array(:,:)
  character(len=*), intent(in)    :: label
@@ -525,7 +528,7 @@ subroutine check_NaN(npart,array,label,nerror)
  !$omp reduction(+:nbad)
  do i=1,npart
     !--check for NaNs in xyzh
-    if (any(isnan(array(:,i)))) then
+    if (any(ieee_is_nan(array(:,i)))) then
        if (nbad < 10) print*,'NaN in '//trim(label)//' : ', i
        nbad = nbad + 1
     endif
@@ -937,7 +940,7 @@ subroutine check_gr(npart,nerror,xyzh,vxyzu)
  use metric_tools, only:pack_metric,unpack_metric,imet_rn,imetric
  use metric,       only:charge,mass1
  use utils_gr,     only:get_u0
- use part,         only:isdead_or_accreted,ien_type,ien_entropy,ien_etotal,ien_entropy_s
+ use part,         only:isdead_or_accreted,ien_type,ien_entropy,ien_entropy_s
  use units,        only:in_geometric_units,get_G_code,get_c_code
  integer, intent(in)    :: npart
  integer, intent(inout) :: nerror
@@ -973,10 +976,9 @@ subroutine check_gr(npart,nerror,xyzh,vxyzu)
     nerror = nerror + 1
  endif
 
- if (ien_type /= ien_etotal .and. ien_type /= ien_entropy .and. ien_type /= ien_entropy_s) then
+ if (ien_type /= ien_entropy .and. ien_type /= ien_entropy_s) then
     print "(/,a,i1,a,i1,a,i3,/)",' ERROR: ien_type is incorrect for GR, need ', &
-                                 ien_entropy, ', ', ien_etotal, ' or ', ien_entropy_s, &
-                                 ' but get ', ien_type
+                                 ien_entropy, ' or ', ien_entropy_s, ' but get ', ien_type
     nerror = nerror + 1
  endif
 
@@ -1076,6 +1078,7 @@ end subroutine check_for_identical_positions
 !+
 !------------------------------------------------------------------
 subroutine check_setup_radiation(npart,nerror,nwarn,radprop,rad)
+ use, intrinsic :: ieee_arithmetic, only:ieee_is_nan
  use part, only:ithick, iradxi, ikappa
  integer, intent(in)    :: npart
  integer, intent(inout) :: nerror,nwarn
@@ -1089,7 +1092,7 @@ subroutine check_setup_radiation(npart,nerror,nwarn,radprop,rad)
  do i=1,npart
     if (radprop(ithick, i) < 0.5) nthin = nthin + 1
     if (rad(iradxi, i) < 0.) nradEn = nradEn + 1
-    if (radprop(ikappa, i) <= 0.0 .or. isnan(radprop(ikappa,i))) nkappa = nkappa + 1
+    if (radprop(ikappa, i) <= 0.0 .or. ieee_is_nan(radprop(ikappa,i))) nkappa = nkappa + 1
     if (rad(iradxi, i) <= 0.) nwarn_en = nwarn_en + 1
  enddo
 
@@ -1178,22 +1181,21 @@ end subroutine check_regnbody
 subroutine check_HIIRegion(nerror)
  use HIIRegion, only:iH2R
  use eos,       only:ieos
- use dim,       only:gr,mpi,periodic
- use options,   only:icooling
+ use dim,       only:gr,mpi,periodic,maxvxyzu
  integer, intent(inout) :: nerror
- if (iH2R > 0 .and. ieos/=21 .and. ieos/=22) then
-    print "(/,a,/)", "Error: If HII activated, eos == 21 or 22 is mandatory..."
+ if (iH2R > 0 .and. ieos /= 21) then
+    print "(/,a,/)", "Error: If HII activated, use ieos = 21"
     nerror = nerror + 1
  endif
- if (iH2R > 0 .and. ieos==22 .and. icooling==0) then
-    print "(/,a,/)", "Error: ieos==22 need cooling at edges of HII Region"
+ if (ieos == 21 .and. (iH2R == 0 .or. maxvxyzu < 4)) then
+    print "(/,a,/)", "Error: ieos = 21 needs HII regions (iH2R > 0) and the thermal energy (ISOTHERMAL=no)"
     nerror = nerror + 1
  endif
  if (iH2R > 0 .and. gr) then
     print "(/,a,/)", "Error: Gr is not compatible with HII Region"
     nerror = nerror + 1
  endif
- if (iH2R > 0 .and. mpi) then
+ if ((iH2R /= 0 .and. iH2R/=4) .and. mpi) then
     print "(/,a,/)", "Error: MPI is not compatible with HII Region"
     nerror = nerror + 1
  endif

@@ -163,19 +163,41 @@ subroutine set_active_particles(npart,nactive,nalive,nactivetot,nalivetot,iphase
     if (mod(istepfrac,2**(nbinmax-i))==0) ibinnow = int(i,kind=1)
     i = i + 1
  enddo
- !
- !--Determine activity to determine if stressmax needs to be reset
- !
- if (nactive==nalive) then
-    all_active = .true.
- else
-    all_active = .false.
- endif
-
  nactivetot = reduceall_mpi('+', nactive)
  nalivetot = reduceall_mpi('+', nalive)
+ !
+ !--Determine activity to determine if stressmax needs to be reset
+ !  (must be the same on all MPI tasks, since stressmax is reduced)
+ !
+ all_active = (nactivetot==nalivetot)
 
 end subroutine set_active_particles
+
+!----------------------------------------------------------------
+!+
+!  wake a particle between two steps, before the particles are
+!  flagged as active: all velocities have been synchronised to the
+!  current time by the corrector, so only the bin and the time of
+!  the half step need to be changed (as when waking in the corrector).
+!  istepfrac must not yet be incremented for the step about to start
+!+
+!----------------------------------------------------------------
+subroutine wake_particle(ibini,twasi,ibin_new,time,dtmax)
+ integer(kind=1), intent(inout) :: ibini
+ real,            intent(inout) :: twasi
+ integer(kind=1), intent(in)    :: ibin_new
+ real,            intent(in)    :: time,dtmax
+ integer(kind=1) :: ibin_wake
+ integer         :: nstep
+
+ ibin_wake = min(nbinmax,ibin_new)
+ if (ibin_wake <= ibini) return
+ !--the half step of the new bin is at the middle of its step that contains the current time
+ nstep = 2**(nbinmax-ibin_wake)  ! smallest steps per step of the new bin
+ twasi = time + (0.5*nstep - mod(istepfrac,nstep))*get_dt(dtmax,nbinmax)
+ ibini = ibin_wake
+
+end subroutine wake_particle
 
 !----------------------------------------------------------------
 !+
@@ -475,18 +497,17 @@ subroutine print_dtlog_ind(iprint,ifrac,nfrac,time,dt,nactive,tcpu,np)
  character(len=14) :: tmp
  integer(kind=8), save :: nplast = 0
 
- call formatint(ifrac,tmp)
+ tmp = formatint(ifrac)
  string = '> step '//tmp
- call formatint(nfrac,tmp)
+ tmp = formatint(nfrac)
  string = trim(string)//' / '//tmp
  write(tmp,"(g14.7)") time
  string = trim(string)//' t = '//trim(adjustl(tmp))
- call formatreal(dt,tmp)
+ tmp = formatreal(dt)
  string = trim(string)//' dt = '//tmp
- call formatint(nactive,tmp)
+ tmp = formatint(nactive)
  string = trim(string)//' moved '//tmp
- call formatreal(real(tcpu),tmp)
- string = trim(string)//' in '//trim(tmp)//' cpu-s <'
+ string = trim(string)//' in '//formatreal(tcpu)//' cpu-s <'
  !
  ! only print particle number if it differs from
  ! the last time we printed it out

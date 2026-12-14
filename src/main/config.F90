@@ -30,6 +30,7 @@ module dim
 
  ! maximum number of particles
  integer :: maxp = 0 ! memory not allocated initially
+ integer :: maxp_requested = 0 ! number of particles memory was requested for
  !
  ! how much memory to allocate, e.g. to allow space for injected particles
  ! this can be changed with the --maxp= option on the command line and
@@ -43,7 +44,7 @@ module dim
 #else
  integer, parameter :: maxptmass = 1000
 #endif
- integer, parameter :: nsinkproperties = 30
+ integer, parameter :: nsinkproperties = 36
 
  ! storage of thermal energy or not
 #ifdef ISOTHERMAL
@@ -64,7 +65,20 @@ module dim
 
 ! maxmimum storage in node list
  integer         :: ncellsmax
- integer(kind=8) :: ncellsmaxglobal
+
+ ! the most nodes each MPI task copies from its local tree into the global tree, and
+ ! the most copied by all tasks together: these bound the memory of the global tree
+ integer, parameter :: maxmirror_task  = 2**16
+ integer, parameter :: maxmirror_total = 2**20
+
+ ! for force, each MPI task sends another task the particles of its leaves whose reach is
+ ! more than reach_import_factor times the typical reach of all tasks' active leaves
+ ! (large leaves in sparse regions), which the cells of many other tasks meet, so that those
+ ! cells need not be sent: at most maximport_leaves leaves holding at most maximport_part
+ ! particles
+ real,    parameter :: reach_import_factor = 10.
+ integer, parameter :: maximport_leaves = 256
+ integer, parameter :: maximport_part   = 4096
  integer         :: nnodeptmassmax
 
 !------
@@ -123,13 +137,14 @@ module dim
 #else
  logical, parameter :: do_radiation = .false.
 #endif
- ! rhosum (two extra slots for number density and dWtilde/dh)
- integer, parameter :: maxrhosum = 41 + &
+ ! rhosum (two extra slots for number density and dWtilde/dh,
+ ! plus 38 for derivative sums with grad Wtilde used with unequal masses)
+ integer, parameter :: maxrhosum = 79 + &
                                    maxdustlarge - 1 + &
                                    radensumden
 
  ! fsum
- integer, parameter :: fsumvars = 28 ! Number of scalars in fsum
+ integer, parameter :: fsumvars = 32 ! Number of scalars in fsum
  integer, parameter :: fsumarrs = 5  ! Number of arrays  in fsum
  integer, parameter :: maxfsum  = fsumvars + &                  ! Total number of values
                                   fsumarrs*(maxdusttypes-1) + &
@@ -367,6 +382,7 @@ subroutine update_max_sizes(n,ntot)
  integer,         intent(in) :: n
  integer(kind=8), intent(in), optional :: ntot
 
+ maxp_requested = n
  maxp = n
  if (use_apr) then
     maxp = 8*n
@@ -375,7 +391,7 @@ subroutine update_max_sizes(n,ntot)
 
  maxpsph = maxp
  if (use_sinktree) then
-    maxp = n+maxptmass
+    maxp = maxpsph + maxptmass
  endif
 
  if (use_krome) maxp_krome = maxp
@@ -391,14 +407,8 @@ subroutine update_max_sizes(n,ntot)
 
 #ifdef NCELLSMAX
  ncellsmax       = NCELLSMAX
- ncellsmaxglobal = NCELLSMAX
 #else
  ncellsmax = 2*maxp
- if (present(ntot)) then
-    ncellsmaxglobal = 2*ntot
- else
-    ncellsmaxglobal = ncellsmax
- endif
 #endif
 
  nnodeptmassmax = 2*maxptmass

@@ -25,8 +25,9 @@ program multirun
  use viscosity,        only:irealvisc,shearparam
  implicit none
  integer :: i,nargs,nruns,np,iampl,idot
- character(len=20) :: infile,logfile,evfile,dumpfile
- character(len=60) :: outfile
+ ! derived file names append suffixes to the input file prefix
+ character(len=120) :: infile
+ character(len=140) :: logfile,evfile,dumpfile,outfile
  character(len=12) :: string
  real :: fac,alphamin,dalpha,alphaSS,C_courin,C_forcein
  real :: HonR,facHonR
@@ -120,12 +121,11 @@ program multirun
        if (iampl==5) then
           write(string,"(f5.3)") alphaSS
        else
-          call formatreal(alphaSS,string)
+          string = formatreal(alphaSS)
        endif
        outfile = infile(1:idot-1)//'_alphaSS'//trim(string)//'.in'
     else
-       call formatreal(alpha,string)
-       outfile = infile(1:idot-1)//'_alpha'//trim(string)//'.in'
+       outfile = infile(1:idot-1)//'_alpha'//formatreal(alpha)//'.in'
     endif
 
     print *,trim(outfile),' : alpha = ',alpha

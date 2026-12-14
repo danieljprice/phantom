@@ -24,21 +24,29 @@ module wind
  use part, only:n_nucleation,idJstar,idK0,idK1,idK2,idK3,idmu,idgamma,idsat,idkappa,idalpha
  use dim,  only:isothermal
  implicit none
- public :: setup_wind,wind_params
+ public :: setup_wind,wind_params,get_params_from_sink
+ public :: solve_wind,get_wind_solution,get_wind_particle_mass
  public :: wind_state,save_windprofile,interp_wind_profile,interp_wind_profile_at_r
+ public :: has_wind_profile,wind_age_at_r
 
  private
  ! Shared variables
  real, parameter :: Tdust_stop = 0.001  ! Temperature at outer boundary of wind simulation
  real, parameter :: dtmin = 1.d-3      ! Minimum allowed timsestep (for 1D integration)
  real, public :: rfill_domain_au = 0.
+ real, public :: wind_shell_spacing = 1.  ! desired ratio of sphere spacing to particle spacing
 
  character(len=*), parameter :: label = 'wind'
 
  ! input parameters
  real :: u_to_temperature_ratio
  real :: wind_gamma
- real, allocatable, target, public :: trvurho_1D(:,:),trvurho_1D2(:,:),JKmuS_1D(:,:)
+ ! 1D wind profile of one sink (cgs): rows of time, r, v, u and rho in trvurho,
+ ! and the nucleation variables in JKmuS, at the same times
+ type wind_profile
+    real, allocatable :: trvurho(:,:),JKmuS(:,:)
+ end type wind_profile
+ type(wind_profile), allocatable, target, public :: wind_profiles(:)  ! one per sink
 
 ! wind properties
  type wind_state
@@ -60,7 +68,7 @@ subroutine setup_wind(params,u_to_T,rsonic,tsonic,stype)
  use timestep, only:tmax
  use ptmass_radiation, only:iget_tdust
  use units,            only:utime,udist
- use physcon,          only:c,years,pi
+ use physcon,          only:pi,Rg
  use eos,              only:gamma,gmw
  use dust_formation,   only:set_abundances,init_muGamma,idust_opacity
 
@@ -69,8 +77,11 @@ subroutine setup_wind(params,u_to_T,rsonic,tsonic,stype)
  real,              intent(in)    :: u_to_T
  real,              intent(out)   :: rsonic, tsonic
  real :: tau_lucy_init,time_end,Rst
- real :: rho_cgs, wind_mu,T0!, pH, pH_tot
+ real :: rho_cgs, wind_mu,T0,vin!, pH, pH_tot
 
+ ! not every branch below finds the sonic point
+ rsonic = 0.
+ tsonic = 0.
  wind_gamma = gamma
  u_to_temperature_ratio = u_to_T
  time_end = tmax*utime
@@ -78,7 +89,10 @@ subroutine setup_wind(params,u_to_T,rsonic,tsonic,stype)
 
  if (idust_opacity == 2) then
     call set_abundances
-    rho_cgs      = params%Mdot/(4.*pi*params%Rinject**2*params%vwind)
+    ! trans-sonic winds have no input velocity: estimate it by the sound speed
+    vin = params%vwind
+    if (vin <= 0.) vin = sqrt(gamma*Rg*T0/gmw)
+    rho_cgs      = params%Mdot/(4.*pi*params%Rinject**2*vin)
     wind_gamma   = gamma
     wind_mu      = gmw
     call init_muGamma(rho_cgs,T0,wind_mu,wind_gamma)
@@ -104,6 +118,146 @@ subroutine setup_wind(params,u_to_T,rsonic,tsonic,stype)
 
 end subroutine setup_wind
 
+!-------------------------------------------------------------------------------
+!+
+!  get wind parameters from sink particle properties
+!+
+!-------------------------------------------------------------------------------
+subroutine get_params_from_sink(xyzmh_ptmassi,wind_type,params)
+ use part,              only:ilum,iTeff,iReff,ivwind,iTwind,imloss,iwalpha
+ use units,             only:unit_velocity,umass,udist,unit_mdot,unit_luminosity
+ use io,                only:warning,fatal
+ use physcon,           only:au
+ use ptmass_radiation,  only:isink_radiation,get_stellar_radius
+
+ real,               intent(in)  :: xyzmh_ptmassi(:)
+ integer,            intent(in)  :: wind_type
+ type (wind_params), intent(out) :: params
+
+ params%Mstar     = xyzmh_ptmassi(4)*umass
+ params%Lstar     = xyzmh_ptmassi(ilum)*unit_luminosity
+ params%Tstar     = xyzmh_ptmassi(iTeff)
+ params%alpha_rad = xyzmh_ptmassi(iwalpha)
+ params%vwind     = xyzmh_ptmassi(ivwind)*unit_velocity !injection velocity
+ params%vinfty    = params%vwind !terminal wind velocity
+ params%Mdot      = xyzmh_ptmassi(imloss)*unit_Mdot
+ params%Twind     = 0.
+ if (.not. isothermal) params%Twind = xyzmh_ptmassi(iTwind)
+ if (params%Twind < 0.001) params%Twind = xyzmh_ptmassi(iTeff)
+ if (isink_radiation == 4)  then
+! take the initial velocity of the wind to be a fraction of the terminal velocity ~ 10-20%
+! in case of radiation driven winds, give an estimate of the initial velocity to obtain the terminal value
+    if (xyzmh_ptmassi(ivwind) < 1.2e8/unit_velocity) then
+       params%vwind = 0.2 * params%vwind
+    else
+       params%vwind = 0.1 * params%vwind
+    endif
+ endif
+! if you consider non-trans-sonic wind, provide an input wind velocity /= 0.
+ if (params%vwind <= 0. .and. wind_type /= 1) call fatal(label,'zero input wind velocity')
+
+ ! the wind is injected at the effective radius, which can be above
+ ! the stellar photosphere (but not below it)
+ params%Rinject = xyzmh_ptmassi(iReff)*udist
+ params%Rstar   = get_stellar_radius(xyzmh_ptmassi)*udist
+ ! allow for round-off when the wind is injected at the photosphere
+ if (params%Rinject < (1.-1.e-6)*params%Rstar) then
+    call warning(label,'wind injection radius < stellar radius',var='Rinj [au]',val=real(params%Rinject/au))
+ endif
+
+end subroutine get_params_from_sink
+
+!-----------------------------------------------------------------------
+!+
+!  integrate the 1D wind equations to get the initial wind velocity
+!  and the sonic radius for a given wind-emitting sink particle
+!+
+!-----------------------------------------------------------------------
+subroutine solve_wind(xyzmh_ptmassi,wind_type,params,rsonic,tsonic)
+ use io,             only:fatal
+ use physcon,        only:au
+ use units,          only:udist
+ use part,           only:iTeff
+ use eos,            only:gmw,gamma,temperature_coef
+ use wind_equations, only:init_wind_equations
+ real,              intent(in)    :: xyzmh_ptmassi(:)
+ integer,           intent(in)    :: wind_type
+ type(wind_params), intent(inout) :: params
+ real,              intent(out)   :: rsonic,tsonic
+ real :: gam1,u_to_T
+
+ if (params%Rinject < xyzmh_ptmassi(5)*udist) then
+    print *,'stop wind_inject_radius < Racc (au)',params%Rinject/au,xyzmh_ptmassi(5)*udist/au
+    call fatal(label,'invalid setting wind_inject_radius < accretion radius')
+ endif
+ ! ratio u/T for an ideal gas (requires init_eos); monatomic value if isothermal
+ gam1 = gamma - 1.
+ if (gamma <= 1.0001) gam1 = 2./3.
+ u_to_T = 1./(temperature_coef*gmw*gam1)
+ call init_wind_equations(xyzmh_ptmassi(4),xyzmh_ptmassi(iTeff),u_to_T)
+ call setup_wind(params,u_to_T,rsonic,tsonic,wind_type)
+
+end subroutine solve_wind
+
+!-----------------------------------------------------------------------
+!+
+!  wind parameters, injection velocity and sonic radius of a sink,
+!  computed on a copy of the sink properties so that they are unchanged.
+!  Trans-sonic winds need the 1D wind solution for these.
+!+
+!-----------------------------------------------------------------------
+subroutine get_wind_solution(xyzmh_ptmassi,wind_type,xyzmh,params,rsonic)
+ use units, only:udist,unit_velocity
+ use part,  only:iReff,ivwind
+ real,              intent(in)  :: xyzmh_ptmassi(:)
+ integer,           intent(in)  :: wind_type
+ real,              intent(out) :: xyzmh(:),rsonic
+ type(wind_params), intent(out) :: params
+ real :: tsonic
+
+ xyzmh = xyzmh_ptmassi
+ rsonic = 0.
+ call get_params_from_sink(xyzmh,wind_type,params)
+ xyzmh(iReff) = real(params%Rinject/udist)
+ if (wind_type == 1 .or. xyzmh(ivwind) <= 0.) call solve_wind(xyzmh,wind_type,params,rsonic,tsonic)
+ ! the injection speed, which differs from the speed given on the sink for
+ ! trans-sonic winds and with isink_radiation = 4
+ xyzmh(ivwind) = real(params%vwind/unit_velocity)
+
+end subroutine get_wind_solution
+
+!-----------------------------------------------------------------------
+!+
+!  particle mass giving either a chosen number of particles per shell,
+!  or a chosen number of particle spacings between the injection radius
+!  and the sonic point (trans-sonic winds). Called from the setup only.
+!+
+!-----------------------------------------------------------------------
+real function get_wind_particle_mass(xyzmh_ptmassi,wind_type,particles_per_shell,nzones_sonic) result(pmass)
+ use io,      only:fatal
+ use physcon, only:pi
+ use units,   only:udist
+ use part,    only:iReff,imloss,ivwind
+ real,    intent(in) :: xyzmh_ptmassi(:)
+ integer, intent(in) :: wind_type,particles_per_shell,nzones_sonic
+ type(wind_params) :: params
+ real :: xyzmh(size(xyzmh_ptmassi)),rsonic,dr,rho_ini
+
+ if (nzones_sonic > 0 .and. wind_type /= 1) call fatal(label,'resolving the sonic point requires a trans-sonic wind (vwind = 0)')
+ call get_wind_solution(xyzmh_ptmassi,wind_type,xyzmh,params,rsonic)
+
+ if (nzones_sonic > 0) then
+    if (rsonic <= params%Rinject) call fatal(label,'no sonic point found outside the injection radius')
+    dr      = real((rsonic-params%Rinject)/udist)/nzones_sonic
+    rho_ini = xyzmh(imloss)/(4.*pi*xyzmh(iReff)**2*xyzmh(ivwind))
+    pmass   = rho_ini*dr**3
+ else
+    pmass = sqrt(4.*pi)*wind_shell_spacing*xyzmh(iReff)*xyzmh(imloss)/&
+            (real(particles_per_shell)**1.5*xyzmh(ivwind))
+ endif
+
+end function get_wind_particle_mass
+
 !-----------------------------------------------------------------------
 !
 !  Initialize variables for wind integration
@@ -112,7 +266,6 @@ end subroutine setup_wind
 subroutine init_wind(params,time_end,state,tau_lucy_init)
 ! all quantities in cgs
  use physcon,          only:pi,Rg
- use io,               only:fatal
  use eos,              only:gmw
  use ptmass_radiation, only:iget_tdust
  use dust_formation,   only:kappa_gas,init_muGamma,idust_opacity
@@ -177,16 +330,33 @@ subroutine init_wind(params,time_end,state,tau_lucy_init)
  state%JKmuS(idgamma) = state%gamma
  state%dalpha_dr = 0.
  state%p = state%rho*Rg*state%Tg/state%mu
- if (isothermal) then
-    state%u = 1.
- else
-    state%u = state%p/((state%gamma-1.)*state%rho)
- endif
+ state%u = wind_internal_energy(state%p,state%rho,state%gamma)
  state%c = sqrt(state%gamma*Rg*state%Tg/state%mu)
  state%dt_force = .false.
  state%error    = .false.
 
 end subroutine init_wind
+
+!-----------------------------------------------------------------------
+!
+!  Specific internal energy of the wind (cgs). This is not defined for
+!  an isothermal gas, where a dummy value is returned. For gamma -> 1
+!  the monatomic value is used, consistent with u_to_T in solve_wind
+!
+!-----------------------------------------------------------------------
+real function wind_internal_energy(p,rho,gamma) result(u)
+ real, intent(in) :: p,rho,gamma
+ real :: gam1
+
+ if (isothermal) then
+    u = 1.
+ else
+    gam1 = gamma - 1.
+    if (gamma <= 1.0001) gam1 = 2./3.
+    u = p/(gam1*rho)
+ endif
+
+end function wind_internal_energy
 
 #ifdef CALC_HYDRO_THEN_CHEM
 
@@ -203,7 +373,7 @@ subroutine wind_step(params,state)
  use physcon,          only:pi,Rg
  use dust_formation,   only:evolve_chem,calc_kappa_dust,calc_kappa_bowen,&
       calc_Eddington_factor,idust_opacity,calc_muGamma
- use part,             only:idK3,idmu,idgamma,idsat,idkappa
+ use part,             only:idK3,idmu,idgamma
  use cooling_solver,   only:calc_cooling_rate
  use options,          only:icooling
  use units,            only:unit_ergg,unit_density,utime,umass
@@ -220,7 +390,8 @@ subroutine wind_step(params,state)
  v_old  = state%v
  dt_old = state%dt
  state%r_old = state%r
- call evolve_hydro(state%dt,rvT,state%Rstar,params%Mdot,state%mu,state%gamma,state%alpha,state%dalpha_dr,&
+ ! the injection radius is the length scale of the 1D wind equations
+ call evolve_hydro(state%dt,rvT,state%r0,params%Mdot,state%mu,state%gamma,state%alpha,state%dalpha_dr,&
       state%Q,state%dQ_dr,state%spcode,state%dt_force,dt_next)
  state%r   = rvT(1)
  state%v   = rvT(2)
@@ -269,7 +440,7 @@ subroutine wind_step(params,state)
  end select
  state%c    = sqrt(state%gamma*Rg*state%Tg/state%mu)
  state%p    = state%rho*Rg*state%Tg/state%mu
- if (.not.isothermal) state%u    = state%p/((state%gamma-1.)*state%rho)
+ state%u    = wind_internal_energy(state%p,state%rho,state%gamma)
  !state%Tg   = state%p/(state%rho*Rg)*state%mu
 
  !calculate dust temperature using new r and old tau
@@ -350,7 +521,7 @@ subroutine wind_step(params,state)
  use physcon,          only:pi,Rg
  use dust_formation,   only:evolve_chem,calc_kappa_dust,calc_kappa_bowen,&
       calc_Eddington_factor,idust_opacity,calc_muGamma
- use part,             only:idK3,idmu,idgamma,idsat,idkappa
+ use part,             only:idK3,idmu,idgamma
  use cooling_solver,   only:calc_cooling_rate
  use options,          only:icooling
  use units,            only:unit_ergg,unit_density,utime,umass,unit_velocity,udist
@@ -401,7 +572,8 @@ subroutine wind_step(params,state)
  rvT(3) = state%Tg
  v_old  = state%v
  state%r_old = state%r
- call evolve_hydro(state%dt,rvT,state%Rstar,params%Mdot,state%mu,state%gamma,state%alpha,state%dalpha_dr,&
+ ! the injection radius is the length scale of the 1D wind equations
+ call evolve_hydro(state%dt,rvT,state%r0,params%Mdot,state%mu,state%gamma,state%alpha,state%dalpha_dr,&
       state%Q,state%dQ_dr,state%spcode,state%dt_force,dt_next)
  state%r    = rvT(1)
  state%v    = rvT(2)
@@ -414,7 +586,7 @@ subroutine wind_step(params,state)
  state%c    = sqrt(state%gamma*Rg*state%Tg/state%mu)
  state%rho  = params%Mdot/(4.*pi*state%r**2*state%v)
  state%p    = state%rho*Rg*state%Tg/state%mu
- if (.not.isothermal) state%u    = state%p/((state%gamma-1.)*state%rho)
+ state%u    = wind_internal_energy(state%p,state%rho,state%gamma)
 
  !calculate dust temperature using new r but old tau
  if (iget_tdust == 4) then
@@ -679,7 +851,7 @@ end subroutine get_initial_wind_speed
 !-----------------------------------------------------------------------
 subroutine get_initial_radius(params,time_end,Rst,rsonic,tsonic,stype)
  !all quantities in cgs
- use physcon, only:steboltz,pi
+ use physcon, only:pi
  use io,      only:iverbose
  use units,   only:udist
  integer,           intent(in)    :: stype
@@ -794,7 +966,6 @@ end subroutine get_initial_radius
 !-----------------------------------------------------------------------
 subroutine get_initial_tau_lucy(params,time_end,tau_lucy_init)
  !all quantities in cgs
- use physcon, only:steboltz,pi
  use io,      only:iverbose
  real, parameter :: step_factor = 1.1
  real,              intent(in)  :: time_end
@@ -881,68 +1052,73 @@ end subroutine get_initial_tau_lucy
 
 !-----------------------------------------------------------------------
 !
-!  Interpolate 1D wind profile
+!  Interpolate the 1D wind profile of a sink at a given age of the wind
+!  (time since injection); in/out variables in code units, except JKmuS
 !
 !-----------------------------------------------------------------------
-subroutine interp_wind_profile(time,local_time,r,v,u,rho,e,GM,fdone,isink,JKmuS)
- !in/out variables in code units (except Jstar,K)
+subroutine interp_wind_profile(isink,age,r,v,u,rho,JKmuS)
  use units,          only:udist,utime,unit_velocity,unit_density,unit_ergg
  use dust_formation, only:idust_opacity
- use part,           only:idgamma
- use eos,            only:gamma
  use table_utils,    only:find_nearest_index,interp_1d
-
- real,    intent(in)  :: time,local_time,GM
  integer, intent(in)  :: isink
- real,    intent(out) :: u,rho,e,r,v,fdone
+ real,    intent(in)  :: age
+ real,    intent(out) :: r,v,u,rho
  real,    intent(out), optional :: JKmuS(:)
-
- real    :: ltime,gammai
+ real    :: ltime,t1,t2
  integer :: indx,j
  real, pointer :: trvurho(:,:)
 
- if (isink == 1 .and. allocated(trvurho_1D)) then
-    trvurho => trvurho_1D
- elseif (isink == 2 .and. allocated(trvurho_1D2)) then
-    trvurho => trvurho_1D2
- else
-    stop
- endif
-
- ltime = local_time*utime
+ call check_wind_profile(isink)
+ trvurho => wind_profiles(isink)%trvurho
+ ltime = age*utime
  call find_nearest_index(trvurho(1,:),ltime,indx)
+ t1 = trvurho(1,indx)
+ t2 = trvurho(1,indx+1)
 
- r   = interp_1d(ltime,trvurho(1,indx),trvurho(1,indx+1),trvurho(2,indx),trvurho(2,indx+1))/udist
- v   = interp_1d(ltime,trvurho(1,indx),trvurho(1,indx+1),trvurho(3,indx),trvurho(3,indx+1))/unit_velocity
+ r   = interp_1d(ltime,t1,t2,trvurho(2,indx),trvurho(2,indx+1))/udist
+ v   = interp_1d(ltime,t1,t2,trvurho(3,indx),trvurho(3,indx+1))/unit_velocity
  if (isothermal) then
     u = 0.
  else
-    u = interp_1d(ltime,trvurho(1,indx),trvurho(1,indx+1),trvurho(4,indx),trvurho(4,indx+1))/unit_ergg
+    u = interp_1d(ltime,t1,t2,trvurho(4,indx),trvurho(4,indx+1))/unit_ergg
  endif
- rho = interp_1d(ltime,trvurho(1,indx),trvurho(1,indx+1),trvurho(5,indx),trvurho(5,indx+1))/unit_density
+ rho = interp_1d(ltime,t1,t2,trvurho(5,indx),trvurho(5,indx+1))/unit_density
 
- if (idust_opacity == 2) then
+ if (idust_opacity == 2 .and. present(JKmuS)) then
     do j=1,n_nucleation
-       JKmuS(j) = interp_1d(ltime,trvurho(1,indx),trvurho(1,indx+1),JKmuS_1D(j,indx),JKmuS_1D(j,indx+1))
+       JKmuS(j) = interp_1d(ltime,t1,t2,wind_profiles(isink)%JKmuS(j,indx),wind_profiles(isink)%JKmuS(j,indx+1))
     enddo
-    gammai = JKmuS(idgamma)
-    gamma  = gammai
- else
-    gammai = gamma
- endif
-
- e = .5*v**2 - GM/r + gammai*u
- if (local_time == 0.) then
-    fdone = 1.
- else
-    fdone = ltime/(local_time*utime)
  endif
 
 end subroutine interp_wind_profile
 
 !-----------------------------------------------------------------------
 !
-!  Interpolate 1D wind profile at a given radius
+!  Age of the wind (time since injection, code units) at a given distance
+!  r (code units) from the sink: the inverse of r(age) in interp_wind_profile,
+!  using the same linear interpolation, so that r -> age -> r is exact
+!
+!-----------------------------------------------------------------------
+real function wind_age_at_r(isink,r) result(age)
+ use units,       only:udist,utime
+ use table_utils, only:find_nearest_index,interp_1d
+ integer, intent(in) :: isink
+ real,    intent(in) :: r
+ real    :: lr
+ integer :: indx
+ real, pointer :: trvurho(:,:)
+
+ call check_wind_profile(isink)
+ trvurho => wind_profiles(isink)%trvurho
+ lr = r*udist
+ call find_nearest_index(trvurho(2,:),lr,indx)
+ age = interp_1d(lr,trvurho(2,indx),trvurho(2,indx+1),trvurho(1,indx),trvurho(1,indx+1))/utime
+
+end function wind_age_at_r
+
+!-----------------------------------------------------------------------
+!
+!  Interpolate 1D wind profile at a given radius (cgs)
 !
 !-----------------------------------------------------------------------
 subroutine interp_wind_profile_at_r(r,v,u,rho,isink)
@@ -952,22 +1128,78 @@ subroutine interp_wind_profile_at_r(r,v,u,rho,isink)
  integer, intent(in)  :: isink
  real, pointer :: trvurho(:,:)
 
- if (isink == 1 .and. allocated(trvurho_1D)) then
-    trvurho => trvurho_1D
- elseif (isink == 2 .and. allocated(trvurho_1D2)) then
-    trvurho => trvurho_1D2
- else
+ if (.not.has_wind_profile(isink)) then
     u = 0.
     v = 0.
     rho = 0.
     return
  endif
 
+ trvurho => wind_profiles(isink)%trvurho
  v = yinterp(trvurho(3,:),trvurho(2,:),r)
  u = yinterp(trvurho(4,:),trvurho(2,:),r)
  rho = yinterp(trvurho(5,:),trvurho(2,:),r)
 
 end subroutine interp_wind_profile_at_r
+
+!-----------------------------------------------------------------------
+!
+!  whether the 1D wind profile of a sink has been computed
+!
+!-----------------------------------------------------------------------
+logical function has_wind_profile(isink)
+ integer, intent(in) :: isink
+
+ has_wind_profile = .false.
+ if (.not.allocated(wind_profiles)) return
+ if (isink < 1 .or. isink > size(wind_profiles)) return
+ has_wind_profile = allocated(wind_profiles(isink)%trvurho)
+
+end function has_wind_profile
+
+!-----------------------------------------------------------------------
+!
+!  stop if the 1D wind profile of a sink has not been computed, or has
+!  too few points to interpolate
+!
+!-----------------------------------------------------------------------
+subroutine check_wind_profile(isink)
+ use io, only:fatal
+ integer, intent(in) :: isink
+
+ if (.not.has_wind_profile(isink)) then
+    call fatal(label,'no 1D wind profile for sink',ival=isink)
+ elseif (size(wind_profiles(isink)%trvurho,dim=2) < 2) then
+    call fatal(label,'1D wind profile has fewer than 2 points for sink',ival=isink)
+ endif
+
+end subroutine check_wind_profile
+
+!-----------------------------------------------------------------------
+!
+!  store the 1D wind profile of a sink, so the wind of every sink can be
+!  interpolated
+!
+!-----------------------------------------------------------------------
+subroutine store_wind_profile(isink,n,trvurho,JKmuS)
+ use dim, only:maxptmass
+ use io,  only:fatal
+ integer, intent(in) :: isink,n
+ real,    intent(in) :: trvurho(:,:)
+ real,    intent(in), optional :: JKmuS(:,:)
+
+ if (.not.allocated(wind_profiles)) allocate(wind_profiles(maxptmass))
+ if (isink < 1 .or. isink > size(wind_profiles)) call fatal(label,'sink number out of range',ival=isink)
+ if (allocated(wind_profiles(isink)%trvurho)) deallocate(wind_profiles(isink)%trvurho)
+ allocate(wind_profiles(isink)%trvurho(size(trvurho,dim=1),n))
+ wind_profiles(isink)%trvurho(:,:) = trvurho(:,1:n)
+ if (allocated(wind_profiles(isink)%JKmuS)) deallocate(wind_profiles(isink)%JKmuS)
+ if (present(JKmuS)) then
+    allocate(wind_profiles(isink)%JKmuS(size(JKmuS,dim=1),n))
+    wind_profiles(isink)%JKmuS(:,:) = JKmuS(:,1:n)
+ endif
+
+end subroutine store_wind_profile
 
 !-----------------------------------------------------------------------
 !
@@ -981,6 +1213,7 @@ subroutine save_windprofile (params,rout,rfill,tend,tcross,tfill,filename,isink)
  use dust_formation,   only:idust_opacity
  use ptmass_radiation, only:iget_tdust
  use options,          only:write_files
+ use io,               only:id,master
  integer,           intent(in)  :: isink
  type(wind_params), intent(in)  :: params
  real,              intent(in)  :: tend,rout,rfill
@@ -991,17 +1224,21 @@ subroutine save_windprofile (params,rout,rfill,tend,tcross,tfill,filename,isink)
  integer :: iu
  real :: time_end, tau_lucy_init
  real :: r_incr,v_incr,T_incr,mu_incr,gamma_incr,r_base,v_base,T_base,mu_base,gamma_base,&
-         eps,time_base,time_incr
+         eps,time_base,time_incr,r_bound,alpha_bound
+ logical :: supersonic
  real, allocatable :: trvurho_temp(:,:)
  real, allocatable :: JKmuS_temp(:,:)
  type(wind_state) :: state
  integer :: iter,itermax,nwrite,writeline
+ logical :: do_write
  character(len=64) :: cstop
 
  if (.not. allocated(trvurho_temp)) allocate (trvurho_temp(5,nlmax))
  if (idust_opacity == 2 .and. .not. allocated(JKmuS_temp)) allocate (JKmuS_temp(n_nucleation,nlmax))
 
- write (*,'("Saving 1D model to ",A)') trim(filename)
+ ! the profile is computed on every MPI task, but written by the master task only
+ do_write = write_files .and. id==master
+ if (do_write) write (*,'("Saving 1D model to ",A)') trim(filename)
  if (rfill > 0.) then
     !set a large time_end so the time integration allows the particles to reach rfill
     time_end = 1e7*utime
@@ -1014,7 +1251,7 @@ subroutine save_windprofile (params,rout,rfill,tend,tcross,tfill,filename,isink)
  else
     call init_wind(params,time_end,state)
  endif
- if (write_files) then
+ if (do_write) then
     open(newunit=iu,file=filename)
     call filewrite_header(iu,nwrite)
     call filewrite_state(iu,nwrite, state)
@@ -1033,6 +1270,17 @@ subroutine save_windprofile (params,rout,rfill,tend,tcross,tfill,filename,isink)
  mu_base    = state%mu
  gamma_base = state%gamma
  time_base  = state%time+1e-4
+
+ ! a supersonic wind that decelerates to the sound speed has no steady-state solution:
+ ! the wind is bound and the profile beyond this radius is not physical
+ supersonic = (state%v > state%c)
+ r_bound    = -1.
+ alpha_bound = 0.
+
+ ! the first row is the state at injection, so that the profile at age zero is exact
+ writeline = 1
+ trvurho_temp(:,writeline) = (/state%time,state%r,state%v,state%u,state%rho/)
+ if (idust_opacity == 2) JKmuS_temp(:,writeline) = (/state%JKmuS(1:n_nucleation)/)
 
  do while((state%r < rfill .or. state%time < time_end) .and. tfill < 0. .and. &
       iter < itermax .and. state%Tg > Tdust_stop .and. writeline < nlmax)
@@ -1055,7 +1303,7 @@ subroutine save_windprofile (params,rout,rfill,tend,tcross,tfill,filename,isink)
          .or. ( abs((mu_incr    -mu_base)     /mu_base)     > eps ) ) then
 
        writeline = writeline + 1
-       if (write_files) call filewrite_state(iu,nwrite,state)
+       if (do_write) call filewrite_state(iu,nwrite,state)
 
        r_base     = state%r
        v_base     = state%v
@@ -1069,7 +1317,12 @@ subroutine save_windprofile (params,rout,rfill,tend,tcross,tfill,filename,isink)
     endif
     if (state%r > rout)  tcross = min(state%time,tcross)
     if (state%r > rfill .and. rfill > 0.) tfill  = state%time
+    if (supersonic .and. r_bound < 0. .and. state%v <= state%c) then
+       r_bound     = state%r
+       alpha_bound = state%alpha  ! radiative force factor applied by wind_step
+    endif
  enddo
+ if (r_bound > 0.) call warn_bound_wind(params,r_bound,alpha_bound)
  if (state%time/time_end < .3 .and. state%r < rfill) then
     cstop = 'undefined'
     if (state%Tg < Tdust_stop) cstop = 'temperature reached lower limit (Tdust_stop)'
@@ -1083,29 +1336,47 @@ subroutine save_windprofile (params,rout,rfill,tend,tcross,tfill,filename,isink)
  else
     print *,'integration successful, #',iter,' iterations required, rout = ',state%r/au
  endif
- if (write_files) close(iu)
+ if (do_write) close(iu)
  !stop 'save_windprofile'
 
- if (isink == 1) then
-    if (allocated(trvurho_1D)) deallocate(trvurho_1D)
-    allocate (trvurho_1D(5,writeline))
-    trvurho_1D(:,:) = trvurho_temp(:,1:writeline)
- elseif (isink == 2) then
-    if (allocated(trvurho_1D2)) deallocate(trvurho_1D2)
-    allocate (trvurho_1D2(5,writeline))
-    trvurho_1D2(:,:) = trvurho_temp(:,1:writeline)
+ if (idust_opacity == 2) then
+    call store_wind_profile(isink,writeline,trvurho_temp,JKmuS_temp)
+    deallocate(JKmuS_temp)
+ else
+    call store_wind_profile(isink,writeline,trvurho_temp)
  endif
  deallocate(trvurho_temp)
 
- if (idust_opacity == 2) then
-    if (allocated(JKmuS_1D)) deallocate(JKmuS_1D)
-    allocate (JKmuS_1D(n_nucleation,writeline))
-    JKmuS_1D(:,:) = JKmuS_temp(:,1:writeline)
-    deallocate(JKmuS_temp)
- endif
-
 end subroutine save_windprofile
 
+!-----------------------------------------------------------------------
+!
+!  Warn that the 1D wind is bound (decelerates to the sound speed),
+!  giving the escape velocity at the injection radius for comparison,
+!  reduced by the radiative force factor alpha that was actually applied
+!
+!-----------------------------------------------------------------------
+subroutine warn_bound_wind(params,r_bound,alpha)
+ use physcon, only:au,km,gg
+ use io,      only:warning
+ type(wind_params), intent(in) :: params
+ real,              intent(in) :: r_bound,alpha
+ real :: vesc
+ character(len=160) :: msg
+
+ vesc = sqrt(2.*gg*params%Mstar*max(1.-alpha,0.)/params%Rinject)
+ write(msg,"(a,f0.2,a,f0.1,a,f0.1,a)") 'v reaches the sound speed at r = ',r_bound/au,&
+      ' au (v_wind = ',params%vwind/km,' km/s < v_esc = ',vesc/km,&
+      ' km/s); increase wind velocity or alpha (and set isink_radiation)'
+ call warning('wind is bound',trim(msg))
+
+end subroutine warn_bound_wind
+
+!-----------------------------------------------------------------------
+!
+!  write header for the wind profile file
+!
+!-----------------------------------------------------------------------
 subroutine filewrite_header(iunit,nwrite)
  integer, intent(in)  :: iunit
  integer, intent(out) :: nwrite
@@ -1117,6 +1388,11 @@ subroutine filewrite_header(iunit,nwrite)
        'mu','S','Jstar','K0','K1','K2','K3','tau_lucy','kappa','tau','Tdust','gamma','Q'
 end subroutine filewrite_header
 
+!-----------------------------------------------------------------------
+!
+! convert wind_state to array for writing to file
+!
+!-----------------------------------------------------------------------
 subroutine state_to_array(state,array)
  use dust_formation, only:idust_opacity
  type(wind_state), intent(in)  :: state
@@ -1153,8 +1429,14 @@ subroutine state_to_array(state,array)
     array(22) = state%gamma
  endif
  array(23) = state%Q
+
 end subroutine state_to_array
 
+!-----------------------------------------------------------------------
+!
+!  write wind_state to file
+!
+!-----------------------------------------------------------------------
 subroutine filewrite_state(iunit,nwrite,state)
  integer,          intent(in) :: iunit,nwrite
  type(wind_state), intent(in) :: state

@@ -24,13 +24,12 @@ module setup
  use timestep,       only:tmax,dtmax
  use eos,            only:ieos
  use externalforces, only:iext_densprofile
- use setstar,        only:star_t
+ use setstar,        only:star_t,relax,write_rho_to_file
  implicit none
  !
  ! Input parameters
  !
  real               :: maxvxyzu
- logical            :: relax_star_in_setup,write_rho_to_file
  type(star_t)       :: star(1)
 
  public             :: setpart
@@ -103,12 +102,12 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  ! if apr is being used, read in the parameters here or assume the defaults
  ! note that this needs to be done before the particles are set up
  !
- if (use_apr .and. relax_star_in_setup) then
+ if (use_apr .and. relax) then
     if (infile_exists(fileprefix)) then
        call read_aprsetupfile(trim(fileprefix)//'.in',ierr)
     else
        call warning('setup_star','apr options needed for relaxation not found; making you a .in file, update and try again')
-       relax_star_in_setup = .false.
+       relax = .false.
     endif
  endif
 
@@ -121,8 +120,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  call set_stars(id,master,1,star,xyzh,vxyzu,eos_vars,rad,&
                 npart,npartoftype,massoftype,hfact,&
                 xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
-                relax_star_in_setup,use_var_comp,write_rho_to_file,&
-                rhozero,npart_total,i_belong,ierr)
+                use_var_comp,rhozero,npart_total,i_belong,ierr)
  !
  ! put the star at the origin with zero velocity,
  ! or replace with sink particle
@@ -159,7 +157,7 @@ subroutine setup_interactive()
  call set_units_interactive(gr)
 
  ! star
- call set_stars_interactive(star,ieos,relax_star_in_setup)
+ call set_stars_interactive(star,ieos)
 
 end subroutine setup_interactive
 
@@ -181,7 +179,7 @@ subroutine write_setupfile(filename)
  write(iunit,"(a)") '# input file for Phantom star setup'
 
  call write_options_units(iunit,gr)
- call write_options_stars(star,relax_star_in_setup,write_rho_to_file,ieos,iunit)
+ call write_options_stars(star,ieos,iunit)
  close(iunit)
 
 end subroutine write_setupfile
@@ -209,7 +207,7 @@ subroutine read_setupfile(filename,ierr)
  call read_options_and_set_units(db,nerr,gr)
 
  ! star options
- call read_options_stars(star,ieos,relax_star_in_setup,write_rho_to_file,db,nerr)
+ call read_options_stars(star,ieos,db,nerr)
 
  if (nerr > 0) then
     print "(1x,a,i2,a)",'setup_star: ',nerr,' error(s) during read of setup file'
