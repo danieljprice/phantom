@@ -743,6 +743,61 @@ def printkernel_phantom(w,R,name):
     print (" call get_kernel(q2,q,wkern,grkern)")
     print ("")
     print ("end subroutine get_kernel_tilde\n")
+    print ("!------------------------------------------")
+    print ("! branchless batch kernel evaluation for hot tiled loops (dens.F90);")
+    print ("! amortises cross-module call overhead and enables SIMD vectorisation.")
+    print ("! Scalar get_kernel is retained for single-point callers, gravity, and tests.")
+    print ("!------------------------------------------")
+    print ("pure subroutine get_kernel_batch(n,q2in,qin,wout,grout)")
+    print (" integer, intent(in)  :: n")
+    print (" real,    intent(in)  :: q2in(n),qin(n)")
+    print (" real,    intent(out) :: wout(n),grout(n)")
+    print (" integer :: i")
+    if isinstance(w, Piecewise):
+       pieces = [(w.args[i][0], dw.args[i][0], w.args[i][1]) for i in range(len(w.args)) if w.args[i][1] != True]
+       all_e = [fmtp(e) for (e, de, c) in pieces] + [fmtp(de) for (e, de, c) in pieces]
+       if len(pieces) > 1:
+          print (" real    :: q,q2,w,g")
+       else:
+          print (" real    :: q,q2")
+       print_decl(w)
+       print (" do i = 1,n")
+       print ("    q2 = q2in(i)")
+       print ("    q  = qin(i)")
+       print_defs(4,*all_e)
+       if len(pieces) == 1:
+          (e, de, c) = pieces[0]
+          print ("    wout(i)  = merge(%s,0.,%s)" %(fmtp(e),fmt(c)))
+          print ("    grout(i) = merge(%s,0.,%s)" %(fmtp(de),fmt(c)))
+       else:
+          for k in range(len(pieces)-1,-1,-1):
+              (e, de, c) = pieces[k]
+              wprev = "0." if k == len(pieces)-1 else "w"
+              gprev = "0." if k == len(pieces)-1 else "g"
+              if k == 0:
+                 print ("    wout(i)  = merge(%s,%s,%s)" %(fmtp(e),wprev,fmt(c)))
+                 print ("    grout(i) = merge(%s,%s,%s)" %(fmtp(de),gprev,fmt(c)))
+              else:
+                 print ("    w  = merge(%s,%s,%s)" %(fmtp(e),wprev,fmt(c)))
+                 print ("    g  = merge(%s,%s,%s)" %(fmtp(de),gprev,fmt(c)))
+    else:
+       print (" real    :: q,q2")
+       print_decl(w)
+       print (" do i = 1,n")
+       print ("    q2 = q2in(i)")
+       print ("    q  = qin(i)")
+       print ("    wout(i)  = %s" %fmtp(w))
+       print ("    grout(i) = %s" %fmtp(dw))
+    print (" enddo")
+    print ("\nend subroutine get_kernel_batch\n")
+    print ("pure subroutine get_kernel_tilde_batch(n,q2in,qin,wout,grout)")
+    print (" integer, intent(in)  :: n")
+    print (" real,    intent(in)  :: q2in(n),qin(n)")
+    print (" real,    intent(out) :: wout(n),grout(n)")
+    print ("")
+    print (" call get_kernel_batch(n,q2in,qin,wout,grout)")
+    print ("")
+    print ("end subroutine get_kernel_tilde_batch\n")
     print ("pure elemental real function wkern(q2,q)")
     print (" real, intent(in) :: q2,q")
     print_decl(w)
@@ -779,6 +834,51 @@ def printkernel_phantom(w,R,name):
        print_defs(4,fmtp(dw))
        print ("    grkern = %s " %fmtp(dw))
     print ("\nend function grkern\n")
+    print ("!------------------------------------------")
+    print ("! branchless batch kernel gradient for hot tiled loops (force.F90);")
+    print ("! amortises cross-module call overhead and enables SIMD vectorisation.")
+    print ("! Scalar grkern is retained for single-pair callers, general physics paths, and tests.")
+    print ("!------------------------------------------")
+    print ("pure subroutine grkern_batch(n,q2in,qin,grout)")
+    print (" integer, intent(in)  :: n")
+    print (" real,    intent(in)  :: q2in(n),qin(n)")
+    print (" real,    intent(out) :: grout(n)")
+    print (" integer :: i")
+    if isinstance(dw, Piecewise):
+       pieces = [(dw.args[i][0], dw.args[i][1]) for i in range(len(dw.args)) if dw.args[i][1] != True]
+       all_de = [fmtp(de) for (de, c) in pieces]
+       uses_q2 = any("q2" in s or "q4" in s or "q6" in s or "q8" in s for s in all_de)
+       vlist = "q,q2" if uses_q2 else "q"
+       if len(pieces) > 1:
+          vlist = vlist + ",g"
+       print (" real    :: %s" %vlist)
+       print_decl(dw)
+       print (" do i = 1,n")
+       if uses_q2:
+          print ("    q2 = q2in(i)")
+       print ("    q  = qin(i)")
+       print_defs(4,*all_de)
+       if len(pieces) == 1:
+          (de, c) = pieces[0]
+          print ("    grout(i) = merge(%s,0.,%s)" %(fmtp(de),fmt(c)))
+       else:
+          for k in range(len(pieces)-1,-1,-1):
+              (de, c) = pieces[k]
+              gprev = "0." if k == len(pieces)-1 else "g"
+              if k == 0:
+                 print ("    grout(i) = merge(%s,%s,%s)" %(fmtp(de),gprev,fmt(c)))
+              else:
+                 print ("    g = merge(%s,%s,%s)" %(fmtp(de),gprev,fmt(c)))
+    else:
+       print (" real    :: q,q2")
+       print_decl(dw)
+       print (" do i = 1,n")
+       print ("    q2 = q2in(i)")
+       print ("    q  = qin(i)")
+       print_defs(4,fmtp(dw))
+       print ("    grout(i) = %s" %fmtp(dw))
+    print (" enddo")
+    print ("\nend subroutine grkern_batch\n")
     print ("pure subroutine get_kernel_grav1(q2,q,wkern,grkern,dphidh)")
     print (" real, intent(in)  :: q2,q")
     print (" real, intent(out) :: wkern,grkern,dphidh")
