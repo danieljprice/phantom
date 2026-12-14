@@ -639,7 +639,7 @@ pure subroutine get_density_sums(i,xpartveci,hi,hi1,hi21,iamtypei,iamgasi,iamdus
                                  vcache,fcache,icache,attr_cached,getdv,getdB,&
                                  realviscosity,vxyzu,Bevol,fxyzu,fext,ignoreself,rad,apr_level)
  use boundary,    only:dxbound,dybound,dzbound
- use kernel,      only:get_kernel,get_kernel_grav1,get_kernel_tilde
+ use kernel,      only:get_kernel_batch,get_kernel_grav1,get_kernel_tilde_batch
  use part,        only:iphase,iamdust,maxphase,ibasetype,igas,idust,rho
  use part,        only:massoftype,iradxi,aprmassoftype,agr
  use dim,         only:gravity,periodic,maxp,nalpha,use_dust,do_radiation,use_apr,maxpsph,curlv,gr
@@ -777,27 +777,18 @@ pure subroutine get_density_sums(i,xpartveci,hi,hi1,hi21,iamtypei,iamgasi,iamdus
 
     do t = 1,nt
        t_r(t) = sqrt(t_r(t))
+       t_q(t) = real(t_r(t)*hi1)
     enddo
 
     if (gravity) then
        do t = 1,nt
-          qi     = real(t_r(t)*hi1)
-          t_q(t) = qi
-          call get_kernel_grav1(t_q2(t),qi,t_w(t),t_grk(t),t_dphi(t))
+          call get_kernel_grav1(t_q2(t),t_q(t),t_w(t),t_grk(t),t_dphi(t))
        enddo
     else
-       do t = 1,nt
-          qi     = real(t_r(t)*hi1)
-          t_q(t) = qi
-          call get_kernel(t_q2(t),qi,t_w(t),t_grk(t))
-       enddo
+       call get_kernel_batch(nt,t_q2,t_q,t_w,t_grk)
     endif
 
-    if (two_kernel) then
-       do t = 1,nt
-          call get_kernel_tilde(t_q2(t),t_q(t),t_wt(t),t_grkt(t))
-       enddo
-    endif
+    if (two_kernel) call get_kernel_tilde_batch(nt,t_q2,t_q,t_wt,t_grkt)
 
     ! Type filter, lazy attribute cache gather, scalar density sums, and compact derivative packing
     ns = 0

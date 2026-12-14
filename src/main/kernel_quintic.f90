@@ -64,6 +64,36 @@ pure subroutine get_kernel_tilde(q2,q,wkern,grkern)
 
 end subroutine get_kernel_tilde
 
+pure subroutine get_kernel_batch(n,q2in,qin,wout,grout)
+ integer, intent(in)  :: n
+ real,    intent(in)  :: q2in(n),qin(n)
+ real,    intent(out) :: wout(n),grout(n)
+ integer :: i
+ real    :: q,q2,q4,w,g
+
+ do i = 1,n
+    q2 = q2in(i)
+    q  = qin(i)
+    q4 = q2*q2
+    w  = merge(-(q - 3.)**5,0.,q < 3.)
+    g  = merge(-5.*(q - 3.)**4,0.,q < 3.)
+    w  = merge(-(q - 3.)**5 + 6.*(q - 2.)**5,w,q < 2.)
+    g  = merge(-5.*(q - 3.)**4 + 30.*(q - 2.)**4,g,q < 2.)
+    wout(i)  = merge(-10.*q4*q + 30.*q4 - 60.*q2 + 66.,w,q < 1.)
+    grout(i) = merge(q*(-50.*q2*q + 120.*q2 - 120.),g,q < 1.)
+ enddo
+
+end subroutine get_kernel_batch
+
+pure subroutine get_kernel_tilde_batch(n,q2in,qin,wout,grout)
+ integer, intent(in)  :: n
+ real,    intent(in)  :: q2in(n),qin(n)
+ real,    intent(out) :: wout(n),grout(n)
+
+ call get_kernel_batch(n,q2in,qin,wout,grout)
+
+end subroutine get_kernel_tilde_batch
+
 pure elemental real function wkern(q2,q)
  real, intent(in) :: q2,q
  real :: q4
@@ -95,6 +125,23 @@ pure elemental real function grkern(q2,q)
  endif
 
 end function grkern
+
+pure subroutine grkern_batch(n,q2in,qin,grout)
+ integer, intent(in)  :: n
+ real,    intent(in)  :: q2in(n),qin(n)
+ real,    intent(out) :: grout(n)
+ integer :: i
+ real    :: q,q2,g
+
+ do i = 1,n
+    q2 = q2in(i)
+    q  = qin(i)
+    g  = merge(-5.*(q - 3.)**4,0.,q < 3.)
+    g  = merge(-5.*(q - 3.)**4 + 30.*(q - 2.)**4,g,q < 2.)
+    grout(i) = merge(q*(-50.*q2*q + 120.*q2 - 120.),g,q < 1.)
+ enddo
+
+end subroutine grkern_batch
 
 pure subroutine get_kernel_grav1(q2,q,wkern,grkern,dphidh)
  real, intent(in)  :: q2,q
