@@ -1554,7 +1554,7 @@ subroutine eos_surfaces
           endif
           call get_eos_pressure_temp_gamma1_mesa(rhoi,ui,pres_array(i,j),temp_out(i,j),gam1_array(i,j),ierr)
           imui = get_eos_1overmu_mesa(rhoi,ui)
-          call get_idealplusrad_enfromtemp(rhoi,tempi,1./imui,ethi)
+          call get_idealplusrad_enfromtemp(rhoi,temp_out(i,j),1./imui,ethi)
           erec_array(i,j) = ui - ethi
 
        elseif (ieos==20) then  ! Gas+rad+rec EoS
@@ -1566,6 +1566,7 @@ subroutine eos_surfaces
           endif          
           call equationofstate_gasradrec(rhoi,rhoi*ui,tempi,imui,X_in,1.-X_in-Z_in,pres_array(i,j),cs,gam1_array(i,j))
           call get_erec_cveff(log10(rhoi),tempi,X_in,1.-X_in-Z_in,erec_array(i,j),cveffi)
+          temp_out(i,j) = tempi
        else
           call fatal('CE_analysis','Only ieos=10,20 supported for eos_surfaces option')
        endif

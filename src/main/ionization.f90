@@ -125,7 +125,7 @@ subroutine ionization_setup
  real :: x
 
  if (.not. done_ion_setup) then
-    allocate(eion(1:4),arec(2:4),brec(2:4),crec(1:4),drec(1:4),logeion(1:4))
+    allocate(eion(1:4),arec(1:4),brec(1:4),crec(1:4),drec(1:4),logeion(1:4))
  endif
 
  call solve_tanh_edge(tanh_edge)
