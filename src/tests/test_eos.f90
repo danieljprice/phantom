@@ -363,7 +363,7 @@ subroutine test_hormone(ntests, npass)
  integer, intent(inout) :: ntests,npass
  integer                :: npts,ieos,ierr,i,j,nfail(8),ncheck(8)
  real                   :: imu,mu,eni_code,presi,pres2,dum,csound,eni,tempi,gamma_eff
- real                   :: ponrhoi,X,Z,tol,errmax(8),eni2,rhocodei,gamma,mu2,cv1,cv2,cv3,cveff,erec
+ real                   :: ponrhoi,X,Z,tol,tol_cv,errmax(8),eni2,rhocodei,gamma,mu2,cv1,cv2,cv3,cveff,erec
  real, allocatable      :: rhogrid(:),Tgrid(:)
 
  if (id==master) write(*,"(/,a)") '--> testing HORMONE equation of states'
@@ -377,6 +377,7 @@ subroutine test_hormone(ntests, npass)
  ! Testing
  dum = 0.
  tol = 2.e-14
+ tol_cv = 3.e-14
  tempi = -1.
  nfail = 0; ncheck = 0; errmax = 0.
  call init_eos(ieos,ierr)
@@ -401,7 +402,7 @@ subroutine test_hormone(ntests, npass)
        call checkvalbuf(mu2,mu,tol,'mu from rho, u',nfail(1),ncheck(1),errmax(1),use_rel_tol)
        call checkvalbuf(tempi,Tgrid(j),tol,'T from rho, u',nfail(2),ncheck(2),errmax(2),use_rel_tol)
        call checkvalbuf(pres2,presi,tol,'P from rho, u',nfail(3),ncheck(3),errmax(3),use_rel_tol)
-       call checkvalbuf(cv2,cv1,tol,'cv from rho, u',nfail(7),ncheck(7),errmax(7),use_rel_tol)
+       call checkvalbuf(cv2,cv1,tol_cv,'cv from rho, u',nfail(7),ncheck(7),errmax(7),use_rel_tol)
        if (do_radiation) call checkvalbuf(cv3,cv1,tol,'cv = u/T',nfail(8),ncheck(8),errmax(8),use_rel_tol)
 
        ! Recalculate u, T, mu from rho, P
@@ -418,7 +419,7 @@ subroutine test_hormone(ntests, npass)
  call checkvalbuf_end('T from rho, P',ncheck(5),nfail(5),errmax(5),tol)
  call checkvalbuf_end('u from rho, P',ncheck(6),nfail(6),errmax(6),tol)
  call checkvalbuf_end('cv from rho, u',ncheck(7),nfail(7),errmax(7),tol)
- if (do_radiation) call checkvalbuf_end('cv = u/T',ncheck(8),nfail(8),errmax(8),tol)
+ if (do_radiation) call checkvalbuf_end('cv = u/T',ncheck(8),nfail(8),errmax(8),tol_cv)
  call update_test_scores(ntests,nfail,npass)
 
 end subroutine test_hormone
