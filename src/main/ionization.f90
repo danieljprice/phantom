@@ -25,10 +25,10 @@ module ionization_mod
  real, private                            :: frec,tanh_c,dtanh_c,Trot,Tvib,sigrot,sigvib
  real, parameter, private                 :: sigm_edge = 1.43713233658279d0, &
                                              dlog=1.e-4
- real, private :: tanh_edge
+ real, private :: tanh_edge,c1_tanh,c2_tanh,c3_tanh,c4_tanh
 
  public:: cvmol
- private::rapid_tanh,rapid_dtanh,rapid_sigm,get_cveff,imurec1
+ private::rapid_tanh,rapid_dtanh,rapid_xion,rapid_sigm,get_cveff,imurec1
 
 contains
 
@@ -71,6 +71,28 @@ elemental function rapid_dtanh(x)
  endif
 
 end function rapid_dtanh
+
+!-----------------------------------------------------------------------
+!+
+!  Rapid 0.5*(tanh(x)+1) avoiding cancellation for x < 0 near -tanh_edge
+!+
+!-----------------------------------------------------------------------
+elemental function rapid_xion(x)
+ real, intent(in) :: x
+ real :: b,u,x2,rapid_xion
+
+ if (x <= -tanh_edge) then
+    rapid_xion = -0.5*tanh_c/x
+ elseif (x < -3.) then
+    u = x + tanh_edge
+    x2 = x*x
+    b = 15.*((x2+28.)*x2+63.)
+    rapid_xion = 0.5*u*((((u+c4_tanh)*u+c3_tanh)*u+c2_tanh)*u+c1_tanh)/b
+ else
+    rapid_xion = 0.5*(rapid_tanh(x)+1.)
+ endif
+
+end function rapid_xion
 
 !-----------------------------------------------------------------------
 !+
@@ -148,6 +170,10 @@ subroutine ionization_setup
  tanh_c = x*(1.-((x*x+105.)*x*x+945.)*x/(((x*x+28.)*x*x+63.)*15.))
  dtanh_c= x*x*((((x*x-21.)*x*x+420.)*x*x-6615.)*x*x+59535.)&
                / (15.*((x*x+28.)*x*x+63.)**2)
+ c1_tanh = (((5.*(-x) + 60.)*(-x) + 315.)*(-x) + 840.)*(-x) + 945.
+ c2_tanh = ((10.*(-x) + 90.)*(-x) + 315.)*(-x) + 420.
+ c3_tanh = (10.*(-x) + 60.)*(-x) + 105.
+ c4_tanh = 5.*(-x) + 15.
 
  ! Parameters for molecular hydrogen specific heat capacity
  Trot = log(130.)  ! Rotation temperature
@@ -216,7 +242,7 @@ subroutine get_xion(logd,T,Y,xion,dxion)
  width(1:4) = Ttra(1:4)*crec(1:4)*(1.+drec(1:4)*logQ)
  arg  (1:4) = (logT-Ttra(1:4))/width(1:4)
 
- xion(1:4) = 0.5*(rapid_tanh(arg(1:4))+1.)
+ xion(1:4) = rapid_xion(arg(1:4))
 
  if (present(dxion)) then
     dxion(1:4) = ( width(1:4)*(1.+2.*brec(1:4)) &
