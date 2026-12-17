@@ -248,7 +248,7 @@ subroutine get_xion(logd,T,Y,xion,dxion)
     dxion(1:4) = ( width(1:4)*(1.+2.*brec(1:4)) &
                  + 2.*crec(1:4)*(logT-Ttra(1:4))&
                    *(brec(1:4)*(1.+drec(1:4)*logQ)+drec(1:4)*Ttra(1:4)) )&
-                / (2.*T*width(1:4)*width(1:4)) * rapid_dtanh(arg(1:4))
+                / (2.*log(10.)*T*width(1:4)*width(1:4)) * rapid_dtanh(arg(1:4))
  endif
 
  if (any(xion<0)) then
