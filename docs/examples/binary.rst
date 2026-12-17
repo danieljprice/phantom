@@ -113,6 +113,21 @@ have a look at the outputs with splash
 
    splash sim_0*
 
+add a wind to either star
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A sink particle star can emit a wind (see :doc:`wind` for details). Add its mass loss rate to the .setup file,
+e.g. ``mdot1 = 1e-7 msun/yr``, and rerun phantomsetup to write the other wind options of that star
+(two of ``lum1``, ``Teff1`` and ``Rstar1``, then ``vwind1``, ``Rinj1``, ``Twind1``, ``alpha1``, ``veq1``, pulsation and jets) and the
+particle mass of the wind, ``particle_mass`` (used if no star is made of gas particles). ``SETUP=wind`` sets up the same stars,
+with presets for stars with winds::
+
+   # options for star 1
+              iprofile1 =           0    ! 0=Sink,1=Unif,2=Poly,3=Dens,4=KEPL,5=MESA,6=Pie
+                  hacc1 =         0.2    ! accretion radius for sink (=0.0 for softened potential)
+                  mdot1 = 1e-7 msun/yr   ! wind mass loss rate (e.g. 1e-7 msun/yr, 0=no wind)
+                 vwind1 =     10 km/s    ! wind velocity (e.g. 10 km/s, 0=trans-sonic)
+
 
 Two polytropes in orbit
 ------------------------

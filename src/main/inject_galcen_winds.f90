@@ -15,6 +15,7 @@ module inject
 !
 ! :Runtime parameters:
 !   - datafile       : *name of data file for wind injection*
+!   - iwind_shells   : *inject winds randomly (0) or as shells from the wind solution (1)*
 !   - outer_boundary : *kill gas particles outside this radius*
 !
 ! :Dependencies: dim, eos, infile_utils, io, part, partinject, physcon,
@@ -30,6 +31,13 @@ module inject
 
  real :: outer_boundary = 20.
  character(len=120) :: datafile = 'winddata.txt'
+ ! how winds are injected: randomly on a sphere around each star (0), or as
+ ! shells of particles from the 1D wind solution of each star (1, ptmass_wind)
+ integer :: iwind_shells = 0
+ ! stars above this mass (in Msun), i.e. the central black hole, have no wind
+ real, parameter :: Mcut_msun = 1000.
+ ! temperature of the injected wind (K)
+ real, parameter :: temp_inject = 1.e4
 
  ! enumerated type for wind properties
  integer, parameter :: n_wind_prop = 2
@@ -45,17 +53,63 @@ module inject
 contains
 !-----------------------------------------------------------------------
 !+
-!  Initialize global variables or arrays needed for injection routine
+!  Initialize global variables or arrays needed for injection routine.
+!  For winds injected as shells, the wind of each star is set on its
+!  sink particle, so that the winds are injected by ptmass_wind
 !+
 !-----------------------------------------------------------------------
 subroutine init_inject(ierr)
+ use part,    only:xyzmh_ptmass,imloss,ivwind,iTwind,iTeff,iReff,ihacc
+ use physcon, only:solarm,years,km,seconds
+ use units,   only:umass,udist,utime
+ use io,      only:error
  integer, intent(out) :: ierr
- !
- ! return without error
- !
+ integer :: i,nskip
+
  ierr = 0
+ nskip = get_nskip(xyzmh_ptmass,nptmass)
+ if (iwind_shells /= 1) then
+    ! random injection: the stars must not also emit shells (e.g. after
+    ! restarting from a dump written with iwind_shells = 1)
+    xyzmh_ptmass(imloss,nskip+1:nptmass) = 0.
+    return
+ endif
+
+ ! the wind of each star is taken from the wind data file
+ if (all(wind(i_Mdot,1:nptmass-nskip) <= 0.)) then
+    call error('init_inject','no winds read from '//trim(datafile)//': cannot set the winds of the stars')
+    ierr = 1
+    return
+ endif
+ do i=nskip+1,nptmass
+    xyzmh_ptmass(imloss,i) = wind(i_Mdot,i-nskip)*(solarm/umass)*(utime/years)
+    xyzmh_ptmass(ivwind,i) = wind(i_vel,i-nskip)*(km/udist)*(utime/seconds)
+    xyzmh_ptmass(iTwind,i) = temp_inject
+    xyzmh_ptmass(iTeff,i)  = temp_inject
+    xyzmh_ptmass(iReff,i)  = 1.0001*xyzmh_ptmass(ihacc,i)
+ enddo
 
 end subroutine init_inject
+
+!-----------------------------------------------------------------------
+!+
+!  number of stars with no wind (the central black hole): the stars
+!  are ordered by mass, so these are the first sink particles
+!+
+!-----------------------------------------------------------------------
+integer function get_nskip(xyzmh_ptmass,nptmass) result(nskip)
+ use physcon, only:solarm
+ use units,   only:umass
+ real,    intent(in) :: xyzmh_ptmass(:,:)
+ integer, intent(in) :: nptmass
+
+ nskip = 0
+ do while(nskip < nptmass)
+    if (xyzmh_ptmass(4,nskip+1) <= Mcut_msun*(solarm/umass)) exit
+    nskip = nskip + 1
+ enddo
+
+end function get_nskip
 
 !-----------------------------------------------------------------------
 !+
@@ -78,10 +132,10 @@ subroutine inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,
  integer, intent(inout) :: npart, npart_old
  integer, intent(inout) :: npartoftype(:)
  real,    intent(out)   :: dtinject
- real :: r2,Mcut,Mdot_fac,vel_fac,Minject,Mdot_code,tlast
+ real :: r2,Mdot_fac,vel_fac,Minject,Mdot_code,tlast
  real :: xyzi(3),vxyz(3),xyz_star(3),vxyz_star(3),dir(3)
  real :: rr,phi,theta,cosphi,sinphi,costheta,sintheta
- real :: deltat,h,u,vinject,temp_inject,uu_inject,gam1
+ real :: deltat,h,u,vinject,uu_inject,gam1
  integer :: i,j,k,nskip,i_part,ninject
 !
 ! kill particles outside some outer radius
@@ -95,11 +149,11 @@ subroutine inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,
  enddo
  !$omp end parallel do
 
- Mcut = 1000.*(solarm/umass)
- nskip = 1
- do while(xyzmh_ptmass(4,nskip) > Mcut)
-    nskip = nskip + 1
- enddo
+ dtinject = huge(dtinject)
+ ! winds injected as shells by ptmass_wind
+ if (iwind_shells == 1) return
+
+ nskip = get_nskip(xyzmh_ptmass,nptmass)
  if (iverbose >= 2) print*,' skipping ',nskip,' point masses'
 !
 ! convert mass loss rate from Msun/yr to code units
@@ -133,7 +187,6 @@ subroutine inject_particles(time,dtlast,xyzh,vxyzu,rho,xyzmh_ptmass,vxyz_ptmass,
     first_iteration = .false.
  endif
 
- temp_inject = 1.e4
  gam1 = gamma - 1.
  if (gam1 <= 0) call fatal('inject','require gamma > 1 for wind injection')
 !
@@ -241,6 +294,7 @@ subroutine write_options_inject(iunit)
 
  call write_inopt(trim(datafile),'datafile','name of data file for wind injection',iunit)
  call write_inopt(outer_boundary,'outer_boundary','kill gas particles outside this radius',iunit)
+ call write_inopt(iwind_shells,'iwind_shells','inject winds randomly (0) or as shells from the wind solution (1)',iunit)
 
 end subroutine write_options_inject
 
@@ -257,6 +311,7 @@ subroutine read_options_inject(db,nerr)
  integer :: nstars,ierr
 
  call read_inopt(outer_boundary,'outer_boundary',db,errcount=nerr,default=outer_boundary)
+ call read_inopt(iwind_shells,'iwind_shells',db,errcount=nerr,min=0,max=1,default=0)
  call read_inopt(datafile,'datafile',db,ierr,errcount=nerr)
  if (ierr == 0) then
     call read_wind_data(datafile,nstars)

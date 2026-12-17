@@ -39,6 +39,8 @@ subroutine test_eos(ntests,npass)
  use eos_gasradrec, only:irecomb
  use testeos_stratified, only:test_eos_stratified
  use test_eos_stam, only:run_test_stam
+ use dim,           only:gr
+ use eos,           only:eos_works_with_gr
  integer, intent(inout) :: ntests,npass
 
  if (id==master) write(*,"(/,a,/)") '--> TESTING EQUATION OF STATE MODULE'
@@ -56,12 +58,16 @@ subroutine test_eos(ntests,npass)
  !  call test_helmholtz(ntests, npass)
  call test_idealplusrad(ntests, npass)
 
- do irecomb = 0,3
-    call test_hormone(ntests,npass)
- enddo
+ ! skip tests of equations of state that cannot be used with GR
+ if (.not.gr .or. eos_works_with_gr(20)) then
+    do irecomb = 0,3
+       call test_hormone(ntests,npass)
+       call test_cs_is_dpdrho(ntests,npass,20)
+    enddo
+ endif
 
- call test_eos_stratified(ntests,npass)
- call run_test_stam(ntests,npass)
+ if (.not.gr .or. eos_works_with_gr(7)) call test_eos_stratified(ntests,npass)
+ if (.not.gr .or. eos_works_with_gr(24)) call run_test_stam(ntests,npass)
 
  if (id==master) write(*,"(/,a)") '<-- EQUATION OF STATE TEST COMPLETE'
 
@@ -75,10 +81,10 @@ end subroutine test_eos
 subroutine test_all(ntests, npass)
  use eos,       only:maxeos,init_eos,isink,polyk,polyk2,qfacdisc,&
                      ierr_file_not_found,ierr_option_conflict,&
-                     eos_is_not_implemented,eos_works_with_radiation
+                     eos_is_not_implemented,eos_works_with_radiation,eos_works_with_gr
  use io,        only:id,master
  use testutils, only:checkval,update_test_scores
- use dim,       only:do_radiation
+ use dim,       only:do_radiation,gr
  use part,      only:xyzmh_ptmass,vxyz_ptmass,nptmass
  integer, intent(inout) :: ntests,npass
  integer :: nfailed(1)
@@ -109,6 +115,7 @@ subroutine test_all(ntests, npass)
     ! skip equations of state that are not implemented
     if (eos_is_not_implemented(ieos)) cycle
     if (ieos==24) cycle ! skip Stamatellos/Lombardi -tested separately
+    if (gr .and. .not.eos_works_with_gr(ieos)) cycle
     if (id==master) write(*,"(/,a,i2)") '--> testing equation of state ',ieos
     call init_eos(ieos,ierr)
     correct_answer = 0
@@ -129,6 +136,10 @@ subroutine test_all(ntests, npass)
     !--check pressure is a continuous function
     !
     call test_p_is_continuous(ntests,npass,ieos)
+    !
+    !--check sound speed is consistent with the pressure
+    !
+    if (.not.gr) call test_cs_is_dpdrho(ntests,npass,ieos)
  enddo
 
 end subroutine test_all
@@ -379,6 +390,8 @@ subroutine test_hormone(ntests, npass)
  tol = 2.e-14
  tol_cv = 3.e-14
  tempi = -1.
+ mu2 = 0.
+ gamma_eff = 0.
  nfail = 0; ncheck = 0; errmax = 0.
  call init_eos(ieos,ierr)
  do i=1,npts
@@ -397,7 +410,7 @@ subroutine test_hormone(ntests, npass)
        call equationofstate(ieos,ponrhoi,csound,rhocodei,0.,0.,0.,tempi,eni_code,&
                             mu_local=mu2,Xlocal=X,Zlocal=Z,gamma_local=gamma_eff)  ! mu and gamma_eff are outputs
        pres2 = ponrhoi * rhocodei * unit_pressure
-       cv2 = get_cv(20,rhocodei,eni_code,dum,X,Z)
+       cv2 = get_cv(20,rhocodei,eni_code,mu,X,Z)
        cv3 = eni_code/tempi
        call checkvalbuf(mu2,mu,tol,'mu from rho, u',nfail(1),ncheck(1),errmax(1),use_rel_tol)
        call checkvalbuf(tempi,Tgrid(j),tol,'T from rho, u',nfail(2),ncheck(2),errmax(2),use_rel_tol)
@@ -418,8 +431,8 @@ subroutine test_hormone(ntests, npass)
  call checkvalbuf_end('mu from rho, P',ncheck(4),nfail(4),errmax(4),tol)
  call checkvalbuf_end('T from rho, P',ncheck(5),nfail(5),errmax(5),tol)
  call checkvalbuf_end('u from rho, P',ncheck(6),nfail(6),errmax(6),tol)
- call checkvalbuf_end('cv from rho, u',ncheck(7),nfail(7),errmax(7),tol)
- if (do_radiation) call checkvalbuf_end('cv = u/T',ncheck(8),nfail(8),errmax(8),tol_cv)
+ call checkvalbuf_end('cv from rho, u',ncheck(7),nfail(7),errmax(7),tol_cv)
+ if (do_radiation) call checkvalbuf_end('cv = u/T',ncheck(8),nfail(8),errmax(8),tol)
  call update_test_scores(ntests,nfail,npass)
 
 end subroutine test_hormone
@@ -459,11 +472,105 @@ end subroutine get_rhoT_grid
 
 !----------------------------------------------------------------------------
 !+
+!  test that the sound speed returned by the equation of state is the
+!  adiabatic sound speed implied by the pressure, using central differences.
+!  For an equation of state P(rho,u), along an adiabat du = P/rho^2 drho, so
+!
+!    cs^2 = (dP/drho)_u + P/rho^2 (dP/du)_rho
+!
+!  which holds whether or not the equation of state is thermodynamically
+!  consistent. For isothermal or barotropic equations of state cs^2 = dP/drho
+!+
+!----------------------------------------------------------------------------
+subroutine test_cs_is_dpdrho(ntests,npass,ieos)
+ use eos,       only:eos_requires_isothermal,get_u_from_rhoT,gmw
+ use testutils, only:checkvalbuf,checkvalbuf_end,update_test_scores
+ use units,     only:unit_density
+ integer, intent(inout) :: ntests,npass
+ integer, intent(in)    :: ieos
+ real,    parameter :: rho_cgs(3) = (/1.e-12,1.e-9,1.e-6/), temp(4) = (/1.e3,1.e4,1.e5,1.e6/)
+ real,    parameter :: eps = 1.e-4
+ integer :: i,j,nfailed(1),ncheck
+ real    :: rhoi,ui,p0,cs,pp,pm,cs_dummy,dpdrho,dpdu,cs2_fd,errmax,tol,tmin
+ logical :: isothermal
+
+ tol  = 1.e-6
+ tmin = 0.
+ select case(ieos)
+ case(4)
+    return  ! isothermal eos for GR, where cs is defined relativistically
+ case(11)
+    return  ! P = 0, with cs set to sqrt(polyk)
+ case(15,16)
+    return  ! Helmholtz and Shen tables do not cover these densities
+ case(10)
+    tol  = 1.e-2  ! Gamma_1 is tabulated, so only approximately consistent with P
+    tmin = 1.e4   ! below the MESA tables at these densities
+ case(20)
+    tol  = 1.e-5  ! sound speed is itself computed by one-sided differences
+ case(23)
+    tmin = 1.e4   ! Tillotson imposes a minimum sound speed in cold, expanded states
+ end select
+
+ isothermal = eos_requires_isothermal(ieos)
+ nfailed = 0
+ ncheck  = 0
+ errmax  = 0.
+ do i=1,size(rho_cgs)
+    do j=1,size(temp)
+       if (temp(j) < tmin) cycle
+       rhoi = rho_cgs(i)/unit_density
+       ui   = get_u_from_rhoT(rhoi,temp(j),gmw,ieos)
+       call get_p_and_cs(ieos,isothermal,rhoi,ui,temp(j),p0,cs)
+       call get_p_and_cs(ieos,isothermal,rhoi*(1.+eps),ui,temp(j),pp,cs_dummy)
+       call get_p_and_cs(ieos,isothermal,rhoi*(1.-eps),ui,temp(j),pm,cs_dummy)
+       dpdrho = (pp - pm)/(2.*eps*rhoi)
+       cs2_fd = dpdrho
+       if (.not.isothermal) then
+          call get_p_and_cs(ieos,isothermal,rhoi,ui*(1.+eps),temp(j),pp,cs_dummy)
+          call get_p_and_cs(ieos,isothermal,rhoi,ui*(1.-eps),temp(j),pm,cs_dummy)
+          dpdu   = (pp - pm)/(2.*eps*ui)
+          cs2_fd = cs2_fd + p0/rhoi**2*dpdu
+       endif
+       call checkvalbuf(cs**2,cs2_fd,tol,'cs^2 = dP/drho',nfailed(1),ncheck,errmax)
+    enddo
+ enddo
+ call checkvalbuf_end('cs^2 = dP/drho',ncheck,nfailed(1),errmax,tol)
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_cs_is_dpdrho
+
+!----------------------------------------------------------------------------
+!+
+!  pressure and sound speed from density and specific internal energy,
+!  at a fixed position, starting the temperature iteration (if any) at tguess
+!+
+!----------------------------------------------------------------------------
+subroutine get_p_and_cs(ieos,isothermal,rhoi,ui,tguess,presi,spsoundi)
+ use eos, only:equationofstate
+ integer, intent(in)  :: ieos
+ logical, intent(in)  :: isothermal
+ real,    intent(in)  :: rhoi,ui,tguess
+ real,    intent(out) :: presi,spsoundi
+ real :: ponrhoi,tempi
+
+ tempi = tguess
+ if (isothermal) then
+    call equationofstate(ieos,ponrhoi,spsoundi,rhoi,3.,2.,1.,tempi)
+ else
+    call equationofstate(ieos,ponrhoi,spsoundi,rhoi,3.,2.,1.,tempi,ui)
+ endif
+ presi = ponrhoi*rhoi
+
+end subroutine get_p_and_cs
+
+!----------------------------------------------------------------------------
+!+
 !  test piecewise barotropic eos has continuous pressure over density range
 !+
 !----------------------------------------------------------------------------
 subroutine test_p_is_continuous(ntests, npass,ieos)
- use eos,            only:equationofstate,eos_requires_isothermal
+ use eos,            only:equationofstate,eos_requires_isothermal,rho_branch_cgs
  use eos_barotropic, only:rhocrit1cgs
  use eos_helmholtz,  only:eos_helmholtz_get_minrho
  use eos_tillotson,  only:rho_0,u_iv
@@ -473,9 +580,10 @@ subroutine test_p_is_continuous(ntests, npass,ieos)
  integer, intent(inout) :: ntests,npass
  integer, intent(in)    :: ieos
  integer :: nfailed(2),ncheck(2)
- integer :: i,maxpts,ierrmax,itest
+ integer :: i,maxpts,ierrmax,itest,nskipped
  real    :: rhoi,eni,xi,yi,zi,tempi,ponrhoi,spsoundi,ponrhoprev,spsoundprev
- real    :: errmax,rho_test
+ real    :: errmax,rho_test,rhoprev
+ logical :: same_phase
  character(len=3) :: var
 
  call barrier_mpi
@@ -507,6 +615,7 @@ subroutine test_p_is_continuous(ntests, npass,ieos)
  over_tests: do itest=1,2
     nfailed = 0
     ncheck  = 0
+    nskipped = 0
     ! first test, fix u and vary rho
     var = 'rho'
     ! second test, fix rho and vary u
@@ -529,13 +638,25 @@ subroutine test_p_is_continuous(ntests, npass,ieos)
           call equationofstate(ieos,ponrhoi,spsoundi,rhoi,xi,yi,zi,tempi,eni)
        endif
        !if (ieos==23 .and. itest==2) write(1,*) rhoi*unit_density,eni*unit_ergg,ponrhoi*rhoi*unit_pressure,spsoundi*unit_velocity
-       if (i > 1) call checkvalbuf(ponrhoi,ponrhoprev,1.e-2,'p/rho continuous with '//trim(var),nfailed(1),ncheck(1),errmax)
+       if (i > 1) then
+          same_phase = .true.
+          ! The two-phase EOS has an intentional jump at rho_branch_cgs.
+          ! Check continuity within each phase, not across that switch.
+          if (ieos==26) same_phase = (rhoi*unit_density < rho_branch_cgs) .eqv. &
+                                    (rhoprev*unit_density < rho_branch_cgs)
+          if (same_phase) then
+             call checkvalbuf(ponrhoi,ponrhoprev,1.e-2,'p/rho continuous with '//trim(var),nfailed(1),ncheck(1),errmax)
+          else
+             nskipped = nskipped + 1
+          endif
+       endif
        !if (i > 1) call checkvalbuf(spsoundi,spsoundprev,1.e-2,'cs is continuous',nfailed(2),ncheck(2),errmax)
        ponrhoprev = ponrhoi
        spsoundprev = spsoundi
+       rhoprev = rhoi
     enddo
     ierrmax = 0
-    call checkvalbuf_end('p/rho continuous with '//trim(var),ncheck(1),nfailed(1),ierrmax,0,maxpts-1)
+    call checkvalbuf_end('p/rho continuous with '//trim(var),ncheck(1),nfailed(1),ierrmax,0,maxpts-1-nskipped)
     ! score each sub-test here, as nfailed is reset at the start of each pass
     call update_test_scores(ntests,nfailed(1:1),npass)
  enddo over_tests

@@ -69,7 +69,7 @@ program multirun
     print*,'        tmax = ',tmax
     print*,'       dtmax = ',dtmax
 
-    call formatreal(xmach,machstring)
+    machstring = formatreal(xmach)
     idot = index(infile,'.in')
     if (idot==0) idot = len_trim(infile)
 

@@ -80,7 +80,7 @@ subroutine write_header(icall,infile,evfile,logfile,dumpfile,ntot)
  use part,             only:hfact,massoftype,mhd,gravity,periodic,massoftype,npartoftypetot,&
                             labeltype,maxtypes,igas
  use mpiutils,         only:reduceall_mpi
- use eos,              only:eosinfo
+ use eos,              only:eosinfo,eos_is_non_ideal
  use cooling,          only:cooling_in_step,Tfloor,ufloor
  use readwrite_infile, only:write_infile
  use physcon,          only:pi,pc
@@ -189,7 +189,9 @@ subroutine write_header(icall,infile,evfile,logfile,dumpfile,ntot)
     else
        write(iprint,"(1x,a)") 'Cooling is OFF'
     endif
-    if (ufloor > 0.) then
+    if (ufloor > 0. .and. eos_is_non_ideal(ieos)) then
+       write(iprint,"(a,es10.3,a)") ' WARNING! Imposing temperature floor of = ',Tfloor,' K'
+    elseif (ufloor > 0.) then
        write(iprint,"(3(a,es10.3),a)") ' WARNING! Imposing temperature floor of = ',Tfloor,' K = ', &
        ufloor*unit_ergg,' erg/g = ',ufloor,' code units'
     endif
