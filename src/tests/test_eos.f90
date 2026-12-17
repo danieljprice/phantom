@@ -387,7 +387,7 @@ subroutine test_hormone(ntests, npass)
 
  ! Testing
  dum = 0.
- tol = 3.e-14
+ tol = 2.e-14
  tempi = -1.
  mu2 = 0.
  gamma_eff = 0.
