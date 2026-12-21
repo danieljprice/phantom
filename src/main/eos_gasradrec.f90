@@ -44,7 +44,7 @@ subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,d
  real,    intent(in),  optional :: xi
  logical, intent(in),  optional :: do_radiation
  real,    intent(out), optional :: cveff_out
- real                :: corr,erec,derecdT,Tdot,logd,dt,Tguess,cveff,dcveffdlnT,cs2
+ real                :: corr,erec,derecdT,Tdot,logd,dt,Tguess,cveff,dcveffdlnT,cs2,resid,dedT
  logical             :: do_radiation_local
  integer, parameter  :: nmax = 500
  integer n
@@ -62,11 +62,13 @@ subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,d
        T = 0.9*T; Tdot=0.;cycle
     endif
     if (do_radiation_local) then
-       corr = (eint-d*(Rg*cveff*T+erec)) &
-              / ( -d*(Rg*(cveff+dcveffdlnT)+derecdT) )
+       resid = eint-d*(Rg*cveff*T+erec)
+       dedT  = -d*(Rg*(cveff+dcveffdlnT)+derecdT)
+       corr = resid/dedT
     else
-       corr = (eint-(radconst*T**3+Rg*d*cveff)*T-d*erec) &
-              / ( -4.*radconst*T**3-d*(Rg*(cveff+dcveffdlnT)+derecdT) )
+       resid = eint-(radconst*T**3+Rg*d*cveff)*T-d*erec
+       dedT  = -4.*radconst*T**3-d*(Rg*(cveff+dcveffdlnT)+derecdT)
+       corr = resid/dedT
     endif
     if (-corr > 10.*T) then  ! do not let temperature guess increase by more than a factor of 1000
        T = 10.*T
@@ -80,6 +82,7 @@ subroutine equationofstate_gasradrec(d,eint,T,imu,X,Y,p,cf,gamma_eff,cveff_out,d
        dt = 1.
     endif
     if (abs(corr)<max(eoserr*T,eoserr)) exit
+    if (abs(resid)<=4.*spacing(eint)) exit
     if (n>50) dt=0.5
     if (n>100) dt=0.25
  enddo
