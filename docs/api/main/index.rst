@@ -14,6 +14,7 @@ main
    eos_helmholtz
    eos_idealplusrad
    eos_mesa
+   eos_potekhin
    eos_shen
    extern_Bfield
    extern_binary

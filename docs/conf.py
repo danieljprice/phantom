@@ -248,6 +248,7 @@ fortran_src = [
  '../src/main/eos_helmholtz.f90',
  '../src/main/eos_idealplusrad.f90',
  '../src/main/eos_mesa.f90',
+ '../src/main/eos_potekhin.f90',
  #'../src/main/eos_shen.f90',
  '../src/main/extern_Bfield.f90',
  '../src/main/extern_binary.f90',
