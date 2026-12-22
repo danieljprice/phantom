@@ -14,7 +14,7 @@ module testvelfieldturb
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: io, part, random, testutils, velfield_turb
+! :Dependencies: io, part, random, table_utils, testutils, velfield_turb
 !
  use testutils, only:checkval,update_test_scores
  use io,        only:id,master
@@ -57,6 +57,7 @@ subroutine test_velfield_turb(ntests,npass)
  nside = 4*kmax_turb + 1
  call set_grid_nodes(nside,npart,xyzh)
 
+ call test_interpolation(ntests,npass)
  call test_directsum(ntests,npass)
  call test_helmholtz(ntests,npass,nside)
  call test_seed(ntests,npass)
@@ -70,6 +71,39 @@ subroutine test_velfield_turb(ntests,npass)
  if (id==master) write(*,"(/,a)") '<-- TURBULENT VELOCITY FIELD TEST COMPLETE'
 
 end subroutine test_velfield_turb
+
+!-----------------------------------------------------------------------
+!+
+!  check that trilinear interpolation is exact for a trilinear function,
+!  for both real*4 and real*8 grids
+!+
+!-----------------------------------------------------------------------
+subroutine test_interpolation(ntests,npass)
+ use table_utils, only:interp_trilinear
+ integer, intent(inout) :: ntests,npass
+ real(kind=4) :: grid4(3,4,5)
+ real(kind=8) :: grid8(3,4,5)
+ real    :: val,x,y,z
+ integer :: i,j,k,ndiff(2)
+
+ if (id==master) write(*,"(/,a)") '--> checking trilinear interpolation'
+ do k=1,5
+    do j=1,4
+       do i=1,3
+          grid8(i,j,k) = 1. + 2.*i - 3.*j + 0.5*k + i*j*k
+       enddo
+    enddo
+ enddo
+ grid4 = real(grid8,kind=4)
+ x = 2.25
+ y = 3.5
+ z = 1.75
+ val = 1. + 2.*x - 3.*y + 0.5*z + x*y*z
+ call checkval(interp_trilinear(grid4,2,3,1,0.25,0.5,0.75),val,1.e-5,ndiff(1),'real*4 grid')
+ call checkval(interp_trilinear(grid8,2,3,1,0.25,0.5,0.75),val,100.*epsilon(1.),ndiff(2),'real*8 grid')
+ call update_test_scores(ntests,ndiff,npass)
+
+end subroutine test_interpolation
 
 !-----------------------------------------------------------------------
 !+

@@ -20,8 +20,8 @@ module velfield_turb
 ! n=4 gives a Burgers spectrum, n=11/3 a Kolmogorov spectrum.
 ! Modes are projected with the Helmholtz mixture parameter beta
 ! (1: purely solenoidal, 0: purely compressive, 0.5: natural mixture).
-! The field is computed on the central half of a grid, then interpolated
-! to the particles.
+! The field is computed on a periodic grid by fast Fourier transform, then
+! interpolated to the particles from the central half of the grid.
 !
 ! :References: Federrath et al. (2010), A&A 512, A81
 !
@@ -34,7 +34,7 @@ module velfield_turb
 !   - kmin_turb  : *smallest mode sampled, in units of the cloud size (k=1: one wavelength)*
 !   - seed_turb  : *random seed for the turbulent velocity field*
 !
-! :Dependencies: infile_utils, random
+! :Dependencies: infile_utils, random, table_utils, utils_dft
 !
  implicit none
 
@@ -80,15 +80,19 @@ subroutine set_velfield_turb(npart,xyzh,vxyzu,rmax,ierr)
  ! modes in units of the box (side 4*rmax) from modes in units of the cloud (side 2*rmax)
  kmin_box = 2*kmin_turb
  kmax_box = 2*kmax_turb
- ! four grid points per wavelength at kmax_box, only the central cube is computed
- ngrid = max(16,4*kmax_box)
+ ! at least four grid points per wavelength at kmax_box, only the central cube is kept.
+ ! Use a power of two so the Fourier transform is fast
+ ngrid = 16
+ do while (ngrid < 4*kmax_box)
+    ngrid = 2*ngrid
+ enddo
  nsub  = ngrid/2 + 1
  dx    = 4.*rmax/ngrid
  write(*,"(1x,a,4(i0,a))") 'Generating turbulent velocity field: k = ',kmin_turb,'-',kmax_turb, &
        ' (cloud units), ',kmin_box,'-',kmax_box,' (box units)'
 
  allocate(vhat(3,-kmax_box:kmax_box,-kmax_box:kmax_box,-kmax_box:kmax_box))
- allocate(vgrid(3,nsub,nsub,nsub))
+ allocate(vgrid(nsub,nsub,nsub,3))
 
  call get_fourier_modes(kmin_box,kmax_box,index_turb,beta_turb,seed_turb,vhat)
  call fourier_to_grid(kmax_box,ngrid,nsub,vhat,vgrid)
@@ -152,107 +156,60 @@ end subroutine get_fourier_modes
 
 !-----------------------------------------------------------------------
 !+
-!  evaluate v(x) = Re sum_k vhat_k exp(2 pi i k.x/L) on the first
-!  nsub^3 points of a periodic grid of ngrid^3 points, as three
-!  successive one-dimensional sums
+!  evaluate v(x) = Re sum_k vhat_k exp(2 pi i k.x/L) on a periodic grid
+!  of ngrid^3 points by discrete Fourier transform, one component at a
+!  time, keeping only the first nsub^3 points
 !+
 !-----------------------------------------------------------------------
 subroutine fourier_to_grid(kmax,ngrid,nsub,vhat,vgrid)
+ use utils_dft, only:dft_3d
  integer, intent(in)  :: kmax,ngrid,nsub
  complex, intent(in)  :: vhat(3,-kmax:kmax,-kmax:kmax,-kmax:kmax)
- real,    intent(out) :: vgrid(3,nsub,nsub,nsub)
- complex, allocatable :: phase(:,:),fz(:,:,:,:),fyz(:,:,:,:)
- complex :: sumv(3)
- real    :: twopi
- integer :: kx,ky,kz,ix,iy,iz,kmax2
+ real,    intent(out) :: vgrid(nsub,nsub,nsub,3)
+ complex, allocatable :: work(:,:,:)
+ integer :: j,kx,ky,kz,ix,iy,iz
 
- twopi = 8.*atan(1.)
- kmax2 = kmax*kmax
- allocate(phase(-kmax:kmax,nsub))
- do ix=1,nsub
-    do kx=-kmax,kmax
-       phase(kx,ix) = exp(cmplx(0.,twopi*kx*(ix-1)/real(ngrid),kind=kind(phase)))
-    enddo
- enddo
-
- ! sum over kz
- allocate(fz(3,-kmax:kmax,-kmax:kmax,nsub))
- !$omp parallel do default(none) shared(kmax,kmax2,nsub,vhat,phase,fz) private(iz,ky,kx,kz,sumv)
- do iz=1,nsub
-    do ky=-kmax,kmax
-       do kx=-kmax,kmax
-          sumv = (0.,0.)
-          if (kx*kx + ky*ky <= kmax2) then
-             do kz=-kmax,kmax
-                sumv = sumv + vhat(:,kx,ky,kz)*phase(kz,iz)
-             enddo
-          endif
-          fz(:,kx,ky,iz) = sumv
-       enddo
-    enddo
- enddo
- !$omp end parallel do
-
- ! sum over ky
- allocate(fyz(3,-kmax:kmax,nsub,nsub))
- !$omp parallel do default(none) shared(kmax,kmax2,nsub,fz,phase,fyz) private(iz,iy,kx,ky,sumv)
- do iz=1,nsub
-    do iy=1,nsub
-       do kx=-kmax,kmax
-          sumv = (0.,0.)
-          do ky=-kmax,kmax
-             if (kx*kx + ky*ky > kmax2) cycle
-             sumv = sumv + fz(:,kx,ky,iz)*phase(ky,iy)
-          enddo
-          fyz(:,kx,iy,iz) = sumv
-       enddo
-    enddo
- enddo
- !$omp end parallel do
- deallocate(fz)
-
- ! sum over kx, keeping the real part
- !$omp parallel do default(none) shared(kmax,nsub,fyz,phase,vgrid) private(iz,iy,ix,kx,sumv)
- do iz=1,nsub
-    do iy=1,nsub
-       do ix=1,nsub
-          sumv = (0.,0.)
+ allocate(work(ngrid,ngrid,ngrid))
+ do j=1,3
+    work = (0.,0.)
+    do kz=-kmax,kmax
+       iz = modulo(kz,ngrid) + 1  ! negative wavenumbers are in the upper half of the array
+       do ky=-kmax,kmax
+          iy = modulo(ky,ngrid) + 1
           do kx=-kmax,kmax
-             sumv = sumv + fyz(:,kx,iy,iz)*phase(kx,ix)
+             ix = modulo(kx,ngrid) + 1
+             work(ix,iy,iz) = vhat(j,kx,ky,kz)
           enddo
-          vgrid(:,ix,iy,iz) = real(sumv)
        enddo
     enddo
+    call dft_3d(work,1)
+    vgrid(:,:,:,j) = real(work(1:nsub,1:nsub,1:nsub))
  enddo
- !$omp end parallel do
-
- deallocate(fyz,phase)
+ deallocate(work)
 
 end subroutine fourier_to_grid
 
 !-----------------------------------------------------------------------
 !+
-!  trilinear interpolation from a grid of nsub^3 points, at position s
-!  in units of the grid spacing (grid point i is at s = i-1). Positions
-!  outside the grid take the value at the nearest edge
+!  interpolate the velocity to position s in units of the grid spacing
+!  (grid point i is at s = i-1). Positions outside the grid take the
+!  value at the nearest edge
 !+
 !-----------------------------------------------------------------------
 pure function interp_grid(vgrid,nsub,s) result(v)
+ use table_utils, only:interp_trilinear
  integer, intent(in) :: nsub
- real,    intent(in) :: vgrid(3,nsub,nsub,nsub)
+ real,    intent(in) :: vgrid(nsub,nsub,nsub,3)
  real,    intent(in) :: s(3)
  real    :: v(3),f(3)
- integer :: i0(3),i1(3)
+ integer :: i0(3),j
 
  i0 = min(max(floor(s),0),nsub-2)
  f  = min(max(s - i0,0.),1.)
  i0 = i0 + 1
- i1 = i0 + 1
-
- v = (1.-f(3))*((1.-f(2))*((1.-f(1))*vgrid(:,i0(1),i0(2),i0(3)) + f(1)*vgrid(:,i1(1),i0(2),i0(3))) &
-               +     f(2) *((1.-f(1))*vgrid(:,i0(1),i1(2),i0(3)) + f(1)*vgrid(:,i1(1),i1(2),i0(3)))) &
-   +     f(3) *((1.-f(2))*((1.-f(1))*vgrid(:,i0(1),i0(2),i1(3)) + f(1)*vgrid(:,i1(1),i0(2),i1(3))) &
-               +     f(2) *((1.-f(1))*vgrid(:,i0(1),i1(2),i1(3)) + f(1)*vgrid(:,i1(1),i1(2),i1(3))))
+ do j=1,3
+    v(j) = interp_trilinear(vgrid(:,:,:,j),i0(1),i0(2),i0(3),f(1),f(2),f(3))
+ enddo
 
 end function interp_grid
 
