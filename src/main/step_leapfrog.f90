@@ -24,9 +24,9 @@ module step_lf_global
 !
 ! :Dependencies: HIIRegion, boundary_dyn, cons2prim, cons2primsolver,
 !   cooling, cooling_radapprox, damping, deriv, dim, dynamic_dtmax, eos,
-!   extern_gr, growth, io, io_summary, metric_tools, mpiutils, options,
-!   part, porosity, ptmass, shock_capturing, substepping, timestep,
-!   timestep_ind, timing, utils_gr
+!   extern_gr, growth, io, io_summary, metric_tools, mpiutils,
+!   nuclear_burning, options, part, porosity, ptmass, shock_capturing,
+!   substepping, timestep, timestep_ind, timing, utils_gr
 !
  use dim,  only:maxp,maxvxyzu,do_radiation,ind_timesteps
  use part, only:vpred,Bpred,dustpred,ppred
@@ -124,6 +124,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
  use cons2prim,      only:cons2primall,cons2primall_sink
  use extern_gr,      only:get_grforce_all
  use cooling,        only:ufloor,cooling_in_step,Tfloor,apply_ufloor
+ use nuclear_burning,only:inuclear
  use cooling_radapprox,only:radcool_evolve_ui
  use HIIRegion,      only:iH2R,relax_u_HIIR
  use timing,         only:increment_timer,get_timings,itimer_substep,itimer_predict,itimer_correct
@@ -279,7 +280,8 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
        call substep_sph_gr(dtsph,npart,xyzh,vxyzu,dens,pxyzu,metrics)
     endif
  else
-    if (nptmass > 0 .or. iexternalforce > 0 .or. h2chemistry .or. cooling_in_step .or. idamp > 0) then
+    if (nptmass > 0 .or. iexternalforce > 0 .or. h2chemistry .or. cooling_in_step .or. idamp > 0 &
+        .or. inuclear > 0) then
        call substep(npart,ntypes,nptmass,dtsph,dtextforce,t,xyzh,vxyzu,&
                     fext,xyzmh_ptmass,vxyz_ptmass,fxyz_ptmass,fxyz_ptmass_tree,dsdt_ptmass,&
                     dptmass,fsink_old,nbinmax,ibin_wake,gtgrad, &

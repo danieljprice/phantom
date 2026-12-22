@@ -101,4 +101,10 @@ module physcon
 !
  real(kind=8), parameter :: eVtoK = 1.1604519d4                 !Degrees kelvin per eV     K/eV
 
+!
+!--Carbon dust (used by dust nucleation)
+!
+ real(kind=8), parameter :: rho_Cdust   = 2.62d0                  !Bulk density of carbon dust g/cm^3
+ real(kind=8), parameter :: a0_carbon   = 1.28d-8                 !Radius of a carbon monomer cm
+ real(kind=8), parameter :: mass_carbon = 12.d0*atomic_mass_unit  !Mass of a carbon atom     g
 end module physcon

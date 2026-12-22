@@ -18,8 +18,8 @@ module energies
 !
 ! :Dependencies: boundary_dyn, centreofmass, dim, dust, eos, eos_piecewise,
 !   externalforces, gravwaveutils, io, kernel, metric_tools, mpiutils,
-!   nicil, options, part, ptmass, radiation_implicit, subgroup, timestep,
-!   units, utils_gr, viscosity
+!   nicil, nuclear_burning, options, part, ptmass, radiation_implicit,
+!   subgroup, timestep, units, utils_gr, viscosity
 !
  use dim,   only:maxdusttypes,maxdustsmall,track_lum
  use units, only:utime
@@ -41,7 +41,7 @@ module energies
                                iev_etaa,iev_vel,iev_vhall,iev_vion,iev_n(7),iev_errE,iev_errU,iev_radits,&
                                iev_dtg,iev_ts,iev_dm(maxdusttypes),iev_momall,iev_angall,iev_maccsink(2),&
                                iev_macc,iev_eacc,iev_totlum,iev_erot(4),iev_viscrat,iev_gws(8),&
-                               iev_mass,iev_bdy(3,2)
+                               iev_mass,iev_bdy(3,2),iev_lnuc(2)
  integer,         public    :: iev_erad
  real,            public    :: erad
  integer,         parameter :: inumev  = 150  ! maximum number of quantities to be printed in .ev
@@ -97,6 +97,8 @@ subroutine compute_energies(t)
  use part,           only:luminosity
  use dust,           only:get_ts,idrag
  use radiation_implicit, only:rad_errorE,rad_errorU,its_global
+ use nuclear_burning,    only:inuclear,energ_nuclear,can_burn
+ use part,               only:xspecies
  real, intent(in) :: t
  integer :: iregime,idusttype,ierr
  real    :: ev_data_thread(4,0:inumev)
@@ -198,6 +200,7 @@ subroutine compute_energies(t)
 !$omp shared(idrag) &
 !$omp private(tsi,iregime,idusttype,was_not_accreted) &
 !$omp shared(luminosity,track_lum,apr_level) &
+!$omp shared(inuclear,xspecies,iev_lnuc) &
 !$omp reduction(+:np,npgas,np_cs_eq_0,np_e_eq_0) &
 !$omp reduction(+:xcom,ycom,zcom,mtot,xmom,ymom,zmom,angx,angy,angz,mdust,mgas) &
 !$omp reduction(+:xmomacc,ymomacc,zmomacc,angaccx,angaccy,angaccz) &
@@ -458,6 +461,15 @@ subroutine compute_energies(t)
              endif
 
              if (track_lum) call ev_data_update(ev_data_thread,iev_totlum,real(luminosity(i)))
+
+             ! nuclear luminosity, from particles with and without hydrogen
+             if (inuclear > 0 .and. allocated(xspecies) .and. can_burn(xi,yi,zi,nptmass,xyzmh_ptmass)) then
+                if (xspecies(1,i) > 1.e-6) then
+                   call ev_data_update(ev_data_thread,iev_lnuc(1),pmassi*energ_nuclear(rhoi,eos_vars(itemp,i),xspecies(:,i)))
+                else
+                   call ev_data_update(ev_data_thread,iev_lnuc(2),pmassi*energ_nuclear(rhoi,eos_vars(itemp,i),xspecies(:,i)))
+                endif
+             endif
 
              ! rms mach number
              if (spsoundi > 0.) rmsmach = rmsmach + v2i/spsoundi**2

@@ -123,9 +123,9 @@ end subroutine init_porosity
 !-----------------------------------------------------------------------
 subroutine init_filfac(npart,xyzh,vxyzu,rho)
  use options,           only:use_dustfrac
- use growth,            only:alpha_dg
+ use growth,            only:alpha_dg,Omega_k
  use part,              only:idust,igas,iamtype,iphase,get_pmass,&
-                             rhoh,dustfrac,dustprop,filfac,Omega_k
+                             rhoh,dustfrac,dustprop,filfac
  use dust,              only:get_viscmol_nu!,grainsizecgs
  use eos,               only:gamma,get_spsound
  integer, intent(in)    :: npart
@@ -446,8 +446,8 @@ end subroutine get_filfac_frag
 !+
 !-----------------------------------------------------------------------
 subroutine get_filfac_col(i,rho,mfrac,graindens,dustgasprop,filfaccol)
- use part,              only:Omega_k,dragreg
- use growth,            only:alpha_dg
+ use part,              only:dragreg
+ use growth,            only:Omega_k,alpha_dg
  use dust,              only:get_viscmol_nu
  use eos,               only:gamma
  integer, intent(in)  :: i
@@ -519,7 +519,7 @@ end subroutine get_filfac_col
 !+
 !-----------------------------------------------------------------------
 subroutine get_filfac_min(i,rho,mfrac,graindens,dustgasprop,filfacmin)
- use part,              only:Omega_k
+ use growth,            only:Omega_k
  integer, intent(in)  :: i
  real,    intent(in)  :: rho,mfrac,graindens
  real,    intent(in)  :: dustgasprop(:)
