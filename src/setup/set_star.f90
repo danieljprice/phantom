@@ -20,6 +20,7 @@ module setstar
 !   - X                   : *hydrogen mass fraction*
 !   - gamma               : *Adiabatic index*
 !   - ieos                : *1=isothermal,2=idealgas,10=MESA,12=idealplusrad,23=Tillotson*
+!   - degeneracy          : *include degenerate electrons and Coulomb interactions*
 !   - irecomb             : *Species to include in recombination (0:H2+H+He, 1:H+He, 2:He, 3:none)*
 !   - metallicity         : *metallicity*
 !   - mu                  : *mean molecular weight*
@@ -1700,6 +1701,7 @@ end subroutine read_options_stars
 !-----------------------------------------------------------------------
 subroutine write_options_stars_eos(nstars,star,label,ieos,iunit)
  use eos,          only:use_var_comp,X_in,Z_in,irecomb,gmw,gamma
+ use eos_gasradrec, only:degeneracy
  use infile_utils, only:write_inopt
  integer,          intent(in) :: nstars,ieos,iunit
  type(star_t),     intent(in) :: star(nstars)
@@ -1722,6 +1724,7 @@ subroutine write_options_stars_eos(nstars,star,label,ieos,iunit)
     if (any(need_mu(star(:)%isoftcore)) .and. (.not. use_var_comp)) call write_inopt(gmw,'mu','mean molecular weight',iunit)
  case(10,20)
     if (ieos==20) call write_inopt(irecomb,'irecomb','Species to include in recombination (0:H2+H+He, 1:H+He, 2:He, 3:none)',iunit)
+    if (ieos==20) call write_inopt(degeneracy,'degeneracy','include degenerate electrons and Coulomb interactions',iunit)
     if ( (.not. use_var_comp) .and. any(need_mu(star(:)%isoftcore))) then
        call write_inopt(X_in,'X','hydrogen mass fraction',iunit)
        call write_inopt(Z_in,'Z','metallicity',iunit)
@@ -1745,6 +1748,7 @@ end subroutine write_options_stars_eos
 !-----------------------------------------------------------------------
 subroutine read_options_stars_eos(nstars,star,label,ieos,db,nerr)
  use eos,          only:use_var_comp,X_in,Z_in,irecomb,gamma,gmw
+ use eos_gasradrec, only:degeneracy
  use infile_utils, only:inopts,read_inopt
  integer,                   intent(in)    :: nstars
  type(star_t),              intent(inout) :: star(nstars)
@@ -1771,6 +1775,7 @@ subroutine read_options_stars_eos(nstars,star,label,ieos,db,nerr)
     endif
  case(10,20)
     if (ieos==20) call read_inopt(irecomb,'irecomb',db,errcount=nerr)
+    if (ieos==20) call read_inopt(degeneracy,'degeneracy',db,default=.false.)
     ! if softening stellar core, composition is automatically determined at R/2
     if ((.not. use_var_comp) .and. any(need_mu(star(:)%isoftcore))) then
        call read_inopt(X_in,'X',db,min=0.,max=1.,errcount=nerr)

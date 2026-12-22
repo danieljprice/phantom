@@ -316,13 +316,14 @@ end subroutine calculate_angmom
 !+
 !-----------------------------------------------------------------------
 subroutine test_combinations_all(ntests,npass)
- use eos, only:ieos
+ use eos, only:ieos,init_eos
  integer, intent(inout) :: ntests,npass
- integer, parameter     :: eos_to_test(2) = (/2,12/)
- integer                :: i
+ integer, parameter     :: eos_to_test(3) = (/2,12,20/)
+ integer                :: i,ierr
 
  do i = 1,size(eos_to_test)
     ieos = eos_to_test(i)
+    call init_eos(ieos,ierr)
     call test_combinations(ntests,npass)
  enddo
 
@@ -565,9 +566,11 @@ subroutine test_cons2prim_i(x,v,dens,u,p,ncheck,nfail,errmax,tol)
     nfailprev = nfail
     temp = 1.e7 ! arbitrary initial guess
     gamma2 = 1. + P2/(dens2*u2)
+    ! adiabatic index from the eos, where cs^2 = gamma*P/(dens*enthalpy)
+    if (ieos == 12 .or. ieos == 20) gamma2 = spsound2**2/pondens2*(1. + u2 + pondens2)
 
     call pack_metric(x,metrici)
-    if (ieos == 12 .and. i /= 3) then
+    if ((ieos == 12 .or. ieos == 20) .and. i /= 3) then
        ! entropy_K and etotal cannot use with gasplusrad eos
        cycle
     elseif (i == 1) then
@@ -845,12 +848,12 @@ subroutine test_entropy_step(ntests,npass)
  use physcon, only:kboltz
  use units,   only:unit_density
  integer, intent(inout) :: ntests,npass
- integer, parameter :: nx = 6, neos = 3
+ integer, parameter :: nx = 6, neos = 4
  real,    parameter :: xfrac(nx) = (/0.5,10.,1.e6,-0.5,-1.,-2./)
- integer, parameter :: ieos_test(neos) = (/2,12,10/)
- real,    parameter :: rho_cgs(neos) = (/1.,1.e-10,1./)  ! cold gas, radiation dominated, MESA
- real,    parameter :: temp0(neos) = (/10.,1.e5,1.e6/)
- real,    parameter :: tol(neos) = (/1.e-14,1.e-14,0.07/)  ! MESA: consistency of the two tables
+ integer, parameter :: ieos_test(neos) = (/2,12,10,20/)
+ real,    parameter :: rho_cgs(neos) = (/1.,1.e-10,1.,1.e-8/)  ! cold gas, radiation dominated, MESA, ionised gas
+ real,    parameter :: temp0(neos) = (/10.,1.e5,1.e6,1.e6/)
+ real,    parameter :: tol(neos) = (/1.e-14,1.e-14,0.07,1.e-10/)  ! MESA: consistency of the two tables
  integer :: nerr(nx*(neos+1)),j,k,ieos,ierr
  real    :: rho,u,pres,temp,s,dsdt,dudt,dt,x,xlim,uexact,u1,pres1,temp1,gmw_prev
  real    :: xyz0(3),vxyzu0(4)

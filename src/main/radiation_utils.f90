@@ -456,27 +456,34 @@ end subroutine radiation_equation_of_state
 !  get opacity from u and rho in code units (and precalculated cv)
 !+
 !--------------------------------------------------------------------
-real function get_kappa(opacity_type,u,cv,rho) result(kappa)
+real function get_kappa(opacity_type,u,cv,rho,X,Z) result(kappa)
  integer, intent(in) :: opacity_type
  real,    intent(in) :: u,cv,rho
+ real,    intent(in), optional :: X,Z
  real                :: temp
 
  temp = u/cv
- call get_opacity(opacity_type,rho,temp,kappa)
+ if (present(X) .and. present(Z)) then
+    call get_opacity(opacity_type,rho,temp,kappa,X,Z)
+ else
+    call get_opacity(opacity_type,rho,temp,kappa)
+ endif
 
 end function get_kappa
 
 !--------------------------------------------------------------------
 !+
-!  calculate opacities
+!  calculate opacities, optionally for a given hydrogen fraction X
+!  and metallicity Z instead of the composition set in the input file
 !+
 !--------------------------------------------------------------------
-subroutine get_opacity(opacity_type,density,temperature,kappa)
- use mesa_microphysics, only:get_kappa_mesa
+subroutine get_opacity(opacity_type,density,temperature,kappa,X,Z)
+ use mesa_microphysics, only:get_kappa_mesa,get_kappa_mesa_xz
  use units,             only:unit_density,unit_opacity
  real,    intent(in)  :: density, temperature
  real,    intent(out) :: kappa
  integer, intent(in)  :: opacity_type
+ real,    intent(in), optional :: X,Z
  real :: kapt,kapr,rho_cgs
 
  select case(opacity_type)
@@ -485,7 +492,11 @@ subroutine get_opacity(opacity_type,density,temperature,kappa)
     ! calculate opacity from the MESA tables
     !
     rho_cgs = density*unit_density
-    call get_kappa_mesa(rho_cgs,temperature,kappa,kapt,kapr)
+    if (present(X) .and. present(Z)) then
+       call get_kappa_mesa_xz(rho_cgs,temperature,X,Z,kappa)
+    else
+       call get_kappa_mesa(rho_cgs,temperature,kappa,kapt,kapr)
+    endif
     kappa = kappa/unit_opacity
 
  case(2)

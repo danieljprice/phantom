@@ -64,6 +64,9 @@ subroutine test_eos(ntests,npass)
        call test_hormone(ntests,npass)
        call test_cs_is_dpdrho(ntests,npass,20)
     enddo
+    irecomb = 3
+    call test_degeneracy(ntests,npass)
+    call test_degeneracy_inversion(ntests,npass)
  endif
 
  if (.not.gr .or. eos_works_with_gr(7)) call test_eos_stratified(ntests,npass)
@@ -139,7 +142,15 @@ subroutine test_all(ntests, npass)
     !
     !--check sound speed is consistent with the pressure
     !
-    if (.not.gr) call test_cs_is_dpdrho(ntests,npass,ieos)
+    call test_cs_is_dpdrho(ntests,npass,ieos)
+    !
+    !--check pressure, temperature and internal energy are thermodynamically consistent
+    !
+    call test_thermodynamic_consistency(ntests,npass,ieos)
+    !
+    !--check the entropy used as the energy variable in GR is consistent with P and u
+    !
+    call test_entropy(ntests,npass,ieos)
  enddo
 
 end subroutine test_all
@@ -358,6 +369,374 @@ end subroutine benchmark_idealplusrad_kernel
 
 !----------------------------------------------------------------------------
 !+
+!  test electron degeneracy in the gas+rad+rec equation of state:
+!  limits of cold degenerate electrons (Chandrasekhar 1939),
+!  P = 1.0036e13 (rho/mu_e)^(5/3) and 1.2435e15 (rho/mu_e)^(4/3) in cgs,
+!  pressure and energy for partial degeneracy against direct numerical
+!  integration of the Fermi-Dirac integrals, derivatives against finite
+!  differences, consistency of the inverse routines, and the pressure at
+!  the centre of the degenerate core of a 0.9 Msun AGB star from a MESA model
+!+
+!----------------------------------------------------------------------------
+subroutine test_degeneracy(ntests, npass)
+ use io,            only:id,master
+ use eos,           only:init_eos
+ use eos_gasradrec, only:calc_uP_from_rhoT_gasradrec,&
+                         get_degeneracy_terms,get_coulomb_terms,get_dense_matter_terms,degeneracy,&
+                         equationofstate_gasradrec,get_electron_entropy
+ use testutils,     only:checkval,update_test_scores
+ use physcon,       only:kboltz,avogadro,qe,pi,mass_electron_cgs,planckh
+ use units,         only:unit_density
+ use ionization_mod, only:get_imurec
+ integer, intent(inout) :: ntests,npass
+ integer :: nfail(6),nfailfd(11),nfailc(5),nfails(5),ierr,i
+ real :: s1,s2,errs(3)
+ integer :: nfailse(3)
+ real, parameter :: rhos(11)  = (/2.113e6,1.e5,1.4e4,1.e2,3.,1.e-6,1.e-9,1.e-9,1.e-6,1.e-12,1.e-2/)
+ real, parameter :: temps(11) = (/8.493e7,1.e8,1.43e8,1.e7,1.e7,1.e6,1.e6,1.e3,1.e3,3.e2,2.5e5/)
+ real :: pc,ec,dpcdT,decdT,dpcdlnd,pc2,ec2,kappa,nion,gamc
+ real :: pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd,rho,temp,X,Y,p_nd,pres,eni,imu,temp2,p2,cs,gam,p_ideal
+ real :: pdeg2,edeg2,dum(3),pplus,pminus
+ integer :: nfailcs(4)
+ real, parameter :: epscs = 1.e-4
+ ! densities and temperatures at which to compare with numerical integration of the
+ ! Fermi-Dirac integrals (degeneracy parameter 30, 3.7, -0.55, -1.6 for mu_e = 2)
+ real, parameter :: rhoref(4)  = (/2.113e6,1.e5,1.4e4,1.e2/)
+ real, parameter :: tempref(4) = (/8.493e7,1.e8,1.43e8,1.e7/)
+ real :: peref(4),ueref(4),seref(4),sref
+ real, parameter :: eps = 1.e-6
+ real, parameter :: mue = 2.
+
+ if (id==master) write(*,"(/,a)") '--> testing electron degeneracy in gas+rad+rec equation of state'
+ call init_eos(20,ierr)
+ nfail = 0
+ X = 0.
+ Y = 1.
+
+ ! no change when switched off
+ degeneracy = .false.
+ call get_degeneracy_terms(1.e6,1.e7,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call checkval(pdeg,0.,tiny(0.),nfail(1),'no degeneracy pressure when switched off')
+ call calc_uP_from_rhoT_gasradrec(2.113e6,8.493e7,X,0.292,eni,p_ideal,imu,do_radiation=.false.)
+
+ degeneracy = .true.
+ ! negligible at low density
+ rho = 1.e-6; temp = 1.e6
+ call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ p_nd = rho/mue*real(avogadro*kboltz)*temp
+ call checkval(pdeg/p_nd,0.,1.e-7,nfail(2),'degeneracy negligible at low density')
+
+ ! cold, non-relativistic
+ rho = 1.; temp = 1.
+ call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ p_nd = rho/mue*real(avogadro*kboltz)*temp
+ call checkval(pdeg + p_nd,1.0036e13*(rho/mue)**(5./3.),2.e-3,nfail(3),'P of cold non-relativistic electrons')
+ call checkval(edeg*rho/(pdeg + p_nd),1.5,2.e-3,nfail(4),'u = 3/2 P/rho for non-relativistic electrons')
+
+ ! cold, relativistic
+ rho = 1.e12
+ call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ call checkval(pdeg,1.2435e15*(rho/mue)**(4./3.),2.e-3,nfail(5),'P of cold relativistic electrons')
+
+ ! arbitrary degeneracy: compare with numerical integration and check the derivatives
+ nfailfd = 0
+ do i=1,4
+    rho = rhoref(i); temp = tempref(i)
+    call get_electron_gas_from_integrals(rho,temp,mue,peref(i),ueref(i),seref(i))
+    p_nd = rho/mue*real(avogadro*kboltz)*temp
+    call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+    call checkval(pdeg + p_nd,peref(i),2.e-3,nfailfd(1),'electron pressure for partial degeneracy')
+    call checkval(edeg + 1.5*p_nd/rho,ueref(i),2.e-3,nfailfd(2),'electron energy for partial degeneracy')
+    call get_degeneracy_terms(rho,temp*(1. + eps),1./mue,pdeg2,edeg2,dum(1),dum(2),dum(3))
+    call checkval(dpdegdT,(pdeg2 - pdeg)/(eps*temp),1.e-4,nfailfd(3),'dP/dT')
+    call checkval(dedegdT,(edeg2 - edeg)/(eps*temp),1.e-4,nfailfd(4),'du/dT')
+    call get_degeneracy_terms(rho*(1. + eps),temp,1./mue,pdeg2,edeg2,dum(1),dum(2),dum(3))
+    call checkval(dpdegdlnd,(pdeg2 - pdeg)/eps,1.e-4,nfailfd(5),'dP/dlnrho')
+ enddo
+ call update_test_scores(ntests,nfailfd,npass)
+
+ ! electron entropy: compare with numerical integration, and check T ds = du at constant density
+ nfails = 0
+ nfailse = 0
+ do i=1,4
+    rho = rhoref(i); temp = tempref(i)
+    s1 = get_electron_entropy(rho,temp,1./mue)
+    call checkval(s1,seref(i),1.e-2,nfails(1),'electron entropy for partial degeneracy')
+ enddo
+ rho = 1.e9; temp = 1.e7  ! strongly degenerate (degeneracy parameter 4190)
+ call get_degeneracy_terms(rho,temp,1./mue,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+ s1 = get_electron_entropy(rho,temp,1./mue)
+ s2 = get_electron_entropy(rho,temp*(1. + eps),1./mue)
+ call checkval((s2 - s1)/eps,dedegdT + 1.5*rho/mue*real(avogadro*kboltz)/rho,1.e-4,nfails(2),&
+               'T ds/dT = du/dT for degenerate electrons')
+ call get_electron_gas_from_integrals(rho,temp,mue,dum(1),dum(2),sref)
+ call checkval(s1,sref,2.e-2,nfails(3),'entropy of degenerate electrons')
+ ! pressure and energy with degeneracy and Coulomb terms should satisfy the Maxwell relation
+ do i=1,5
+    if (i <= 4) then
+       rho = rhoref(i); temp = tempref(i)
+    else
+       rho = 3.; temp = 1.e7
+    endif
+    call checkval(thermodynamic_residual(20,rho/real(unit_density),temp),0.,1.e-5,nfails(5),&
+                  'thermodynamic consistency with degeneracy')
+ enddo
+ ! dense gas is pressure ionised whatever its temperature: check that it is fully ionised and
+ ! that P = rho^2 du/drho + T dP/dT holds for the dense matter terms in cold degenerate matter
+ do i=1,2
+    rho = 1.e4; temp = 1.e3
+    if (i==2) then
+       rho = 1.e3; temp = 1.e5
+    endif
+    call get_imurec(log10(rho),temp,X,Y,imu)
+    call checkval(imu,2.*X + 0.75*Y + 0.5*(1. - X - Y),1.e-12,nfails(5),'cold dense gas is pressure ionised')
+    call get_dense_matter_terms(rho,temp,X,Y,pdeg,edeg,dpdegdT,dedegdT,dpdegdlnd)
+    call get_dense_matter_terms(rho*(1. + epscs),temp,X,Y,pdeg2,edeg2,dum(1),dum(2),dum(3))
+    call get_dense_matter_terms(rho*(1. - epscs),temp,X,Y,pplus,pminus,dum(1),dum(2),dum(3))
+    call checkval(rho*(edeg2 - pminus)/(2.*epscs) + temp*dpdegdT,pdeg,1.e-5,nfails(5),&
+                  'thermodynamic consistency of cold degenerate matter')
+    call checkval(dpdegdlnd,(pdeg2 - pplus)/(2.*epscs),1.e-4,nfails(5),'dP/dlnrho of cold degenerate matter')
+ enddo
+ ! the entropy should be consistent with the pressure and energy where the gas is fully ionised,
+ ! including with degenerate electrons and Coulomb interactions, and where it is molecular or neutral
+ ! (this also checks that the temperature of cold gas is recovered with degeneracy switched on)
+ do i=1,size(rhos)
+    call get_entropy_errors(20,rhos(i)/real(unit_density),temps(i),errs)
+    call checkval(errs(1),0.,1.e-8,nfailse(1),'P recovered from density and entropy')
+    call checkval(errs(2),0.,1.e-5,nfailse(2),'T ds/dT = du/dT')
+    call checkval(errs(3),0.,1.e-5,nfailse(3),'T ds/drho = du/drho - P/rho^2')
+ enddo
+ call update_test_scores(ntests,nfailse,npass)
+
+ ! Sackur-Tetrode entropy of non-degenerate, non-relativistic electrons
+ rho = 1.e-6; temp = 1.e4
+ s1 = get_electron_entropy(rho,temp,1./mue)
+ nion = rho/mue*real(avogadro)
+ s2 = nion*real(kboltz)/rho*(2.5 + log(2.*real(2.*pi*mass_electron_cgs*kboltz*temp/planckh**2)**1.5/nion))
+ call checkval(s1,s2,1.e-3,nfails(4),'Sackur-Tetrode entropy for non-degenerate electrons')
+ call update_test_scores(ntests,nfails,npass)
+
+ ! Coulomb interactions: Debye-Huckel limit for weakly coupled hydrogen plasma, P = -kT kappa^3/(24 pi)
+ ! where kappa is the inverse Debye length, with ions and (non-degenerate) electrons both screening
+ nfailc = 0
+ rho = 1.e1; temp = 1.e9
+ nion = rho*real(avogadro)
+ kappa = sqrt(4.*pi*real(qe**2/kboltz)/temp*2.*nion)
+ call get_coulomb_terms(rho,temp,1.,0.,1.,0.,0.,pc,ec,dpcdT,decdT,dpcdlnd)
+ call checkval(pc,-real(kboltz)*temp*kappa**3/(24.*pi),1.e-2,nfailc(1),'Coulomb pressure in Debye-Huckel limit')
+ call checkval(ec*rho/pc,3.,1.e-10,nfailc(2),'Coulomb energy u = 3P/rho')
+
+ ! ion sphere limit for strongly coupled helium with degenerate electrons (theta = 0):
+ ! energy per ion is -0.9 Gamma kT to leading order (the next term is a few per cent at Gamma ~ 100),
+ ! with Gamma = Z^2 e^2/(a kT) and a the radius of the ion sphere
+ rho = 1.e7; temp = 1.e6
+ nion = rho*real(avogadro)/4.
+ gamc = 4.*real(qe**2/kboltz)/temp*(4.*pi*nion/3.)**(1./3.)
+ call get_coulomb_terms(rho,temp,0.,1.,0.,0.,0.,pc,ec,dpcdT,decdT,dpcdlnd)
+ call checkval(ec*rho/(nion*real(kboltz)*temp),-0.9*gamc,3.e-2,nfailc(3),'Coulomb energy in ion sphere limit')
+
+ ! derivatives of the Coulomb terms, for intermediate coupling
+ rho = 1.4e4; temp = 1.43e8
+ call get_coulomb_terms(rho,temp,0.,1.,0.5,0.,0.,pc,ec,dpcdT,decdT,dpcdlnd)
+ call get_coulomb_terms(rho,temp*(1. + eps),0.,1.,0.5,0.,0.,pc2,ec2,dum(1),dum(2),dum(3))
+ call checkval(dpcdT,(pc2 - pc)/(eps*temp),1.e-4,nfailc(4),'dP/dT for Coulomb terms')
+ call get_coulomb_terms(rho*(1. + eps),temp,0.,1.,0.5,0.,0.,pc2,ec2,dum(1),dum(2),dum(3))
+ call checkval(dpcdlnd,(pc2 - pc)/eps,1.e-4,nfailc(5),'dP/dlnrho for Coulomb terms')
+ call update_test_scores(ntests,nfailc,npass)
+
+ ! sound speed should be the derivative of pressure with density along du = P/rho^2 drho,
+ ! found here by compressing and expanding the gas by a small amount
+ nfailcs = 0
+ do i=1,4
+    rho = rhoref(i); temp = tempref(i)
+    call calc_uP_from_rhoT_gasradrec(rho,temp,X,Y,eni,pres,imu,do_radiation=.false.)
+    temp2 = temp
+    call equationofstate_gasradrec(rho,eni*rho,temp2,imu,X,Y,p2,cs,gam,do_radiation=.false.)
+    temp2 = temp
+    call equationofstate_gasradrec(rho*(1. + epscs),(eni + pres/rho*epscs)*rho*(1. + epscs),temp2,imu,X,Y,&
+                                   pplus,dum(1),dum(2),do_radiation=.false.)
+    temp2 = temp
+    call equationofstate_gasradrec(rho*(1. - epscs),(eni - pres/rho*epscs)*rho*(1. - epscs),temp2,imu,X,Y,&
+                                   pminus,dum(1),dum(2),do_radiation=.false.)
+    call checkval(cs**2,(pplus - pminus)/(2.*epscs*rho),1.e-5,nfailcs(i),'sound speed along adiabat')
+ enddo
+ call update_test_scores(ntests,nfailcs,npass)
+
+ ! centre of the C/O core of an AGB star: rho = 2.113e6 g/cm^3, T = 8.493e7 K, P = 8.262e22 erg/cm^3
+ ! in MESA, where the pressure without degeneracy is a factor of 10 too small
+ ! (Y = 0.292 gives the mean molecular weight of the ions in the C/O mixture)
+ call calc_uP_from_rhoT_gasradrec(2.113e6,8.493e7,X,0.292,eni,pres,imu,do_radiation=.false.)
+ call checkval(pres,8.262e22,2.e-2,nfail(6),'pressure in degenerate core of AGB star')
+ if (id==master) print "(a,f6.3,a,f6.3)",' P/P_mesa with degeneracy = ',pres/8.262e22,', without = ',p_ideal/8.262e22
+ call update_test_scores(ntests,nfail,npass)
+ degeneracy = .false.
+
+end subroutine test_degeneracy
+
+!----------------------------------------------------------------------------
+!+
+!  pressure, energy per unit mass and entropy per unit mass of an ideal
+!  gas of electrons of arbitrary degeneracy and relativity, by numerical
+!  integration of the Fermi-Dirac integrals (cgs units). The degeneracy
+!  parameter psi = (chemical potential - m_e c^2)/kT is found by bisection
+!  to give the electron density rho/(mu_e m_u)
+!+
+!----------------------------------------------------------------------------
+subroutine get_electron_gas_from_integrals(rho,temp,mue,pe,ue,se)
+ use physcon, only:kboltz,avogadro,pi,mass_electron_cgs,planckh,c
+ real, intent(in)  :: rho,temp,mue
+ real, intent(out) :: pe,ue,se
+ real    :: ne,beta,coef,mc2,psi,psilo,psihi,xf,fn,fp,fu
+ integer :: its
+
+ ne   = rho/mue*real(avogadro)
+ mc2  = real(mass_electron_cgs*c**2)
+ beta = real(kboltz)*temp/mc2
+ coef = 8.*pi*real(mass_electron_cgs*c/planckh)**3
+
+ ! bracket psi using the Fermi energy of cold electrons
+ xf    = (3.*ne/coef)**(1./3.)
+ psilo = -100.
+ psihi = (sqrt(1. + xf**2) - 1.)/beta + 100.
+ do its=1,100
+    psi = 0.5*(psilo + psihi)
+    call fermi_dirac_integrals(psi,beta,fn,fp,fu)
+    if (coef*fn > ne) then
+       psihi = psi
+    else
+       psilo = psi
+    endif
+ enddo
+ pe = coef*mc2*fp/3.
+ ue = coef*mc2*fu/rho
+ se = (ue*rho + pe - psi*real(kboltz)*temp*ne)/(rho*temp)
+
+end subroutine get_electron_gas_from_integrals
+
+!----------------------------------------------------------------------------
+!+
+!  integrals over x = p/(m_e c) of the Fermi-Dirac distribution for the
+!  number density (x^2), pressure (x^4/sqrt(1+x^2)) and kinetic energy
+!  density (x^2 (sqrt(1+x^2) - 1)), by Simpson's rule. Here psi is the
+!  degeneracy parameter and beta = kT/(m_e c^2)
+!+
+!----------------------------------------------------------------------------
+pure subroutine fermi_dirac_integrals(psi,beta,fn,fp,fu)
+ real, intent(in)  :: psi,beta
+ real, intent(out) :: fn,fp,fu
+ integer, parameter :: n = 200000
+ real    :: xmax,dx,x,e,occ,w
+ integer :: i
+
+ ! integrate to where the occupation is negligible, 60 kT above the chemical potential
+ xmax = sqrt((1. + beta*(max(psi,0.) + 60.))**2 - 1.)
+ dx   = xmax/n
+ fn = 0.; fp = 0.; fu = 0.
+ do i=1,n
+    x = i*dx
+    e = sqrt(1. + x**2) - 1.   ! kinetic energy in units of m_e c^2
+    occ = 1./(exp(min(e/beta - psi,700.)) + 1.)
+    w = 2.*(1 + mod(i,2))
+    if (i==n) w = 1.
+    fn = fn + w*x**2*occ
+    fp = fp + w*x**4/(1. + e)*occ
+    fu = fu + w*x**2*e*occ
+ enddo
+ fn = fn*dx/3.
+ fp = fp*dx/3.
+ fu = fu*dx/3.
+
+end subroutine fermi_dirac_integrals
+
+!----------------------------------------------------------------------------
+!+
+!  test that the temperature and degeneracy parameter are solved for
+!  self-consistently from density and energy. The equation of state finds
+!  ln f from the electron density at each trial temperature, so check
+!  i) that this inner solve converges, from non-degenerate to extremely
+!  degenerate and from non-relativistic to relativistic electrons
+!  ii) that rho,T -> u,P -> rho,u -> T,P and rho,P -> T are round trips
+!  over a grid in density and temperature, starting from a poor guess for T
+!+
+!----------------------------------------------------------------------------
+subroutine test_degeneracy_inversion(ntests,npass)
+ use io,            only:id,master
+ use eos,           only:init_eos
+ use eos_gasradrec, only:calc_uP_from_rhoT_gasradrec,calc_uT_from_rhoP_gasradrec,equationofstate_gasradrec,&
+                         degeneracy,solve_for_lnf,fermi_dirac_fit
+ use physcon,       only:kboltz,mass_electron_cgs,c,planckh,pi,avogadro
+ use testutils,     only:checkvalbuf,checkvalbuf_end,update_test_scores
+ integer, intent(inout) :: ntests,npass
+ real,    parameter :: tol_lnf = 1.e-12, tol_p = 1.e-8, tol_t = 1.e-8
+ integer :: i,j,ierr,npts,nfail(5),ncheck(5)
+ real    :: errmax(5),rhostar,tkt,lnf,dfit(3,3),rho,temp,temp2,eni,eni2,pres,p2,imu,mu,cs,gam,X,Y
+ real, allocatable :: rhogrid(:),Tgrid(:)
+
+ if (id==master) write(*,"(/,a)") '--> testing solve for temperature and degeneracy parameter from density and energy'
+ call init_eos(20,ierr)
+ degeneracy = .true.
+ nfail = 0; ncheck = 0; errmax = 0.
+ !
+ ! grid in density and temperature extended to where electrons are degenerate and relativistic
+ !
+ call get_rhoT_grid(npts,rhogrid,Tgrid,n=30,logT_min=4.,logT_max=10.,logQ_max=2.)
+ !
+ ! inner solve: rho*(f,T) = n_e/crho for mu_e = 2, starting from the non-degenerate guess as in the
+ ! equation of state (rho* is proportional to f in this limit, with the constant from the fit itself)
+ !
+ do j=1,npts
+    tkt = real(kboltz/(mass_electron_cgs*c**2))*Tgrid(j)
+    call fermi_dirac_fit(1.e-30,tkt,dfit)
+    do i=1,npts
+       rhostar = 0.5*rhogrid(i)*real(avogadro)/(8.*pi*real(mass_electron_cgs*c/planckh)**3)
+       lnf = log(rhostar/(dfit(1,1)*1.e30))
+       call solve_for_lnf(rhostar,tkt,lnf)
+       if (lnf >= 80.) cycle  ! limit on ln f in the solver
+       call fermi_dirac_fit(exp(lnf),tkt,dfit)
+       call checkvalbuf(log(dfit(1,1)/rhostar),0.,tol_lnf,'electron density from ln f',nfail(1),ncheck(1),errmax(1))
+    enddo
+ enddo
+ call checkvalbuf_end('electron density recovered from ln f',ncheck(1),nfail(1),errmax(1),tol_lnf)
+ call update_test_scores(ntests,nfail(1:1),npass)
+ !
+ ! round trip over a grid in density and temperature for a C/O mixture
+ !
+ X = 0.; Y = 0.292
+ do j=1,npts
+    temp = Tgrid(j)
+    do i=1,npts
+       rho = rhogrid(i)
+       ! keep to Q = rho/(T/1e6 K)^2 > 1e-10: at lower Q the fits to the ionisation
+       ! state fail above 1e9 K, with or without degeneracy
+       if (rho*1.e12/temp**2 < 1.e-10) cycle
+       call calc_uP_from_rhoT_gasradrec(rho,temp,X,Y,eni,pres,imu,do_radiation=.true.)
+       temp2 = 1.e7  ! poor guess
+       call equationofstate_gasradrec(rho,eni*rho,temp2,imu,X,Y,p2,cs,gam,do_radiation=.true.)
+       call checkvalbuf(p2,pres,tol_p,'P from rho, u',nfail(2),ncheck(2),errmax(2),use_rel_tol=.true.)
+       call calc_uP_from_rhoT_gasradrec(rho,temp2,X,Y,eni2,p2,imu,do_radiation=.true.)
+       call checkvalbuf(eni2,eni,tol_p,'u at T from rho, u',nfail(3),ncheck(3),errmax(3),use_rel_tol=.true.)
+       ! the temperature is only determined by the energy or pressure where these depend on it
+       call calc_uP_from_rhoT_gasradrec(rho,temp*1.001,X,Y,eni2,p2,imu,do_radiation=.true.)
+       if (eni2 - eni > 1.e-5*eni) call checkvalbuf(temp2,temp,tol_t,'T from rho, u',nfail(4),ncheck(4),errmax(4),&
+                                                    use_rel_tol=.true.)
+       if (p2 - pres > 1.e-5*pres) then
+          temp2 = 1.e7
+          call calc_uT_from_rhoP_gasradrec(rho,pres,X,Y,temp2,eni2,mu,ierr,do_radiation=.true.)
+          call checkvalbuf(temp2,temp,tol_t,'T from rho, P',nfail(5),ncheck(5),errmax(5),use_rel_tol=.true.)
+       endif
+    enddo
+ enddo
+ call checkvalbuf_end('P recovered from rho, u on grid',ncheck(2),nfail(2),errmax(2),tol_p)
+ call checkvalbuf_end('u recovered at T from rho, u on grid',ncheck(3),nfail(3),errmax(3),tol_p)
+ call checkvalbuf_end('T recovered from rho, u where u depends on T',ncheck(4),nfail(4),errmax(4),tol_t)
+ call checkvalbuf_end('T recovered from rho, P where P depends on T',ncheck(5),nfail(5),errmax(5),tol_t)
+ call update_test_scores(ntests,nfail(2:5),npass)
+ degeneracy = .false.
+
+end subroutine test_degeneracy_inversion
+
+!----------------------------------------------------------------------------
+!+
 !  test HORMONE eos's: Check that P, T calculated from rho, u gives back
 !  rho, u
 !+
@@ -441,9 +820,11 @@ end subroutine test_hormone
 !  Helper routine to allocate density and temperature grids
 !+
 !----------------------------------------------------------------------------
-subroutine get_rhoT_grid(npts,rhogrid,Tgrid)
+subroutine get_rhoT_grid(npts,rhogrid,Tgrid,n,logT_min,logT_max,logQ_max)
  integer,           intent(out) :: npts
  real, allocatable, intent(out) :: rhogrid(:),Tgrid(:)
+ integer, intent(in), optional  :: n                           ! number of points
+ real,    intent(in), optional  :: logT_min,logT_max,logQ_max  ! to change the range of the grid
  integer :: i
  real :: logQmin,logQmax,logTmin,logTmax
  real :: delta_logQ,delta_logT,logQi,logTi
@@ -454,6 +835,10 @@ subroutine get_rhoT_grid(npts,rhogrid,Tgrid)
  logQmax = 2.
  logTmin = 2.
  logTmax = 8.
+ if (present(n)) npts = n
+ if (present(logT_min)) logTmin = logT_min
+ if (present(logT_max)) logTmax = logT_max
+ if (present(logQ_max)) logQmax = logQ_max
 
  ! Note: logQ = logrho - 2logT + 12 in cgs units
  delta_logQ = (logQmax-logQmin)/real(npts-1)
@@ -485,6 +870,7 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
  use eos,       only:eos_requires_isothermal,get_u_from_rhoT,gmw
  use testutils, only:checkvalbuf,checkvalbuf_end,update_test_scores
  use units,     only:unit_density
+ use dim,       only:gr
  integer, intent(inout) :: ntests,npass
  integer, intent(in)    :: ieos
  real,    parameter :: rho_cgs(3) = (/1.e-12,1.e-9,1.e-6/), temp(4) = (/1.e3,1.e4,1.e5,1.e6/)
@@ -503,7 +889,7 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
  case(15,16)
     return  ! Helmholtz and Shen tables do not cover these densities
  case(10)
-    tol  = 1.e-2  ! Gamma_1 is tabulated, so only approximately consistent with P
+    tol  = 5.e-3  ! Gamma_1 is tabulated, so only approximately consistent with P
     tmin = 1.e4   ! below the MESA tables at these densities
  case(20)
     tol  = 1.e-5  ! sound speed is itself computed by one-sided differences
@@ -531,6 +917,8 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
           dpdu   = (pp - pm)/(2.*eps*ui)
           cs2_fd = cs2_fd + p0/rhoi**2*dpdu
        endif
+       ! in GR the sound speed is divided by the specific enthalpy
+       if (gr) cs2_fd = cs2_fd/(1. + ui + p0/rhoi)
        call checkvalbuf(cs**2,cs2_fd,tol,'cs^2 = dP/drho',nfailed(1),ncheck,errmax)
     enddo
  enddo
@@ -538,6 +926,198 @@ subroutine test_cs_is_dpdrho(ntests,npass,ieos)
  call update_test_scores(ntests,nfailed,npass)
 
 end subroutine test_cs_is_dpdrho
+
+!----------------------------------------------------------------------------
+!+
+!  test that the pressure and internal energy are thermodynamically
+!  consistent as functions of density and temperature, i.e. that
+!  ds = (du - P/rho^2 drho)/T is an exact differential, so an entropy exists
+!+
+!----------------------------------------------------------------------------
+subroutine test_thermodynamic_consistency(ntests,npass,ieos)
+ use eos,       only:eos_requires_isothermal
+ use testutils, only:checkvalbuf,checkvalbuf_end,update_test_scores
+ use units,     only:unit_density
+ integer, intent(inout) :: ntests,npass
+ integer, intent(in)    :: ieos
+ real,    parameter :: rho_cgs(3) = (/1.e-12,1.e-9,1.e-6/), temp(4) = (/1.e3,1.e4,1.e5,1.e6/)
+ integer :: i,j,nfailed(1),ncheck
+ real    :: errmax,tol,tmin
+
+ if (eos_requires_isothermal(ieos)) return
+ tol  = 1.e-6
+ tmin = 0.
+ select case(ieos)
+ case(4,9,11,23,25)
+    return  ! temperature is not defined, or not a thermodynamic temperature
+ case(15,16)
+    return  ! Helmholtz and Shen tables do not cover these densities
+ case(10)
+    tol  = 5.e-3  ! interpolated from tables
+    tmin = 1.e4   ! below the MESA tables at these densities
+ case(20)
+    tol  = 0.3  ! ionisation fractions are fits, not solutions of the Saha equation, so the
+                ! eos is only consistent where the gas is neutral or fully ionised
+ end select
+
+ nfailed = 0
+ ncheck  = 0
+ errmax  = 0.
+ do i=1,size(rho_cgs)
+    do j=1,size(temp)
+       if (temp(j) < tmin) cycle
+       call checkvalbuf(thermodynamic_residual(ieos,rho_cgs(i)/unit_density,temp(j)),0.,tol,&
+                        'thermodynamic consistency',nfailed(1),ncheck,errmax)
+    enddo
+ enddo
+ call checkvalbuf_end('thermodynamic consistency of P and u',ncheck,nfailed(1),errmax,tol)
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_thermodynamic_consistency
+
+!----------------------------------------------------------------------------
+!+
+!  test the entropy s used as the energy variable in GR: that the pressure
+!  can be recovered from the density and entropy, and that the entropy is
+!  consistent with the pressure and internal energy, T ds = du - P/rho^2 drho
+!+
+!----------------------------------------------------------------------------
+subroutine test_entropy(ntests,npass,ieos)
+ use testutils, only:checkvalbuf,checkvalbuf_end,update_test_scores
+ use eos_mesa,  only:mesa_tables_initialised
+ use units,     only:unit_density
+ integer, intent(inout) :: ntests,npass
+ integer, intent(in)    :: ieos
+ real,    parameter :: rho_cgs(3) = (/1.e-12,1.e-9,1.e-6/), temp(4) = (/1.e3,1.e4,1.e5,1.e6/)
+ integer :: i,j,nfailed(3),ncheck(3)
+ real    :: errmax(3),tol,tolrho,tolp,tmin,err(3)
+
+ tol  = 1.e-6
+ tolrho = -1.
+ tolp = 1.e-8
+ tmin = 0.
+ select case(ieos)
+ case(2,5,12)
+ case(10)
+    if (.not.mesa_tables_initialised()) return
+    tol    = 1.e-2  ! interpolated from tables
+    tolrho = 3.e-2
+    tmin   = 1.e4   ! below the MESA tables at these densities
+ case(20)
+    tol = 0.3  ! only consistent where the gas is neutral or fully ionised, see above
+ case default
+    return     ! s entropy is not implemented
+ end select
+ if (tolrho < 0.) tolrho = tol
+
+ nfailed = 0
+ ncheck  = 0
+ errmax  = 0.
+ do i=1,size(rho_cgs)
+    do j=1,size(temp)
+       if (temp(j) < tmin) cycle
+       call get_entropy_errors(ieos,rho_cgs(i)/unit_density,temp(j),err)
+       call checkvalbuf(err(1),0.,tolp,'P(rho,s)',nfailed(1),ncheck(1),errmax(1))
+       call checkvalbuf(err(2),0.,tol,'T ds/dT = du/dT',nfailed(2),ncheck(2),errmax(2))
+       call checkvalbuf(err(3),0.,tolrho,'T ds/drho = du/drho - P/rho^2',nfailed(3),ncheck(3),errmax(3))
+    enddo
+ enddo
+ call checkvalbuf_end('P recovered from density and entropy',ncheck(1),nfailed(1),errmax(1),tolp)
+ call checkvalbuf_end('T ds/dT = du/dT',ncheck(2),nfailed(2),errmax(2),tol)
+ call checkvalbuf_end('T ds/drho = du/drho - P/rho^2',ncheck(3),nfailed(3),errmax(3),tolrho)
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_entropy
+
+!----------------------------------------------------------------------------
+!+
+!  errors in the entropy at a given density (code units) and temperature:
+!  err(1) relative error in the pressure recovered from density and entropy
+!  err(2) error in T ds = du at constant density, relative to du
+!  err(3) error in T ds = du - P/rho^2 drho at constant temperature,
+!         relative to P/rho^2 drho
+!+
+!----------------------------------------------------------------------------
+subroutine get_entropy_errors(ieos,rhoi,temp,err)
+ use eos,     only:get_entropy,get_p_from_rho_s,gmw
+ use physcon, only:kboltz
+ integer, intent(in)  :: ieos
+ real,    intent(in)  :: rhoi,temp
+ real,    intent(out) :: err(3)
+ real, parameter :: eps = 1.e-4
+ real :: p0,u0,pp,pm,up,um,s0,sp,sm,p1,tempi
+
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp,p0,u0)
+ s0 = get_entropy(rhoi,p0,gmw,ieos)
+ err(1) = 0.
+ ! for MESA, P(rho,s) is from separate tables only read in GR, see test_mesa_forward_backward in test_gr
+ if (ieos /= 10) then
+    tempi = temp*1.1  ! initial guess
+    call get_p_from_rho_s(ieos,s0,rhoi,gmw,p1,tempi)
+    err(1) = p1/p0 - 1.
+ endif
+
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. + eps),pp,up)
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. - eps),pm,um)
+ sp = get_entropy(rhoi,pp,gmw,ieos)
+ sm = get_entropy(rhoi,pm,gmw,ieos)
+ err(2) = real(kboltz)*temp*(sp - sm)/(up - um) - 1.
+
+ call get_p_and_u_from_rhoT(ieos,rhoi*(1. + eps),temp,pp,up)
+ call get_p_and_u_from_rhoT(ieos,rhoi*(1. - eps),temp,pm,um)
+ sp = get_entropy(rhoi*(1. + eps),pp,gmw,ieos)
+ sm = get_entropy(rhoi*(1. - eps),pm,gmw,ieos)
+ err(3) = (real(kboltz)*temp*(sp - sm) - (up - um))/(2.*eps*p0/rhoi) + 1.
+
+end subroutine get_entropy_errors
+
+!----------------------------------------------------------------------------
+!+
+!  Relative error in the Maxwell relation
+!
+!   P = rho^2 du/drho|_T + T dP/dT|_rho
+!
+!  which follows from equality of the mixed second derivatives of the
+!  entropy, with ds = du/T - P/(rho^2 T) drho. Density is in code units.
+!  Derivatives are by central differences
+!+
+!----------------------------------------------------------------------------
+real function thermodynamic_residual(ieos,rhoi,temp) result(resid)
+ integer, intent(in) :: ieos
+ real,    intent(in) :: rhoi,temp
+ real, parameter :: eps = 1.e-4
+ real :: p0,u0,pp,pm,up,um,dudlnrho,dpdlnT
+
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp,p0,u0)
+ call get_p_and_u_from_rhoT(ieos,rhoi*(1. + eps),temp,pp,up)
+ call get_p_and_u_from_rhoT(ieos,rhoi*(1. - eps),temp,pm,um)
+ dudlnrho = (up - um)/(2.*eps)
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. + eps),pp,up)
+ call get_p_and_u_from_rhoT(ieos,rhoi,temp*(1. - eps),pm,um)
+ dpdlnT = (pp - pm)/(2.*eps)
+
+ resid = (rhoi*dudlnrho + dpdlnT)/p0 - 1.
+
+end function thermodynamic_residual
+
+!----------------------------------------------------------------------------
+!+
+!  pressure and specific internal energy from density and temperature
+!+
+!----------------------------------------------------------------------------
+subroutine get_p_and_u_from_rhoT(ieos,rhoi,temp,presi,ui)
+ use eos, only:equationofstate,get_u_from_rhoT,gmw
+ integer, intent(in)  :: ieos
+ real,    intent(in)  :: rhoi,temp
+ real,    intent(out) :: presi,ui
+ real :: ponrhoi,spsoundi,tempi
+
+ ui    = get_u_from_rhoT(rhoi,temp,gmw,ieos)
+ tempi = temp
+ call equationofstate(ieos,ponrhoi,spsoundi,rhoi,3.,2.,1.,tempi,ui)
+ presi = ponrhoi*rhoi
+
+end subroutine get_p_and_u_from_rhoT
 
 !----------------------------------------------------------------------------
 !+

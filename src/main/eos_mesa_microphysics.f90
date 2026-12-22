@@ -33,6 +33,7 @@ module mesa_microphysics
  real                              :: mesa_opacs_dr,mesa_opacs_dt
  real, allocatable :: mesa_opacs_zs(:),mesa_opacs_xs(:), mesa_opacs_rs(:),mesa_opacs_ts(:)
  real, allocatable :: mesa_opacs_k(:,:),mesa_opacs_kd(:,:),mesa_opacs_kt(:,:)
+ real, allocatable :: mesa_opacs_kxz(:,:,:,:) ! log opacity for all compositions (z,x,r,t)
 
 !EOS
  integer                                 :: mesa_eos_ne, mesa_eos_nv, mesa_eos_nvar2
@@ -57,7 +58,7 @@ module mesa_microphysics
 
  public :: get_opacity_constants_mesa
  public :: read_opacity_mesa
- public :: get_kappa_mesa
+ public :: get_kappa_mesa,get_kappa_mesa_xz
  public :: get_eos_constants_mesa
  public :: read_eos_mesa
  !public :: fasteossc_mesa
@@ -215,9 +216,93 @@ subroutine read_opacity_mesa(x,z)
  mesa_opacs_dr = mesa_opacs_rs(2) - mesa_opacs_rs(1)
  mesa_opacs_dt = mesa_opacs_ts(2) - mesa_opacs_ts(1)
 
- deallocate(kappas)
+ ! keep the full table to allow the opacity to be evaluated for any composition
+ call move_alloc(kappas,mesa_opacs_kxz)
 
 end subroutine read_opacity_mesa
+
+!----------------------------------------------------------------
+!+
+!  index of the upper of the two table values enclosing a given
+!  value, and the fractional distance between them. Values outside
+!  the range of the table are set to the nearest value in the table
+!+
+!----------------------------------------------------------------
+pure subroutine get_table_bracket(n,tab,val,i2,frac)
+ integer, intent(in)  :: n
+ real,    intent(in)  :: tab(n),val
+ integer, intent(out) :: i2
+ real,    intent(out) :: frac
+ integer :: i
+
+ i2 = n
+ do i=2,n-1
+    if (tab(i) >= val) then
+       i2 = i
+       exit
+    endif
+ enddo
+ frac = (val - tab(i2-1))/(tab(i2) - tab(i2-1))
+ frac = min(max(frac,0.),1.)
+
+end subroutine get_table_bracket
+
+!----------------------------------------------------------------
+!+
+!  Return value of kappa for a value of density and temperature
+!  for a given hydrogen fraction and metallicity, rather than the
+!  single composition used in get_kappa_mesa.
+!  Assumes inputs are in cgs units
+!+
+!----------------------------------------------------------------
+subroutine get_kappa_mesa_xz(rho,temp,x,z,kap)
+ real, intent(in)  :: rho,temp,x,z
+ real, intent(out) :: kap
+ real    :: dnr,dnt,logt,logr,dr,dt,dx,dz,opac_k
+ integer :: nr,nt,nx2,nz2
+
+ kap = 0.
+ if (.not.allocated(mesa_opacs_kxz)) return ! avoid seg fault, but kappa undefined
+
+ logt = log10(temp)
+ logr = log10(rho) + 18.d0 - 3.d0 * logt
+
+ ! Get the r and T indices for looking up the table
+ dnr = 1.d0 + ((logr - mesa_opacs_rs(1)) / mesa_opacs_dr)
+ dnt = 1.d0 + ((logt - mesa_opacs_ts(1)) / mesa_opacs_dt)
+
+ ! Allow extrapolation
+ nr = min(max(int(dnr),1),mesa_opacs_nr-1)
+ nt = min(max(int(dnt),1),mesa_opacs_nt-1)
+
+ dr = (logr - mesa_opacs_rs(nr)) / mesa_opacs_dr
+ dt = (logt - mesa_opacs_ts(nt)) / mesa_opacs_dt
+
+ ! Enclosing compositions in the table
+ call get_table_bracket(mesa_opacs_nz,mesa_opacs_zs,z,nz2,dz)
+ call get_table_bracket(mesa_opacs_nx,mesa_opacs_xs,x,nx2,dx)
+
+ opac_k =       dz  *       dx  * interp_rt(mesa_opacs_kxz(nz2,nx2,nr:nr+1,nt:nt+1),dr,dt)     + &
+                dz  * (1.d0-dx) * interp_rt(mesa_opacs_kxz(nz2,nx2-1,nr:nr+1,nt:nt+1),dr,dt)   + &
+          (1.d0-dz) *       dx  * interp_rt(mesa_opacs_kxz(nz2-1,nx2,nr:nr+1,nt:nt+1),dr,dt)   + &
+          (1.d0-dz) * (1.d0-dx) * interp_rt(mesa_opacs_kxz(nz2-1,nx2-1,nr:nr+1,nt:nt+1),dr,dt)
+
+ kap = 10.d0**opac_k
+
+end subroutine get_kappa_mesa_xz
+
+!----------------------------------------------------------------
+!+
+!  bilinear interpolation between four values in the table
+!+
+!----------------------------------------------------------------
+pure real function interp_rt(tab,dr,dt)
+ real, intent(in) :: tab(2,2),dr,dt
+
+ interp_rt =       dr  * (dt * tab(2,2) + (1.d0-dt) * tab(2,1)) + &
+             (1.d0-dr) * (dt * tab(1,2) + (1.d0-dt) * tab(1,1))
+
+end function interp_rt
 
 ! Return value of kappa for a value of density and temperature. Assumes inputs are in cgs units
 subroutine get_kappa_mesa(rho,temp,kap,kapt,kapr)
@@ -837,6 +922,7 @@ subroutine deallocate_arrays_mesa
  if (allocated(mesa_opacs_ts)) deallocate(mesa_opacs_ts)
 
  if (allocated(mesa_opacs_k)) deallocate(mesa_opacs_k)
+ if (allocated(mesa_opacs_kxz)) deallocate(mesa_opacs_kxz)
  if (allocated(mesa_opacs_kd)) deallocate(mesa_opacs_kd)
  if (allocated(mesa_opacs_kt)) deallocate(mesa_opacs_kt)
 

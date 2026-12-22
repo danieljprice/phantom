@@ -22,7 +22,7 @@ module eos_idealplusrad
  implicit none
  real, parameter :: tolerance = 1.e-15
 
- public :: get_idealplusrad_temp,get_idealplusrad_pres,get_idealplusrad_spsoundi,&
+ public :: get_idealplusrad_temp,get_idealplusrad_pres,get_idealplusrad_spsoundi,get_idealplusrad_gamma1,&
            get_idealgasplusrad_tempfrompres,get_idealplusrad_tempfromrhoS,&
            get_idealplusrad_enfromtemp,get_idealplusrad_rhofrompresT,&
            egas_from_rhoT,erad_from_rhoT
@@ -79,21 +79,33 @@ end subroutine get_idealplusrad_pres
 !
 !    Gamma_1 = (32 - 24 beta - 3 beta^2)/(24 - 21 beta)
 !
-!  with beta = P_gas/P. Also returns the effective adiabatic index
-!  gammai = 1 + P/(rho u), relating the pressure to the internal energy
+!  with beta = P_gas/P. Also returns the adiabatic index gammai = Gamma_1
 !+
 !----------------------------------------------------------------
 subroutine get_idealplusrad_spsoundi(rhoi,presi,eni,tempi,mu,spsoundi,gammai)
  real, intent(in)  :: rhoi,presi,eni,tempi,mu
  real, intent(out) :: spsoundi,gammai
- real :: beta,gamma1
 
- gammai = 1. + presi/(eni*rhoi)
- beta   = Rg*rhoi*tempi/(mu*presi)  ! ratio of gas to total pressure
- gamma1 = (32. - 24.*beta - 3.*beta**2)/(24. - 21.*beta)
- spsoundi = sqrt(gamma1*presi/rhoi)
+ gammai   = get_idealplusrad_gamma1(rhoi,presi,tempi,mu)
+ spsoundi = sqrt(gammai*presi/rhoi)
 
 end subroutine get_idealplusrad_spsoundi
+
+!----------------------------------------------------------------
+!+
+!  Adiabatic index Gamma_1 = dlnP/dlnrho at constant entropy for a
+!  monatomic ideal gas plus radiation, from density, pressure and
+!  temperature in cgs units
+!+
+!----------------------------------------------------------------
+pure real function get_idealplusrad_gamma1(rhoi,presi,tempi,mu) result(gamma1)
+ real, intent(in) :: rhoi,presi,tempi,mu
+ real :: beta
+
+ beta   = Rg*rhoi*tempi/(mu*presi)  ! ratio of gas to total pressure
+ gamma1 = (32. - 24.*beta - 3.*beta**2)/(24. - 21.*beta)
+
+end function get_idealplusrad_gamma1
 
 !----------------------------------------------------------------
 !+

@@ -123,6 +123,9 @@
    |           |                                                                                                                          |
    |           | from HORMONE, Hirai+2020, as used in Lau+2022b                                                                           |
    |           |                                                                                                                          |
+   |           | optionally with degenerate electrons (Eggleton, Faulkner & Flannery 1973)                                                |
+   |           | and Coulomb interactions (Pols et al. 1995), if degeneracy = T                                                           |
+   |           |                                                                                                                          |
    +-----------+--------------------------------------------------------------------------------------------------------------------------+
    | 21        | **HII region two temperature "equation of state"**                                                                       |
    |           |                                                                                                                          |

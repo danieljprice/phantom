@@ -163,15 +163,16 @@ end function any_active_to_update
 !---------------------------------------------------------
 subroutine init_remote_values(npart,rad,vxyzu,radprop,EU0)
  use mpiradiation, only:nsendlist,isendlist,nremote,exchange_remote_values
+ use part,         only:eos_vars
  integer, intent(in)  :: npart
  real,    intent(in)    :: rad(:,:),vxyzu(:,:),radprop(:,:)
  real,    intent(inout) :: EU0(:,:)
  integer :: k
 
- !$omp parallel default(none) shared(npart,nsendlist,isendlist,nremote,rad,vxyzu,radprop,EU0) private(k)
+ !$omp parallel default(none) shared(npart,nsendlist,isendlist,nremote,rad,vxyzu,radprop,eos_vars,EU0) private(k)
  !$omp do schedule(static)
  do k=1,nsendlist
-    call load_EU0(isendlist(k),rad,vxyzu,radprop,EU0)
+    call load_EU0(isendlist(k),rad,vxyzu,radprop,eos_vars,EU0)
  enddo
  !$omp enddo nowait
  !--gas energy, specific heat and Eddington factor of remote particles are not used
@@ -191,20 +192,50 @@ end subroutine init_remote_values
 !  Eddington factor of particle i
 !+
 !---------------------------------------------------------
-subroutine load_EU0(i,rad,vxyzu,radprop,EU0)
- use part, only:eos_vars
+subroutine load_EU0(i,rad,vxyzu,radprop,eos_vars,EU0)
  integer, intent(in)    :: i
- real,    intent(in)    :: rad(:,:),vxyzu(:,:),radprop(:,:)
+ real,    intent(in)    :: rad(:,:),vxyzu(:,:),radprop(:,:),eos_vars(:,:)
  real,    intent(inout) :: EU0(:,:)
+ real :: mui,Xi,Zi,tguess
 
+ call get_composition(eos_vars(:,i),mui,Xi,Zi)
+ ! the temperature from the previous call is a good first guess for the equation of state
+ tguess = 0.
+ if (radprop(icv,i) > 0.) tguess = vxyzu(4,i)/radprop(icv,i)
  EU0(1,i) = rad(iradxi,i)
  EU0(2,i) = vxyzu(4,i)
- EU0(3,i) = get_cv(cv_type,rho(i),vxyzu(4,i),eos_vars(imu,i))
- EU0(4,i) = get_kappa(iopacity_type,vxyzu(4,i),EU0(3,i),rho(i))
+ EU0(3,i) = get_cv(cv_type,rho(i),vxyzu(4,i),mui,Xi,Zi,temp_guess=tguess)
+ EU0(4,i) = get_kappa(iopacity_type,vxyzu(4,i),EU0(3,i),rho(i),X=Xi,Z=Zi)
  EU0(5,i) = radprop(ilambda,i)
  EU0(6,i) = radprop(iedd,i)
 
 end subroutine load_EU0
+
+!---------------------------------------------------------
+!+
+!  composition to use for the specific heat and opacity of a
+!  particle, given the eos_vars of that particle: that of the
+!  particle if the composition is variable, otherwise the
+!  global values
+!+
+!---------------------------------------------------------
+pure subroutine get_composition(eos_varsi,mui,Xi,Zi)
+ use part, only:iX,iZ
+ use eos,  only:use_var_comp,gmw,X_in,Z_in
+ real, intent(in)  :: eos_varsi(:)
+ real, intent(out) :: mui,Xi,Zi
+
+ if (use_var_comp) then
+    mui = eos_varsi(imu)
+    Xi  = eos_varsi(iX)
+    Zi  = eos_varsi(iZ)
+ else
+    mui = gmw
+    Xi  = X_in
+    Zi  = Z_in
+ endif
+
+end subroutine get_composition
 
 !---------------------------------------------------------
 !+
@@ -219,18 +250,21 @@ subroutine save_radiation_energies(npart,rad,xyzh,vxyzu,radprop,drad,origEU,save
  real,    intent(inout) :: radprop(:,:)
  real,    intent(out)   :: origEU(:,:),drad(:,:)
  integer             :: i
- real                :: rhoi
+ real                :: rhoi,mui,Xi,Zi,tguess
 
  !$omp parallel do schedule(static) default(none) &
- !$omp shared(rad,origeu,vxyzu,xyzh,npart,radprop,save_cv,iopacity_type,drad,cv_type,rho,eos_vars) &
- !$omp private(i,rhoi)
+ !$omp shared(rad,origeu,vxyzu,xyzh,npart,radprop,save_cv,drad,rho,eos_vars,cv_type,iopacity_type) &
+ !$omp private(i,rhoi,mui,Xi,Zi,tguess)
  do i = 1,npart
     origEU(1,i) = rad(iradxi,i)
     origEU(2,i) = vxyzu(4,i)
     if (save_cv) then
        rhoi = rho(i)
-       radprop(icv,i) = get_cv(cv_type,rhoi,vxyzu(4,i),eos_vars(imu,i))
-       radprop(ikappa,i) = get_kappa(iopacity_type,vxyzu(4,i),radprop(icv,i),rhoi)
+       call get_composition(eos_vars(:,i),mui,Xi,Zi)
+       tguess = 0.
+       if (radprop(icv,i) > 0.) tguess = vxyzu(4,i)/radprop(icv,i)
+       radprop(icv,i) = get_cv(cv_type,rhoi,vxyzu(4,i),mui,Xi,Zi,temp_guess=tguess)
+       radprop(ikappa,i) = get_kappa(iopacity_type,vxyzu(4,i),radprop(icv,i),rhoi,X=Xi,Z=Zi)
     endif
     drad(:,i) = 0.  ! Set dxi/dt = 0 for implicit scheme
  enddo
@@ -314,7 +348,7 @@ subroutine do_radiation_onestep(dt,time,npart,rad,xyzh,vxyzu,radprop,origEU,EU0,
  !$omp shared(converged,maxerrE2,maxerrU2,maxerrE2last,maxerrU2last,itsmax_rad,moresweep,tol_rad,iverbose,ierr) &
  !$omp shared(maxerrE2last2,maxerrU2last2,maxerrE2prev2,maxerrU2prev2,omega,its,errmax)
  call fill_arrays(ncompact,ncompactlocal,npart,icompactmax,dt,time,&
-                  xyzh,vxyzu,ivar,ijvar,rad,radprop,vari,varij,varij2,EU0)
+                  xyzh,vxyzu,ivar,ijvar,rad,radprop,eos_vars,vari,varij,varij2,EU0)
 
  !$omp single
  call do_timing('radarrays',tlast,tcpulast)
@@ -443,7 +477,7 @@ end subroutine mask_updated_particles
 !+
 !---------------------------------------------------------
 subroutine fill_arrays(ncompact,ncompactlocal,npart,icompactmax,dt,time,xyzh,vxyzu,ivar,ijvar,rad,radprop,&
-                       vari,varij,varij2,EU0)
+                       eos_vars,vari,varij,varij2,EU0)
  use dim,             only:periodic,ind_timesteps,igradomega,igradzeta
  use boundary,        only:mod_boundary
  use part,            only:dust_temp,nucleation,gradh,rho
@@ -452,7 +486,7 @@ subroutine fill_arrays(ncompact,ncompactlocal,npart,icompactmax,dt,time,xyzh,vxy
  use mpiradiation,    only:xyzh_remote,pmass_remote,rho_remote,zetaomega_remote
  integer, intent(in)  :: ncompact,ncompactlocal,icompactmax,npart
  integer, intent(in)  :: ivar(:,:),ijvar(:)
- real,    intent(in)  :: dt,time,xyzh(:,:),vxyzu(:,:),rad(:,:),radprop(:,:)
+ real,    intent(in)  :: dt,time,xyzh(:,:),vxyzu(:,:),rad(:,:),radprop(:,:),eos_vars(:,:)
  real,    intent(inout) :: EU0(:,:)
  real,    intent(out) :: vari(:,:),varij(2,icompactmax),varij2(4,icompactmax)
  integer             :: n,i,j,k,icompact,jh
@@ -463,6 +497,18 @@ subroutine fill_arrays(ncompact,ncompactlocal,npart,icompactmax,dt,time,xyzh,vxy
          dust_kappai,dust_cooling,heatingISRi,dust_gas
 
  c_code = get_c_code()
+ !
+ !--with individual timesteps E and U are also needed for neighbours that are not active.
+ !  Load them once for all particles here, rather than every time a particle is found as
+ !  a neighbour, since this requires a call to the equation of state
+ !
+ if (ind_timesteps) then
+    !$omp do schedule(static) private(i)
+    do i = 1,npart
+       if (xyzh(4,i) > 0.) call load_EU0(i,rad,vxyzu,radprop,eos_vars,EU0)
+    enddo
+    !$omp enddo
+ endif
  !$omp do schedule(dynamic,nchunk) &
  !$omp private(n,i,j,k,jh,rhoi,icompact,pmi,dti) &
  !$omp private(dx,dy,dz,rij2,rij,rij1,dr,pmj,rhoj,hi,hj,hi21,hj21,hi41,hj41) &
@@ -493,7 +539,7 @@ subroutine fill_arrays(ncompact,ncompactlocal,npart,icompactmax,dt,time,xyzh,vxy
 
        !--flux limiter and Eddington factor are from the last update, kept for particles
        !  masked out of the solve; compute_flux overwrites them for the others
-       call load_EU0(i,rad,vxyzu,radprop,EU0)
+       if (.not.ind_timesteps) call load_EU0(i,rad,vxyzu,radprop,eos_vars,EU0)
        !
        !--Diffuse ISM: Set dust temperature and opacity
        !
@@ -527,10 +573,6 @@ subroutine fill_arrays(ncompact,ncompactlocal,npart,icompactmax,dt,time,xyzh,vxy
              pmj = get_pmass(j,.true.)
              rhoj = rho(j)
              zetaomegaj = real(gradh(igradzeta,j))*real(gradh(igradomega,j))
-             !
-             !--Need to make sure that E and U values are loaded for non-active neighbours
-             !
-             if (ind_timesteps) call load_EU0(j,rad,vxyzu,radprop,EU0)
           endif
 
           if (periodic) call mod_boundary(dx,dy,dz)
@@ -773,7 +815,7 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
  real                :: pres_numerator,pres_denominator,mui,U1i,E1i,Tgas,dUcomb,dEcomb
  real                :: residualE,residualU,maxerrU2old,Tgas4,Trad4,ck,ack
  real                :: Ei,Ui,cvi,opacityi,eddi
- real                :: maxerrE2i,maxerrU2i
+ real                :: maxerrE2i,maxerrU2i,mucompi,Xi,Zi
 
  a_code = get_radconst_code()
  c_code = get_c_code()
@@ -790,6 +832,7 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
  !$omp private(dust_cooling,heatingISRi,dust_gas,gas_dust_val,dustgammaval,gas_dust_cooling,cosmic_ray) &
  !$omp private(cooling_line,photoelectric,h2form,dust_heating,dust_term,betaval,chival,gammaval,betaval_d,tfour) &
  !$omp private(e_planetesimali,u4term,u1term,u0term,pcoleni,pres_numerator,pres_denominator,moresweep2,mui,ierr) &
+ !$omp private(mucompi,Xi,Zi) &
  !$omp private(residualE,residualU,maxerrU2old,gas_temp,ieqtype,unit_density,Tgas4,Trad4,ck,ack) &
  !$omp private(maxerrE2i,maxerrU2i) &
  !$omp reduction(max:maxerrE2,maxerrU2)
@@ -799,6 +842,7 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
     if (mask(i)) then
        dti = vari(1,n)
        rhoi = vari(2,n)
+       call get_composition(eos_vars(:,i),mucompi,Xi,Zi)
        diffusion_numerator = varinew(1,i)
        diffusion_denominator = varinew(2,i)
        pres_numerator = pdvvisc(i)/get_pmass(i,.true.) ! in phantom pdvvisc->luminosity which is m*du/dt not du/dt
@@ -840,7 +884,7 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
        !     by the dust-radiation term, but keep the T_d rather than T_g
        !
        if (dustRT) then
-          radprop(ikappa,i) = get_kappa(iopacity_type,Ui,cvi,rhoi)
+          radprop(ikappa,i) = get_kappa(iopacity_type,Ui,cvi,rhoi,X=Xi,Z=Zi)
           dust_tempi = dust_temperature(rad(iradxi,i),Ui,rhoi,dust_kappai,dust_cooling,heatingISRi,dust_gas)
           gas_temp = Ui/cvi
           xnH2 = rhoi*unit_density/(mui*mass_proton_cgs)  ! Mike: Check units
@@ -862,9 +906,9 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
           !     the temperatures of the dust and local radiation field is small
           !     (<1 K), then we abandon the gas-dust coupling term.
           !
-          call set_heating_cooling_low_rhoT(i,EU0(1,i),EU0(2,i),origEU(1,i),origEU(2,i),&
+          call set_heating_cooling_low_rhoT(i,mucompi,Xi,Zi,EU0(1,i),EU0(2,i),origEU(1,i),origEU(2,i),&
                                             EU0(3,i),dti,diffusion_denominator,pres_numerator,radpresdenom,&
-                                            rhoi,mui,xnH2,heatingISRi,e_planetesimali,metallicity,gas_temp,ieqtype,&
+                                            rhoi,xnH2,heatingISRi,e_planetesimali,metallicity,gas_temp,ieqtype,&
                                             betaval,betaval_d,gammaval,chival,tfour,dust_tempi,gas_dust_val,&
                                             dustgammaval,gas_dust_cooling,cosmic_ray,cooling_line,photoelectric,&
                                             h2form,dust_heating,dust_term,skip_quartic,U1i,ierr)
@@ -1034,8 +1078,8 @@ subroutine update_gas_radiation_energy(ivar,vari,npart,ncompactlocal,&
        if (.not. iamtype(iphase(i))==iboundary) then
           EU0(1,i) = E1i
           EU0(2,i) = U1i
-          EU0(3,i) = get_cv(cv_type,rhoi,U1i,mui)
-          EU0(4,i) = get_kappa(iopacity_type,U1i,EU0(3,i),rhoi)
+          EU0(3,i) = get_cv(cv_type,rhoi,U1i,mucompi,Xi,Zi,temp_guess=U1i/cvi)
+          EU0(4,i) = get_kappa(iopacity_type,U1i,EU0(3,i),rhoi,X=Xi,Z=Zi)
        endif
 
        if (store_drad) then  ! use this for testing
@@ -1060,8 +1104,8 @@ end subroutine update_gas_radiation_energy
 !  low-temperature regime
 !+
 !---------------------------------------------------------
-subroutine set_heating_cooling_low_rhoT(i,eradi,ugasi,orig_eradi,orig_ugasi,cvi,dti,&
-           diffusion_denominator,pres_numerator,radpresdenom,rhoi,mui,xnH2,heatingISRi,&
+subroutine set_heating_cooling_low_rhoT(i,mui,Xi,Zi,eradi,ugasi,orig_eradi,orig_ugasi,cvi,dti,&
+           diffusion_denominator,pres_numerator,radpresdenom,rhoi,xnH2,heatingISRi,&
            e_planetesimali,metallicity,gas_temp,ieqtype,betaval,betaval_d,gammaval,&
            chival,tfour,dust_tempi,gas_dust_val,dustgammaval,gas_dust_cooling,&
            cosmic_ray,cooling_line,photoelectric,h2form,dust_heating,dust_term,skip_quartic,U1i,ierr)
@@ -1069,7 +1113,8 @@ subroutine set_heating_cooling_low_rhoT(i,eradi,ugasi,orig_eradi,orig_ugasi,cvi,
  use physcon, only:eV
  use eos,     only:get_u_from_rhoT,ieos
  integer, intent(in)    :: i
- real,    intent(in)    :: eradi,ugasi,orig_eradi,orig_ugasi,xnH2,metallicity,gas_temp,rhoi,mui
+ real,    intent(in)    :: mui,Xi,Zi  ! composition for the specific heat
+ real,    intent(in)    :: eradi,ugasi,orig_eradi,orig_ugasi,xnH2,metallicity,gas_temp,rhoi
  real,    intent(in)    :: heatingISRi,dti,diffusion_denominator,radpresdenom,pres_numerator,e_planetesimali
  real,    intent(inout) :: cvi
  logical, intent(out)   :: skip_quartic
@@ -1130,14 +1175,14 @@ subroutine set_heating_cooling_low_rhoT(i,eradi,ugasi,orig_eradi,orig_ugasi,cvi,
  if (.true.) then
     try_loop: do itry = 1,2
        u_found = ugasi  ! ugasi = EU0(2,i)
-       t_found = ugasi/get_cv(cv_type,rhoi,u_found,mui)
+       t_found = ugasi/get_cv(cv_type,rhoi,u_found,mui,Xi,Zi)
        t_orig = t_found
        do iterationloop = 1,100
           u_last = u_found
           t_last = t_found
 
           u_found = get_u_from_rhoT(rhoi,t_found,mui,ieos)
-          cv1 = get_cv(cv_type,rhoi,u_found,mui)
+          cv1 = get_cv(cv_type,rhoi,u_found,mui,Xi,Zi)
           t_found = u_found/cv1
           !
           !--For calculating numerical derivative with gas temperature,

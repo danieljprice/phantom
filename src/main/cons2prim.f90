@@ -46,8 +46,10 @@ contains
 !----------------------------------------------------------------------
 subroutine prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,dens,use_sink)
  use io,              only:fatal
- use part, only:isdead_or_accreted,ien_type,eos_vars,igasP,igamma,itemp,rho
- use eos,  only:gamma,ieos
+ use part, only:isdead_or_accreted,ien_type,ien_entropy_s,eos_vars,igasP,igamma,itemp,rho
+ use eos,  only:gamma,ieos,gmw
+ use eos_idealplusrad, only:get_idealplusrad_gamma1
+ use units, only:unit_density,unit_pressure
  integer, intent(in)  :: npart
  real,    intent(in)  :: xyzh(:,:),metrics(:,:,:,:),vxyzu(:,:)
  real,    intent(out) :: pxyzu(:,:)
@@ -61,6 +63,7 @@ subroutine prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,dens,use_sink)
  tempi = -1.
  !$omp parallel do default (none) &
  !$omp shared(xyzh,metrics,vxyzu,dens,pxyzu,npart,ien_type,eos_vars,gamma,ieos,use_sink,rho) &
+!$omp shared(unit_density,unit_pressure,gmw) &
  !$omp private(i,pri,xyzhi,vxyzui,densi) &
  !$omp firstprivate(tempi)
  do i=1,npart
@@ -82,10 +85,13 @@ subroutine prim2consall(npart,xyzh,metrics,vxyzu,pxyzu,dens,use_sink)
           ! save eos vars for later use
           eos_vars(igasP,i)  = pri
           eos_vars(itemp,i)  = tempi
-          if (vxyzu(4,i) > 0. .and. ieos == 12) then
+          if (pri > 0. .and. ieos == 12 .and. ien_type == ien_entropy_s) then
+             ! adiabatic index for gas plus radiation
+             eos_vars(igamma,i) = get_idealplusrad_gamma1(real(dens(i)*unit_density),real(pri*unit_pressure),tempi,gmw)
+          elseif (vxyzu(4,i) > 0. .and. ieos == 12) then
+             ! exponent used in the entropy variable K = P/dens**gamma
              eos_vars(igamma,i) = 1. + pri/(dens(i)*vxyzu(4,i))
           else
-             ! prevent getting NaN or Infinity when u = 0
              eos_vars(igamma,i) = gamma
           endif
        endif
@@ -382,7 +388,14 @@ subroutine cons2prim_everything(npart,xyzh,vxyzu,dvdx,rad,eos_vars,radprop,&
              !
              ! Get the opacity from the density and temperature if required
              !
-             if (iopacity_type > 0) call get_opacity(iopacity_type,rhogas,temperaturei,radprop(ikappa,i))
+             if (iopacity_type > 0) then
+                if (use_var_comp) then
+                   call get_opacity(iopacity_type,rhogas,temperaturei,radprop(ikappa,i),&
+                                    X=eos_vars(iX,i),Z=eos_vars(iZ,i))
+                else
+                   call get_opacity(iopacity_type,rhogas,temperaturei,radprop(ikappa,i))
+                endif
+             endif
           endif
           !
           ! Get radiation pressure from the radiation energy, i.e. P = 1/3 E if optically thick

@@ -101,7 +101,7 @@ For modelling stars other than those powered by contraction, including the
 leakage of radiation in this way requires you to supply a heating source, otherwise 
 the star will just steadily cool. For red giants with a sink particle core a simple procedure
 is to supply a constant luminosity input from the core (:doc:`sink heating <sinks>`). This is experimental.
-Another option would be to include a nuclear burning network (please somebody contribute this).
+Another option is to include a nuclear burning network, see :doc:`nuclear-burning`.
 
 
 Polytropic radiative cooling approximation
