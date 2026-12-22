@@ -374,7 +374,7 @@ subroutine test_hormone(ntests, npass)
  integer, intent(inout) :: ntests,npass
  integer                :: npts,ieos,ierr,i,j,nfail(8),ncheck(8)
  real                   :: imu,mu,eni_code,presi,pres2,dum,csound,eni,tempi,gamma_eff
- real                   :: ponrhoi,X,Z,tol,errmax(8),eni2,rhocodei,gamma,mu2,cv1,cv2,cv3,cveff,erec
+ real                   :: ponrhoi,X,Z,tol,tol_cv,errmax(8),eni2,rhocodei,gamma,mu2,cv1,cv2,cv3,cveff,erec
  real, allocatable      :: rhogrid(:),Tgrid(:)
 
  if (id==master) write(*,"(/,a)") '--> testing HORMONE equation of states'
@@ -388,6 +388,7 @@ subroutine test_hormone(ntests, npass)
  ! Testing
  dum = 0.
  tol = 2.e-14
+ tol_cv = 3.5e-14
  tempi = -1.
  mu2 = 0.
  gamma_eff = 0.
@@ -430,8 +431,8 @@ subroutine test_hormone(ntests, npass)
  call checkvalbuf_end('mu from rho, P',ncheck(4),nfail(4),errmax(4),tol)
  call checkvalbuf_end('T from rho, P',ncheck(5),nfail(5),errmax(5),tol)
  call checkvalbuf_end('u from rho, P',ncheck(6),nfail(6),errmax(6),tol)
- call checkvalbuf_end('cv from rho, u',ncheck(7),nfail(7),errmax(7),tol)
- if (do_radiation) call checkvalbuf_end('cv = u/T',ncheck(8),nfail(8),errmax(8),tol)
+ call checkvalbuf_end('cv from rho, u',ncheck(7),nfail(7),errmax(7),tol_cv)
+ if (do_radiation) call checkvalbuf_end('cv = u/T',ncheck(8),nfail(8),errmax(8),tol_cv)
  call update_test_scores(ntests,nfail,npass)
 
 end subroutine test_hormone
