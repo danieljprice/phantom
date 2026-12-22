@@ -37,7 +37,7 @@ module setup
 ! :Dependencies: HIIRegion, centreofmass, datafiles, dim, eos,
 !   infile_utils, io, kernel, mpidomain, mpiutils, part, physcon,
 !   prompting, ptmass, setup_params, setvfield, spherical, subgroup,
-!   timestep, units, velfield, velfield_turb
+!   timestep, unifdis, units, velfield, velfield_turb
 !
  use dim,     only:maxvxyzu,mhd
  use physcon, only:pi
@@ -72,7 +72,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use setup_params, only:rmax,rhozero,npart_total,ihavesetupB
  use spherical,    only:set_sphere
  use part,         only:igas,set_particle_type,init_rho_from_h,Bxyz
- use io,           only:fatal,master,warning
+ use io,           only:fatal,master,warning,nprocs
  use units,        only:umass,udist,utime,set_units
  use setvfield,    only:normalise_vfield,add_rotation
  use timestep,     only:dtmax,tmax
@@ -119,6 +119,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  ieos_in     = 2
  alphavir    = 2.
  beta_rot    = 0.
+ vfield_from_cube = .true.
  call get_defaults_ambient()
  if (maxvxyzu < 4) then
     gamma = 1.
@@ -146,12 +147,14 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  epotgrav      = 3./5.*totmass**2/rmax      ! Gravitational potential energy
  lattice       = 'closepacked'
 
- !--Set positions
+ !--Set positions (with exactN, np_requested is the number of particles per MPI thread)
+ npart       = 0
+ npart_total = 0
  call set_sphere(trim(lattice),id,master,0.,rmax,psep,hfact,npart,xyzh,nptot=npart_total, &
-                 exactN=.true.,np_requested=np,mask=i_belong)
+                 exactN=.true.,np_requested=np/nprocs,mask=i_belong)
  npartoftype(:) = 0
  npartoftype(1) = npart
- massoftype(1)  = totmass/real(npart)
+ massoftype(1)  = totmass/real(npart_total)  ! total over all MPI threads
  !--Set particle properties
  do i = 1,npart
     call set_particle_type(i,igas)
@@ -260,7 +263,7 @@ subroutine print_cluster_summary(npart,npart_cloud,nbdy,xyzh,vxyzu,pmass,totmass
  real,    intent(in) :: pmass,totmass,rmax,rhozero,epotgrav,cs2,omega,t_ff,hfact,Bzero
  logical, intent(in) :: check_rhocrit
  real    :: ekin,eturb,erot,eth,vrot(3),vturb(3),vrms,cs,t_cross,nneigh,mres,mjeans,rho_res,unit_dens
- real    :: emag,valfven,namb,ncloud,rho_amb,r0,x,eta,t_infall
+ real    :: emag,valfven,namb,ncloud,nbound,rho_amb,r0,x,eta,t_infall
  integer :: i
 
  ekin  = 0.
@@ -278,6 +281,7 @@ subroutine print_cluster_summary(npart,npart_cloud,nbdy,xyzh,vxyzu,pmass,totmass
  erot   = 0.5*pmass*reduceall_mpi('+',erot)
  namb   = reduceall_mpi('+',real(npart - npart_cloud - nbdy))
  ncloud = reduceall_mpi('+',real(npart_cloud))
+ nbound = reduceall_mpi('+',real(nbdy))
  eth    = 1.5*totmass*cs2
  emag   = 0.5*Bzero**2*totmass/rhozero
 
@@ -334,7 +338,7 @@ subroutine print_cluster_summary(npart,npart_cloud,nbdy,xyzh,vxyzu,pmass,totmass
     write(*,"(3x,a,f8.3,a,f8.3,a)") 'density contrast                   = ',rhozero/rho_amb,' (requested ',density_contrast,')'
     write(*,"(3x,a,f8.3,a)") 'outer radius                       = ',r_ambient,' R_cloud'
     if (bdy_layer) write(*,"(3x,a,i0,a)") 'frozen boundary layer outside it   = ', &
-       nint(reduceall_mpi('+',real(nbdy))),' particles'
+       nint(nbound),' particles'
     write(*,"(3x,a,f8.3,a)") 'free-fall time at ambient density  = ',sqrt(rhozero/rho_amb),' t_ff'
     write(*,"(3x,a,f8.3,a)") 'infall time of outer edge to Rcloud = ',t_infall/t_ff,' t_ff'
  endif
@@ -365,7 +369,7 @@ end subroutine print_cluster_summary
 !+
 !----------------------------------------------------------------
 subroutine set_ambient(id,npart,npartoftype,massoftype,xyzh,vxyzu,rmax,psep,hfact,nbdy)
- use spherical,    only:set_sphere
+ use unifdis,      only:set_unifdis
  use setup_params, only:npart_total
  use part,         only:igas,iboundary,set_particle_type
  use io,           only:fatal,master
@@ -388,8 +392,8 @@ subroutine set_ambient(id,npart,npartoftype,massoftype,xyzh,vxyzu,rmax,psep,hfac
     call fatal('setup','not enough memory for the ambient medium, increase --maxp',var='np needed', &
                ival=npart_cloud + np_estimate)
 
- call set_sphere('closepacked',id,master,rmax,r_out,psep_amb,hfact,npart,xyzh, &
-                 nptot=npart_total,mask=i_belong)
+ call set_unifdis('closepacked',id,master,-r_out,r_out,-r_out,r_out,-r_out,r_out,psep_amb,hfact,npart,xyzh,.false., &
+                  rmin=rmax,rmax=r_out,nptot=npart_total,centre=.true.,mask=i_belong)
  r_amb2 = (r_ambient*rmax)**2
  nbdy   = 0
  do i=npart_cloud+1,npart
@@ -511,7 +515,7 @@ subroutine get_input_from_prompts()
  call prompt('Enter the radius of the sink particles (in au)',Rsink_au)
  call prompt('Enter the temperature of the cloud (used for initial sound speed)',Temperature)
  call prompt('Enter the mean molecular weight (used for initial sound speed)',mu)
- call prompt('Enter the turbulent virial ratio parameter (2 Ekin/Egrav) ',alphavir)
+ call prompt('Enter the turbulent virial ratio parameter (2 Ekin/Egrav) ',alphavir,0.)
  call prompt('Enter the rotational energy ratio beta_rot = Erot/|Egrav|',beta_rot,0.)
  call prompt('Turbulent velocity field from precalculated cubes? (yes: cubes; no: internal)',vfield_from_cube)
  call prompt('Enter the cloud/ambient density contrast (<= 1: no ambient medium)',density_contrast,0.)
@@ -602,9 +606,9 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(iH2R_in,'iH2R_in',db,errcount=nerr)
  call read_inopt(ieos_in,'ieos_in',db,errcount=nerr)
  call read_inopt(Rsink_au,'Rsink_au',db,errcount=nerr)
- call read_inopt(vfield_from_cube,'vfield_from_cube',db,errcount=nerr)
+ call read_inopt(vfield_from_cube,'vfield_from_cube',db,errcount=nerr,default=.true.) ! older .setup files used cubes
  if (.not.vfield_from_cube) call read_options_turb(db,nerr)
- call read_inopt(alphavir,'alphavir', db, errcount=nerr)
+ call read_inopt(alphavir,'alphavir',db,min=0.,errcount=nerr)
  call read_inopt(beta_rot,'beta_rot',db,min=0.,errcount=nerr)
  call read_inopt(density_contrast,'density_contrast',db,min=0.,errcount=nerr)
  call read_inopt(r_ambient,'r_ambient',db,min=1.,errcount=nerr)
