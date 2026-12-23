@@ -416,7 +416,7 @@ subroutine test_hormone(ntests, npass)
        call checkvalbuf(tempi,Tgrid(j),tol,'T from rho, u',nfail(2),ncheck(2),errmax(2),use_rel_tol)
        call checkvalbuf(pres2,presi,tol,'P from rho, u',nfail(3),ncheck(3),errmax(3),use_rel_tol)
        call checkvalbuf(cv2,cv1,tol_cv,'cv from rho, u',nfail(7),ncheck(7),errmax(7),use_rel_tol)
-       if (do_radiation) call checkvalbuf(cv3,cv1,tol,'cv = u/T',nfail(8),ncheck(8),errmax(8),use_rel_tol)
+       if (do_radiation) call checkvalbuf(cv3,cv1,tol_cv,'cv = u/T',nfail(8),ncheck(8),errmax(8),use_rel_tol)
 
        ! Recalculate u, T, mu from rho, P
        call calc_uT_from_rhoP_gasradrec(rhogrid(i),presi,X,1.-X-Z,tempi,eni2,mu2,ierr,do_radiation=do_radiation)
