@@ -19,16 +19,14 @@ module ionization_mod
 !
  implicit none
 
- real, allocatable, public :: eion(:)
- logical, public                          :: done_ion_setup = .false.
- real, allocatable, private :: logeion(:),arec(:),brec(:),crec(:),drec(:),arec1c(:),brec1c(:)
- real, private                            :: frec,edge,tanh_c,dtanh_c,Trot,Tvib,sigrot,sigvib
- real, parameter, private                 :: sigm_edge = 1.43713233658279d0, &
-                                             dlog=1.e-4
- real, private :: tanh_edge
+ real, allocatable, public  :: eion(:)
+ logical, public            :: done_ion_setup = .false.
+ real, allocatable, private :: logeion(:),arec(:),brec(:),crec(:),drec(:)
+ real, private              :: frec,Trot,Tvib,sigrot,sigvib
 
  public:: cvmol
- private::rapid_tanh,rapid_dtanh,arec1,brec1,rapid_sigm,get_cveff,imurec1
+ private::rapid_tanh,rapid_dtanh,rapid_sigm,rapid_dsigm,&
+          dcvmoldlnT,get_cveff,get_dcveffdlnT,imurec1
 
 contains
 
@@ -39,15 +37,18 @@ contains
 !-----------------------------------------------------------------------
 elemental function rapid_tanh(x)
  real, intent(in) :: x
- real :: a,b,x2,rapid_tanh
+ real             :: u,u2,t,rapid_tanh
 
- if (abs(x)>=tanh_edge) then
-    rapid_tanh = sign(1.,x)-tanh_c/x
+ u = abs(x)*(72./55.)
+
+ if (u <= 1.) then
+    u2 = u*u
+    rapid_tanh = x*(1.-u2*(2./11.-7./275.*u2))
+ elseif (u < 5.) then
+    t = 5.-u
+    rapid_tanh = sign(1.-t**5/2880.,x)
  else
-    x2 = x*x
-    a = ((x2+105.)*x2+945.)*x
-    b = ((x2+28.)*x2+63.)*15.
-    rapid_tanh = a/b
+    rapid_tanh = sign(1.,x)
  endif
 
 end function rapid_tanh
@@ -59,41 +60,20 @@ end function rapid_tanh
 !-----------------------------------------------------------------------
 elemental function rapid_dtanh(x)
  real, intent(in) :: x
- real :: a,b,x2,rapid_dtanh
+ real             :: u,u2,rapid_dtanh
 
- x2 = x*x
- if (abs(x) >= tanh_edge) then
-    rapid_dtanh = dtanh_c/x2
+ u = abs(x)*(72./55.)
+
+ if (u <= 1.) then
+    u2 = u*u
+    rapid_dtanh = 1.-u2*(6./11.-7./55.*u2)
+ elseif (u < 5.) then
+    rapid_dtanh = (5.-u)**4/440.
  else
-    a = (((x2-21.)*x2+420.)*x2-6615.)*x2+59535.
-    b = (x2+28.)*x2+63.
-    rapid_dtanh = a/(15.*b**2)
+    rapid_dtanh = 0.
  endif
 
 end function rapid_dtanh
-
-!-----------------------------------------------------------------------
-!+
-!  Solve for rapid_tanh(x) = 1 using Newton-Raphson method. Solution should
-!  be close to 3.6467385953295328
-!+
-!-----------------------------------------------------------------------
-subroutine solve_tanh_edge(sol)
- real, intent(out) :: sol
- real :: tol=1.e-16,corr,x,x2,num,denom
-
- x = 3.646738
- corr = huge(1.)
- do while (corr/x > tol)
-    x2 = x*x
-    num = 1. - (((x2+105.)*x2+945.)*x)/(((x2+28.)*x2+63.)*15.)
-    denom = -((((x2-21.)*x2+420.)*x2-6615.)*x2+59535.)/(15.*((x2+28.)*x2+63.)**2)
-    corr = num/denom
-    x = x - corr
- enddo
- sol = x
-
-end subroutine solve_tanh_edge
 
 !-----------------------------------------------------------------------
 !+
@@ -102,18 +82,42 @@ end subroutine solve_tanh_edge
 !-----------------------------------------------------------------------
 function rapid_sigm(x)
  real, intent(in) :: x
- real             :: a,b,x2,rapid_sigm
+ real             :: ax,t,rapid_sigm
 
- if (abs(x) >= sigm_edge) then
-    rapid_sigm = sign(1.,x)
+ ax = abs(x)
+
+ if (ax <= 0.5) then
+    rapid_sigm = x
+ elseif (ax < 1.5) then
+    t = 1.5-ax
+    rapid_sigm = sign(1.-t**3*(1.-0.5*t),x)
  else
-    x2=x*x
-    a = 1.01892853+(0.61598944+0.12291505*x2)*x2
-    b = 1.+(0.481799+0.480846*x2)*x2
-    rapid_sigm = x*a/b
+    rapid_sigm = sign(1.,x)
  endif
 
 end function rapid_sigm
+
+!-----------------------------------------------------------------------
+!+
+!  Rapid sigmoidal derivative
+!+
+!-----------------------------------------------------------------------
+elemental function rapid_dsigm(x)
+ real, intent(in) :: x
+ real :: ax,t,rapid_dsigm
+
+ ax = abs(x)
+
+ if (ax <= 0.5) then
+    rapid_dsigm = 1.
+ elseif (ax < 1.5) then
+    t = 1.5 - ax
+    rapid_dsigm = t*t*(3.-2.*t)
+ else
+    rapid_dsigm = 0.
+ endif
+
+end function rapid_dsigm
 
 !-----------------------------------------------------------------------
 !+
@@ -122,14 +126,10 @@ end function rapid_sigm
 !-----------------------------------------------------------------------
 subroutine ionization_setup
  use physcon, only:Rg
- real :: x
 
  if (.not. done_ion_setup) then
-    allocate(eion(1:4),arec(2:4),brec(2:4),crec(1:4),drec(1:4),&
-             arec1c(1:2),brec1c(1:2),logeion(1:4))
+    allocate(eion(1:4),arec(1:4),brec(1:4),crec(1:4),drec(1:4),logeion(1:4))
  endif
-
- call solve_tanh_edge(tanh_edge)
 
  eion(1) = 4.36e12   ! H2   [erg/mol]
  eion(2) = 1.312e13  ! HI   [erg/mol]
@@ -139,20 +139,10 @@ subroutine ionization_setup
 
  ! These fitting parameters are tuned for eosDT in the range X=0.6-0.8
  frec = 0.005
- arec(2:4) = (/ 0.821, 0.829, 0.846 /)
- brec(2:4) = (/ 0.055, 0.055, 0.055 /)
+ arec(1:4) = (/ 0.753, 0.821, 0.829, 0.846 /)
+ brec(1:4) = (/ 0.055, 0.055, 0.055, 0.055 /)
  crec(1:4) = (/ 0.02, 0.025, 0.015, 0.015 /)
  drec(1:4) = (/ 0.05, 0.05, 0.05, 0.05 /)
-
- arec1c(1:2) = (/ log10(3500.)/logeion(1), 0.753 /)
- brec1c(1:2) = (/ 0., 0.055 /)
- edge = -9.4
-
- ! Parameter for rapid tanh function
- x=tanh_edge
- tanh_c = x*(1.-((x*x+105.)*x*x+945.)*x/(((x*x+28.)*x*x+63.)*15.))
- dtanh_c= x*x*((((x*x-21.)*x*x+420.)*x*x-6615.)*x*x+59535.)&
-               / (15.*((x*x+28.)*x*x+63.)**2)
 
  ! Parameters for molecular hydrogen specific heat capacity
  Trot = log(130.)  ! Rotation temperature
@@ -163,31 +153,6 @@ subroutine ionization_setup
  done_ion_setup = .true.
 
 end subroutine ionization_setup
-
-!-----------------------------------------------------------------------
-!+
-!  Molecular hydrogen fit coefficients
-!+
-!-----------------------------------------------------------------------
-real function arec1(x)
- real, intent(in) :: x ! logd
-
- if (x<edge) then
-    arec1 = arec1c(1)
- else
-    arec1 = arec1c(2)
- endif
-end function arec1
-
-real function brec1(x)
- real, intent(in) :: x
-
- if (x<edge) then
-    brec1 = brec1c(1)
- else
-    brec1 = brec1c(2)
- endif
-end function brec1
 
 !-----------------------------------------------------------------------
 !+
@@ -204,60 +169,81 @@ end function cvmol
 
 !-----------------------------------------------------------------------
 !+
+!  Get d(cvmol)/dlnT
+!+
+!-----------------------------------------------------------------------
+function dcvmoldlnT(lnT)
+ real, intent(in) :: lnT
+ real             :: dcvmoldlnT
+
+ dcvmoldlnT = 0.5*( rapid_dsigm((lnT-Trot)/sigrot)/sigrot &
+                  + rapid_dsigm((lnT-Tvib)/sigvib)/sigvib )
+
+end function dcvmoldlnT
+
+!-----------------------------------------------------------------------
+!+
 !  Compute Cv/(mu*Rgas). Becomes complicated when H2 is present.
 !+
 !-----------------------------------------------------------------------
 function get_cveff(lnT,xion,X,Y) result(cveff)
  real, intent(in) :: lnT,xion(1:4),X,Y
- real           :: cveff,imup,Xmol,Xbar,Ybar
+ real             :: cveff,Xmol
 
- if (xion(1) < 1.) then
-    Xmol = (1.-xion(1))*X
-    Xbar = xion(1)*X/(1.-Xmol) ! Hydrogen mass fraction of monatomic part
-    Ybar = Y/(1.-Xmol)         ! Helium mass fraction of monatomic part
-    imup = 0.5*(1.+2.*xion(2))*Xbar+0.25d0*(xion(3)+xion(4)-1.)*Ybar+0.5
-    cveff = cvmol(lnT)/2.*Xmol+1.5*imup*(1.-Xmol)
- else
-    imup = 0.5*(xion(1)+2.*xion(2))*X+0.25*(xion(3)+xion(4)-1.)*Y+0.5
-    cveff = 1.5*imup
- endif
+ Xmol = (1.-xion(1))*X
+
+ cveff = 1.5*( 0.5 *(1.+2.*xion(2))*xion(1)*X &
+                + 0.25*(xion(3)+xion(4)-1.)*Y &
+                + 0.5 *(1.-Xmol) )
+
+ if (Xmol > 0.) cveff = cveff + 0.5*cvmol(lnT)*Xmol
 
 end function get_cveff
 
 !-----------------------------------------------------------------------
 !+
-!  Get ionization fractions (and dxdT) given rho and T
+!  Get ionisation fractions and their derivatives given rho and T
 !+
 !-----------------------------------------------------------------------
-subroutine get_xion(logd,T,Y,xion,dxion)
+subroutine get_xion(logd,T,Y,xion,dxiondlnT,dxiondlnd)
  use io, only:fatal
- real, intent(in)  :: logd,T,Y
- real, intent(out) :: xion(1:4)
- real, intent(out), optional :: dxion(1:4)
+ real, intent(in)     :: logd,T,Y
+ real, intent(out)    :: xion(1:4)
+ real, intent(out), optional :: dxiondlnT(1:4),dxiondlnd(1:4)
  real                        :: logQ,logT,Yfac
- real :: Ttra(1:4),width(1:4),arg(1:4)
+ real, dimension(1:4) :: Ttra,width,arg,dwidthdQ,dargdQ,dxdarg
+ real, parameter      :: iln10 = 1./log(10.)
 
  logT = log10(T)
  logQ = max(-14.,logd)-2.*logT+12.
 
  Yfac = 1.-frec*Y
 
- Ttra (1)   = arec1(logd)*logeion(1)+brec1(logd)*logQ
- Ttra (2:4) = Yfac*arec(2:4)*logeion(2:4)+brec(2:4)*logQ
+ Ttra (1:4) = Yfac*arec(1:4)*logeion(1:4)+brec(1:4)*logQ
  width(1:4) = Ttra(1:4)*crec(1:4)*(1.+drec(1:4)*logQ)
  arg  (1:4) = (logT-Ttra(1:4))/width(1:4)
 
- xion(1:4) = 0.5*(rapid_tanh(arg(1:4))+1.)
+ xion(1:4) = 0.5*(rapid_tanh(arg(1:4)) + 1.)
 
- if (present(dxion)) then
-    dxion(1) = ( width(1)*(1.+2.*brec1(logd)) &
-                + 2.*crec(1)*(logT-Ttra(1))&
-                  *(brec1(logd)*(1.+drec(1)*logQ)+drec(1)*Ttra(1)) )&
-              / (2.*T*width(1)*width(1)) * rapid_dtanh(arg(1))
-    dxion(2:4) = ( width(2:4)*(1.+2.*brec(2:4)) &
-                 + 2.*crec(2:4)*(logT-Ttra(2:4))&
-                   *(brec(2:4)*(1.+drec(2:4)*logQ)+drec(2:4)*Ttra(2:4)) )&
-                / (2.*T*width(2:4)*width(2:4)) * rapid_dtanh(arg(2:4))
+ if (present(dxiondlnT) .or. present(dxiondlnd)) then
+    dwidthdQ(1:4) = crec(1:4)*( brec(1:4)*(1.+drec(1:4)*logQ) &
+                             + drec(1:4)*Ttra(1:4) )
+    dargdQ(1:4) = -(brec(1:4)+arg(1:4)*dwidthdQ(1:4)) / width(1:4)
+    dxdarg(1:4) = rapid_dtanh(arg(1:4))*0.5
+
+    if (present(dxiondlnT)) then
+       dxiondlnT(1:4) = dxdarg(1:4) &
+               * (1./width(1:4)-2.*dargdQ(1:4)) &
+               * (iln10/T)
+    endif
+
+    if (present(dxiondlnd)) then
+       if (logd > -14.) then
+          dxiondlnd(1:4) = dxdarg(1:4)*dargdQ(1:4)*iln10
+       else
+          dxiondlnd(1:4) = 0.
+       endif
+    endif
  endif
 
  if (any(xion<0)) then
@@ -269,6 +255,27 @@ end subroutine get_xion
 
 !-----------------------------------------------------------------------
 !+
+!  Get d(cv_eff) / dlnT
+!+
+!-----------------------------------------------------------------------
+function get_dcveffdlnT(lnT,xion,q,X,Y) result(dcveff)
+ real, intent(in) :: lnT,xion(1:4),q(1:4),X,Y
+ real             :: dcveff,Xmol
+
+ dcveff = 1.5*( X*xion(1)*q(2) + 0.25*Y*(q(3)+q(4)) )
+
+ if (xion(1) < 1.) then
+    Xmol = (1.-xion(1))*X
+
+    dcveff = dcveff &
+          + X*q(1)*(1.5*(1.+xion(2))-0.5*cvmol(lnT)) &
+          + 0.5*Xmol*dcvmoldlnT(lnT)
+ endif
+
+end function get_dcveffdlnT
+
+!-----------------------------------------------------------------------
+!+
 !  Get recombination energy and cv_eff=Cv/mu/Rgas given rho and T
 !+
 !-----------------------------------------------------------------------
@@ -276,11 +283,10 @@ subroutine get_erec_cveff(logd,T,X,Y,erec,cveff,derecdT,dcveffdlnT)
  real, intent(in)  :: logd,T,X,Y
  real, intent(out) :: erec,cveff
  real, intent(out), optional :: derecdT,dcveffdlnT
- real :: e(1:4),xi(1:4),zi(1:4)
- real                        :: lnT,cveff2
+ real :: lnT,e(1:4),xi(1:4),zi(1:4)
 
 ! CAUTION: This is only a poor man's way of implementing recombination energy.
-!          It only should be used for -3.5<logQ<-6 where logQ=logrho-2logT+12.
+!          It only should be used for -8<logQ<-3.5 where logQ=logrho-2logT+12.
 
  e(1) = eion(1)*X*0.5
  e(2) = eion(2)*X
@@ -294,16 +300,12 @@ subroutine get_erec_cveff(logd,T,X,Y,erec,cveff,derecdT,dcveffdlnT)
  endif
 
  erec = sum(e(1:4)*xi(1:4))
- if (present(derecdT)) then
-    derecdT = sum(e(1:4)*zi(1:4))
- endif
+ if (present(derecdT)) derecdT = sum(e(1:4)*zi(1:4))
 
  lnT = log(T)
  cveff = get_cveff(lnT,xi,X,Y)
- if (present(dcveffdlnT)) then
-    cveff2 = get_cveff(lnT+dlog,xi,X,Y)
-    dcveffdlnT = (cveff2-cveff)/dlog
- endif
+ if (present(dcveffdlnT)) dcveffdlnT = get_dcveffdlnT(lnT,xi,T*zi,X,Y)
+
 end subroutine get_erec_cveff
 
 !-----------------------------------------------------------------------
@@ -328,14 +330,14 @@ subroutine get_imurec(logd,T,X,Y,imurec,dimurecdlnT,dimurecdlnd)
  real, intent(in)  :: logd,T,X,Y
  real, intent(out) :: imurec
  real, intent(out), optional :: dimurecdlnT,dimurecdlnd
- real :: xi(1:4),zi(1:4)
- real                        :: imurec2
+ real, dimension(1:4) :: xi,zi,zid
 
-! CAUTION: This is only a poor man's way of implementing recombination energy.
-!          It only should be used for -3.5<logQ<-6 where logQ=logrho-2logT+12.
-
- if (present(dimurecdlnT)) then
-    call get_xion(logd,T,Y,xi,zi)
+ if (present(dimurecdlnT) .and. present(dimurecdlnd)) then
+    call get_xion(logd,T,Y,xi,dxiondlnT=zi,dxiondlnd=zid)
+ elseif (present(dimurecdlnT)) then
+    call get_xion(logd,T,Y,xi,dxiondlnT=zi)
+ elseif (present(dimurecdlnd)) then
+    call get_xion(logd,T,Y,xi,dxiondlnd=zid)
  else
     call get_xion(logd,T,Y,xi)
  endif
@@ -344,10 +346,9 @@ subroutine get_imurec(logd,T,X,Y,imurec,dimurecdlnT,dimurecdlnd)
  if (present(dimurecdlnT)) then
     dimurecdlnT = T*((0.5*zi(1)+zi(2))*X+0.25*(zi(3)+zi(4))*Y)
  endif
+
  if (present(dimurecdlnd)) then
-    call get_xion(logd+dlog,T,Y,xi)
-    imurec2 = imurec1(xi,X,Y)
-    dimurecdlnd = (imurec2-imurec)/(dlog*log(10.))  ! logd is log10(rho), so convert to d/dln(rho)
+    dimurecdlnd = (0.5*zid(1)+zid(2))*X + 0.25*(zid(3)+zid(4))*Y
  endif
 
 end subroutine get_imurec
