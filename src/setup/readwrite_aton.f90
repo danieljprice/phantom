@@ -208,36 +208,31 @@ subroutine write_aton(outputpath,m,pres,temp,r,rho,ene,Xfrac,Yfrac,csound,mu)
  character(len=120), intent(in) :: outputpath
  real,               intent(in), optional :: Xfrac(:),Yfrac(:),csound(:),mu(:)
  character(len=200)              :: headers(100)
- integer                         :: i,ncols,noptionalcols,j,iu
- real, allocatable               :: optionalcols(:,:)
+ integer                         :: i,ncols,noptionalcols,iu
  character(len=*), parameter     :: fmtstring = "(5(es24.16e3,2x),es24.16e3)"
+ character(len=*), parameter     :: fmtcol    = "(2x,es24.16e3)"
 
  ncols = 6
  headers(1:ncols) = (/'         #M/Msun','       radius_cm','         density', &
                       ' internal_energy','     temperature','        pressure'/)
 
- ! Add optional columns
+ ! Add headers for the optional columns, in the order they are written below
  noptionalcols = 0
- allocate(optionalcols(size(r),10))
  if (present(Xfrac)) then
     noptionalcols = noptionalcols + 1
     headers(noptionalcols+ncols) = '        hydrogen'
-    optionalcols(:,noptionalcols) = Xfrac
  endif
  if (present(Yfrac)) then
     noptionalcols = noptionalcols + 1
     headers(noptionalcols+ncols) = '          helium'
-    optionalcols(:,noptionalcols) = Yfrac
  endif
  if (present(mu)) then
     noptionalcols = noptionalcols + 1
     headers(noptionalcols+ncols) = 'molecular_weight'
-    optionalcols(:,noptionalcols) = mu
  endif
  if (present(csound)) then
     noptionalcols = noptionalcols + 1
     headers(noptionalcols+ncols) = '          csound'
-    optionalcols(:,noptionalcols) = csound
  endif
 
  open(newunit=iu,file=outputpath,status='replace')
@@ -250,19 +245,14 @@ subroutine write_aton(outputpath,m,pres,temp,r,rho,ene,Xfrac,Yfrac,csound,mu)
  enddo
  write(iu,'(a24)') trim(adjustl(headers(noptionalcols+ncols)))
 
+ ! write each row: the required columns, then any optional columns, then end the record
  do i=1,size(r)
-    if (noptionalcols <= 0) then
-       write(iu,fmtstring) m(i)/solarm,r(i),rho(i),ene(i),temp(i),pres(i)
-    else
-       write(iu,fmtstring,advance="no") m(i)/solarm,r(i),rho(i),ene(i),temp(i),pres(i)
-       do j=1,noptionalcols
-          if (j==noptionalcols) then
-             write(iu,'(2x,es24.16e3)') optionalcols(i,j)
-          else
-             write(iu,'(2x,es24.16e3)',advance="no") optionalcols(i,j)
-          endif
-       enddo
-    endif
+    write(iu,fmtstring,advance="no") m(i)/solarm,r(i),rho(i),ene(i),temp(i),pres(i)
+    if (present(Xfrac))  write(iu,fmtcol,advance="no") Xfrac(i)
+    if (present(Yfrac))  write(iu,fmtcol,advance="no") Yfrac(i)
+    if (present(mu))     write(iu,fmtcol,advance="no") mu(i)
+    if (present(csound)) write(iu,fmtcol,advance="no") csound(i)
+    write(iu,'(a)') ''
  enddo
  close(iu)
 
