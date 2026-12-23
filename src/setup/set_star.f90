@@ -913,6 +913,10 @@ subroutine shift_stars(nstar,star,x0,v0,&
        call get_star_properties_in_code_units(star(i),rstar,mstar,rcore,mcore,hsoft,lcore,hacc,nerr)
 
        nptmass = nptmass + 1
+       ! start from an empty record, so no properties (e.g. winds) are kept
+       ! from a sink previously stored in this slot (e.g. in moddump_sink2gas)
+       xyzmh_ptmass(:,nptmass)      = 0.
+       vxyz_ptmass(:,nptmass)       = 0.
        xyzmh_ptmass(1:3,nptmass)    = x0(1:3,i)
        xyzmh_ptmass(4,nptmass)      = mstar
        xyzmh_ptmass(ihsoft,nptmass) = hsoft

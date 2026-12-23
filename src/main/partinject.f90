@@ -198,12 +198,14 @@ subroutine update_injected_particles(npartold,npart,istepfrac,nbinmax,time,dtmax
  real                           :: dtext_dum
  !
  !--Exit if particles not added or updated on any MPI task, so that all tasks
- !  take the same branch (and agree on the timestep and number of bins)
+ !  take the same branch (and agree on the timestep and number of bins).
+ !  The total is updated first, since particles may have been deleted
+ !  since npartold was set (e.g. dead wind particles)
  !
+ ntot = reduceall_mpi('+',npart)
  nchanged = 0
  if (npartold /= npart .or. updated_particle) nchanged = 1
  if (reduceall_mpi('max',nchanged) == 0) return
- ntot = reduceall_mpi('+',npart)
 
  if (gr) then
     !

@@ -19,7 +19,7 @@ module cooling_gammie_PL
 !   - eta       : *Power law coefficient of the cooling factor*
 !   - r_beta    : *Characteristic radius of the cooling power law profile*
 !
-! :Dependencies: infile_utils
+! :Dependencies: externalforces, infile_utils, orbital_freq, part
 !
  implicit none
  real, private :: beta_cool = 3., eta = 1.5, r_beta = 50.
@@ -31,15 +31,15 @@ contains
 !+
 !-----------------------------------------------------------------------
 subroutine cooling_Gammie_PL_explicit(xi,yi,zi,ui,dudti)
-
+ use part,           only:xyzmh_ptmass,nptmass
+ use externalforces, only:mass1
+ use orbital_freq,   only:get_omega
  real, intent(in)    :: ui,xi,yi,zi
  real, intent(inout) :: dudti
-
- real :: omegai,r2,tcool1
+ real :: r2,tcool1
 
  r2     = xi*xi + yi*yi + zi*zi
- Omegai = r2**(-0.75)
- tcool1 = Omegai/(beta_cool * (r2/r_beta**2)** (-eta/2))
+ tcool1 = get_omega(xi,yi,zi,xyzmh_ptmass,nptmass,mass1)/(beta_cool * (r2/r_beta**2)** (-eta/2))
  dudti  = dudti - ui*tcool1
 
 end subroutine cooling_Gammie_PL_explicit
