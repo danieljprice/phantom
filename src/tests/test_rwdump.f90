@@ -37,7 +37,7 @@ subroutine test_rwdump(ntests,npass)
                            dustfrac_label,vxyz_ptmass,vxyz_ptmass_label,&
                            vxyzu_label,set_particle_type,iphase,ndustsmall,ndustlarge,ndusttypes,&
                            iorig,copy_particle_all,norig,imloss,use_winds
- use dim,             only:maxp,maxp_requested,maxdustsmall,mpi
+ use dim,             only:maxp,maxp_requested,maxdustsmall,mpi,maxp_alloc
  use memory,          only:allocate_memory,deallocate_memory
  use testutils,       only:checkval,update_test_scores
  use io,              only:idisk1,id,master,iprint,nprocs
@@ -53,6 +53,7 @@ subroutine test_rwdump(ntests,npass)
  integer, intent(inout) :: ntests,npass
  integer :: nfailed(67)
  integer :: i,j,ierr,itest,ngas,ndust,ntot,maxp_old,iu
+ integer(kind=8) :: maxp_alloc_old
  real    :: tfile,hfactfile,time,tol,toldp
  real    :: alphawas,Bextxwas,Bextywas,Bextzwas,polykwas
  real    :: xminwas,xmaxwas,yminwas,ymaxwas,zminwas,zmaxwas
@@ -66,6 +67,9 @@ subroutine test_rwdump(ntests,npass)
 
  ! This test will reallocate memory, so reset at the end
  maxp_old = maxp_requested
+ ! dumps with winds are read into maxp_alloc particles, so keep this small
+ maxp_alloc_old = maxp_alloc
+ maxp_alloc     = maxp
 
  over_tests: do itest = 1,2
 
@@ -340,6 +344,7 @@ subroutine test_rwdump(ntests,npass)
     endif
  enddo over_tests
 
+ maxp_alloc = maxp_alloc_old
  call deallocate_memory
  call allocate_memory(int(maxp_old,kind=8))
  if (id==master) write(*,"(/,a)") '<-- READ/WRITE TEST COMPLETE'

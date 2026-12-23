@@ -1909,7 +1909,7 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
                       else
                          wdrag = wkern_drag(q2j,qj)*hj21*hj1*cnormk_drag
                       endif
-                      if (projvstar<0) then  ! projvstar < 0 = particles are crossing
+                      if (projvstar < 0. .and. dustfraci(l) > 0.) then  ! projvstar < 0 = particles are crossing
                          fsum(ivreldispxi) = fsum(ivreldispxi) + 3.*pmassj*projvstar*runix*wdrag/(rhoi*dustfraci(l))
                          fsum(ivreldispyi) = fsum(ivreldispyi) + 3.*pmassj*projvstar*runiy*wdrag/(rhoi*dustfraci(l))
                          fsum(ivreldispzi) = fsum(ivreldispzi) + 3.*pmassj*projvstar*runiz*wdrag/(rhoi*dustfraci(l))
@@ -2795,7 +2795,7 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
  use growth,         only:get_size
  use dust,           only:idrag,get_ts
  use physcon,        only:fourpi
- use part,           only:Omega_k
+ use growth,         only:Omega_k
  use io,             only:warning
  use physcon,        only:c,kboltz
  use eos_stamatellos,only:duSPH,gradP_cool
