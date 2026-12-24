@@ -784,7 +784,7 @@ ifeq ($(SETUP), cluster)
     GRAVITY=yes
     IND_TIMESTEPS=yes
     KNOWN_SETUP=yes
-    MAXPTMASS=1000
+    MAXPTMASS=5000
 endif
 
 ifeq ($(SETUP), h2region)

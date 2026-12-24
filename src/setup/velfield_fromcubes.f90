@@ -15,36 +15,13 @@ module velfield
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: None
+! :Dependencies: table_utils
 !
  public :: set_velfield_from_cubes
 
  private
 
 contains
-
-!----------------------------------------
-!+
-! Trilinear interpolation from the grid
-!+
-!----------------------------------------
-pure real function vfield_interp(vgrid,iposx,iposy,iposz,delx,dely,delz,deli)
- integer,      intent(in) :: iposx,iposy,iposz
- real(kind=4), intent(in) :: vgrid(:,:,:)
- real,         intent(in) :: delx,dely,delz,deli
- real :: velx1,velx2,vely1,vely2
-
- velx1 = vgrid(iposx,iposy,iposz)   + delx/deli*(vgrid(iposx+1,iposy,iposz)-vgrid(iposx,iposy,iposz))
- velx2 = vgrid(iposx,iposy+1,iposz) + delx/deli*(vgrid(iposx+1,iposy+1,iposz)-vgrid(iposx,iposy+1,iposz))
- vely1 = velx1 + dely/deli*(velx2-velx1)
-
- velx1 = vgrid(iposx,iposy,iposz+1)   + delx/deli*(vgrid(iposx+1,iposy,iposz+1)-vgrid(iposx,iposy,iposz+1))
- velx2 = vgrid(iposx,iposy+1,iposz+1) + delx/deli*(vgrid(iposx+1,iposy+1,iposz+1)-vgrid(iposx,iposy+1,iposz+1))
- vely2 = velx1 + dely/deli*(velx2-velx1)
-
- vfield_interp = vely1 + delz/deli*(vely2-vely1)
-
-end function vfield_interp
 
 !----------------------------------------
 !+
@@ -81,6 +58,7 @@ end subroutine read_cube
 !------------------------------------------------------------------------
 subroutine set_velfield_from_cubes(xyzh,vxyzu,npart,filevx,filevy,filevz,&
                                    amplitude,rmax,falloffnearedge,ierr)
+ use table_utils, only:interp_trilinear
  integer,          intent(in)  :: npart
  real,             intent(in)  :: xyzh(:,:)
  real,             intent(out) :: vxyzu(:,:)
@@ -171,9 +149,9 @@ subroutine set_velfield_from_cubes(xyzh,vxyzu,npart,filevx,filevy,filevz,&
 !
 !--Find interpolated velocities
 !
-    vxyzu(1,i) = amplitude*vfield_interp(velx,iposx,iposy,iposz,delx,dely,delz,deli)
-    vxyzu(2,i) = amplitude*vfield_interp(vely,iposx,iposy,iposz,delx,dely,delz,deli)
-    vxyzu(3,i) = amplitude*vfield_interp(velz,iposx,iposy,iposz,delx,dely,delz,deli)
+    vxyzu(1,i) = amplitude*interp_trilinear(velx,iposx,iposy,iposz,delx/deli,dely/deli,delz/deli)
+    vxyzu(2,i) = amplitude*interp_trilinear(vely,iposx,iposy,iposz,delx/deli,dely/deli,delz/deli)
+    vxyzu(3,i) = amplitude*interp_trilinear(velz,iposx,iposy,iposz,delx/deli,dely/deli,delz/deli)
 
     if (falloffnearedge) then
        if (radius/radnorm > 0.9) then
