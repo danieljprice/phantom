@@ -948,13 +948,13 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
                           alphau,alphaB,bulkvisc,stressmax,&
                           ndrag,nstokes,nsuper,ts_min,ibinnow_m1,ibin_wake,ibin_neighi,&
                           ignoreself,rad,radprop,dens,metrics,apr_level,dt)
- use kernel,      only:radkern2
+ use kernel,      only:radkern2,grkern,wkern,wkern_drag,cnormk,cnormk_drag
  use derivutils,  only:get_grkern_corrected
  use part,        only:igas,idust,isink,iohm,ihall,iambi,maxphase,iactive,xyzmh_ptmass,&
                        iamtype,iamdust,get_partinfo,mhd,maxvxyzu,maxdvdx,igasP,ics,iradP,itemp,&
                        ihsoft
  use dim,         only:maxalpha,maxp,mhd_nonideal,gravity,gr,use_apr,isothermal,&
-                      use_sinktree,disc_viscosity,track_lum,igradomega,igradsoft,igradzeta
+                       use_sinktree,disc_viscosity,track_lum,igradomega,igradsoft,igradzeta
  use part,        only:rho,dvdx,aprmassoftype,shortsinktree
  use nicil,       only:nimhd_get_jcbcb,nimhd_get_dBdt
  use eos,         only:ieos,eos_is_non_ideal,use_var_comp,icooling
@@ -970,17 +970,14 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
 #endif
  use dim,         only:use_dust,use_dustgrowth,ind_timesteps
  use dust,        only:get_ts,idrag,icut_backreaction,ilimitdustflux,irecon,drag_implicit
- use kernel,      only:wkern_drag,cnormk_drag,wkern,cnormk
- use part,        only:ndustsmall,grainsize,graindens,ndustsmall,grainsize,graindens,filfac
- use options,     only:use_porosity
+ use part,        only:ndustsmall,grainsize,graindens,filfac
+ use options,     only:use_porosity,use_dustfrac,ireconav,limit_radiation_flux,two_kernel
  use growth,      only:get_size
- use kernel,      only:wkern,cnormk
 #ifdef IND_TIMESTEPS
  use part,        only:ibin_old,iamboundary
  use timestep_ind,only:get_dt
 #endif
  use timestep,    only:bignumber,overcleanfac
- use options,     only:use_dustfrac,ireconav,limit_radiation_flux
  use units,       only:get_c_code
  use metric_tools,only:imet_minkowski,imetric
  use utils_gr,    only:get_bigv
@@ -1025,7 +1022,10 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  integer(kind=1), intent(in)    :: apr_level(:)
  real,            intent(in)    :: dt
  integer :: j,n,iamtypej
+ integer(kind=1) :: iphasej
  logical :: iactivej,iamgasj,iamdustj,sinkinpair,iamsinki,iamsinkj,is_neigh
+ logical :: need_stress,need_dvdxj,need_hj,cached
+ real    :: hi41cnormk,zetaomegai,pmassi1,fac_zetai,visc_fac_i,alpha_cs_i,rij1_projv
  real    :: rij2,q2i,qi,xj,yj,zj,dx,dy,dz,runix,runiy,runiz,rij1
  real    :: grkerni,grgrkerni,dvx,dvy,dvz,projv,denij,vsigi,vsigu,dudtdissi
  real    :: grkern_tildei,grkern_tildej,omegai,zetai,zetaomegaj
@@ -1085,6 +1085,11 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  real    :: radPj,fgravxi,fgravyi,fgravzi
  real    :: gradP_cooli,gradP_coolj
 
+ need_stress = (mhd .or. realviscosity)
+ need_dvdxj  = (maxdvdx==maxp .and. (realviscosity .or. use_dustgrowth .or. &
+                (use_dust .and. idrag > 0 .and. irecon >= 0)))
+ need_hj     = (disc_viscosity .or. (use_dust .and. use_dustfrac .and. ilimitdustflux))
+
  ! unpack
  xi            = xpartveci(ixi)
  yi            = xpartveci(iyi)
@@ -1099,30 +1104,32 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  omegai        = gradhi
  spsoundi      = xpartveci(ispsoundi)
  tempi         = xpartveci(itempi)
- sxxi          = xpartveci(isxxi)
- sxyi          = xpartveci(isxyi)
- sxzi          = xpartveci(isxzi)
- syyi          = xpartveci(isyyi)
- syzi          = xpartveci(isyzi)
- szzi          = xpartveci(iszzi)
- visctermiso   = xpartveci(ivisctermisoi)
- visctermaniso = xpartveci(ivisctermanisoi)
  pri           = xpartveci(ipri)
  pro2i         = xpartveci(ipro2i)
- etaohmi       = xpartveci(ietaohmi)
- etahalli      = xpartveci(ietahalli)
- etaambii      = xpartveci(ietaambii)
- jcbcbi(1)     = xpartveci(ijcbcbxi)
- jcbcbi(2)     = xpartveci(ijcbcbyi)
- jcbcbi(3)     = xpartveci(ijcbcbzi)
- jcbi(1)       = xpartveci(ijcbxi)
- jcbi(2)       = xpartveci(ijcbyi)
- jcbi(3)       = xpartveci(ijcbzi)
  alphai        = xpartveci(ialphai)
- divBi         = xpartveci(idivBi)
- curlBi(1)     = xpartveci(icurlBxi)
- curlBi(2)     = xpartveci(icurlByi)
- curlBi(3)     = xpartveci(icurlBzi)
+ sxxi = 0.; sxyi = 0.; sxzi = 0.; syyi = 0.; syzi = 0.; szzi = 0.
+ visctermiso = 0.; visctermaniso = 0.; divBi = 0.
+ etaohmi = 0.; etahalli = 0.; etaambii = 0.; jcbcbi = 0.; jcbi = 0.; curlBi = 0.
+ fxi_drag = 0.; fyi_drag = 0.; fzi_drag = 0.; dvdxi = 0.
+ if (need_stress) then
+    sxxi          = xpartveci(isxxi)
+    sxyi          = xpartveci(isxyi)
+    sxzi          = xpartveci(isxzi)
+    syyi          = xpartveci(isyyi)
+    syzi          = xpartveci(isyzi)
+    szzi          = xpartveci(iszzi)
+    visctermiso   = xpartveci(ivisctermisoi)
+    visctermaniso = xpartveci(ivisctermanisoi)
+ endif
+ if (mhd_nonideal) then
+    etaohmi  = xpartveci(ietaohmi)
+    etahalli = xpartveci(ietahalli)
+    etaambii = xpartveci(ietaambii)
+    jcbcbi   = xpartveci(ijcbcbxi:ijcbcbzi)
+    jcbi     = xpartveci(ijcbxi:ijcbzi)
+    curlBi   = xpartveci(icurlBxi:icurlBzi)
+ endif
+ if (mhd) divBi = xpartveci(idivBi)
 
  if (gr) then
     densi      = xpartveci(idensGRi)
@@ -1142,13 +1149,13 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
     graindensi = xpartveci(igraindensi)
     filfaci    = xpartveci(ifilfaci)
  endif
- fxi_drag = xpartveci(ifxi_drag)
- fyi_drag = xpartveci(ifyi_drag)
- fzi_drag = xpartveci(ifzi_drag)
- if (ind_timesteps) then
-    dti      = xpartveci(idti)
+ if (use_dust) then
+    fxi_drag = xpartveci(ifxi_drag)
+    fyi_drag = xpartveci(ifyi_drag)
+    fzi_drag = xpartveci(ifzi_drag)
  endif
- dvdxi(1:9)    = xpartveci(idvxdxi:idvzdzi)
+ if (ind_timesteps) dti = xpartveci(idti)
+ if (maxdvdx==maxp .and. (use_dust .or. gr)) dvdxi(1:9) = xpartveci(idvxdxi:idvzdzi)
 
  if (gr) then
     veli = [vxi,vyi,vzi]
@@ -1182,7 +1189,20 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  ts_min = bignumber
 
  ! radiation
- c_code = get_c_code()
+ c_code = 0.
+ if (do_radiation) c_code = get_c_code()
+
+ ! loop-invariant kernel gradient and disc-viscosity factors for particle i
+ hi41cnormk = real(hi41)*cnormk
+ zetaomegai = real(zetai*omegai)
+ if (pmassi > tiny(pmassi)) then
+    pmassi1 = 1./pmassi
+ else
+    pmassi1 = 0.
+ endif
+ fac_zetai  = 1. + zetaomegai*pmassi1
+ visc_fac_i = -0.5*rho1i*hi
+ alpha_cs_i = alphai*spsoundi
 
  ! various pre-calculated quantities
  if (mhd) then
@@ -1227,12 +1247,19 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  dvdxj(:)  = 0.
  rhoj      = 0.
  rho1j     = 0.
+ hj        = 0.
  gradpj    = 0.
  projsxj   = 0.
  projsyj   = 0.
  projszj   = 0.
+ sxxj = 0.; sxyj = 0.; sxzj = 0.; syyj = 0.; syzj = 0.; szzj = 0.
+ dudtdissi  = 0.
  dudtresist = 0.
  dpsiterm   = 0.
+ autermj    = 0.
+ avBtermj   = 0.
+ vsigavi    = 0.
+ vsigavj    = 0.
  fgravi = 0.
  fgravj = 0.
  phii   = 0.
@@ -1258,36 +1285,35 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
     j = abs(listneigh(n))
     if ((ignoreself) .and. (i==j)) cycle loop_over_neighbours2
 
-    sinkinpair = .false.
-    if (maxphase==maxp) then
-       call get_partinfo(iphase(j),iactivej,iamgasj,iamdustj,iamtypej)
-       iamsinkj = (iamtypej == isink)
-    endif
-
-    !--check if sink in the pair of particles
-    if (iamsinki .or. iamsinkj) then
-       sinkinpair = .true.
+    if (use_sinktree) then
+       iamsinkj   = (j > maxpsph)
+       sinkinpair = (iamsinki .or. iamsinkj)
        if (iamsinkj .and. iamsinki) then ! check if sink pair
           shortsinktree(j-maxpsph,i-maxpsph) = 1
           cycle ! exit force on this pair, will be treated in substep
        endif
+    else
+       iamsinkj   = .false.
+       sinkinpair = .false.
     endif
 
-    if (ifilledcellcache .and. n <= maxcellcache) then
+    cached = (ifilledcellcache .and. n <= maxcellcache)
+    if (cached) then
        ! positions from cache are already mod boundary
-       xj = xyzcache(1,n)
-       yj = xyzcache(2,n)
-       zj = xyzcache(3,n)
+       xj  = xyzcache(1,n)
+       yj  = xyzcache(2,n)
+       zj  = xyzcache(3,n)
+       hj1 = xyzcache(ih1,n)
+    elseif (iamsinkj) then
+       xj  = xyzmh_ptmass(1,j-maxpsph)
+       yj  = xyzmh_ptmass(2,j-maxpsph)
+       zj  = xyzmh_ptmass(3,j-maxpsph)
+       hj1 = 1./xyzmh_ptmass(ihsoft,j-maxpsph)
     else
-       if (iamsinkj) then
-          xj = xyzmh_ptmass(1,j-maxpsph)
-          yj = xyzmh_ptmass(2,j-maxpsph)
-          zj = xyzmh_ptmass(3,j-maxpsph)
-       else
-          xj = xyzh(1,j)
-          yj = xyzh(2,j)
-          zj = xyzh(3,j)
-       endif
+       xj  = xyzh(1,j)
+       yj  = xyzh(2,j)
+       zj  = xyzh(3,j)
+       hj1 = 1./xyzh(4,j)
     endif
     dx = xi - xj
     dy = yi - yj
@@ -1298,18 +1324,7 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
     if (abs(dz) > 0.5*dzbound) dz = dz - dzbound*SIGN(1.0,dz)
 #endif
     rij2 = dx*dx + dy*dy + dz*dz
-    q2i = rij2*hi21
-    if (iamsinkj) then
-       hj1 = 1./xyzmh_ptmass(ihsoft,j-maxpsph)
-    else
-       !--hj is in the cell cache but not in the neighbour cache
-       !  as not accessed during the density summation
-       if (ifilledcellcache .and. n <= maxcellcache) then
-          hj1 = xyzcache(ih1,n)
-       else
-          hj1 = 1./xyzh(4,j)
-       endif
-    endif
+    q2i  = rij2*hi21
     hj21 = hj1*hj1
     q2j  = rij2*hj21
 
@@ -1318,6 +1333,17 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
     if (use_sinktree) is_neigh = is_neigh .and. (.not.sinkinpair)
 
     is_sph_neighbour: if (is_neigh) then
+
+       if (maxphase==maxp) then
+          iphasej = iphase(j)
+          if (abs(int(iphasej)) == igas) then
+             iamtypej = igas
+             iamgasj  = .true.
+             iamdustj = .false.
+          else
+             call get_partinfo(iphasej,iactivej,iamgasj,iamdustj,iamtypej)
+          endif
+       endif
 
        if (rij2 > tiny(rij2)) then
           rij1 = 1./sqrt(rij2)
@@ -1329,7 +1355,7 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
 
        ! neighbour mass from the cache (or tables if uncached); its density and gradh
        ! products are read here, only for actual neighbours
-       if (ifilledcellcache .and. n <= maxcellcache) then
+       if (cached) then
           pmassj = xyzcache(im,n)
        elseif (iamsinkj) then
           pmassj = xyzmh_ptmass(4,j-maxpsph)
@@ -1339,17 +1365,9 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
           pmassj = massoftype(iamtypej)
        endif
        if (iamsinkj) then
-          rhoj       = 0.
-          zetaomegaj = 0.
-#ifdef GRAVITY
-          softomegaj = 0.
-#endif
+          rhoj = 0.
        else
-          rhoj       = rho(j)
-          zetaomegaj = real(gradh(igradzeta,j))*real(gradh(igradomega,j))
-#ifdef GRAVITY
-          softomegaj = real(gradh(igradsoft,j))*real(gradh(igradomega,j))
-#endif
+          rhoj = rho(j)
        endif
 
        grkern_tildei = 0.
@@ -1362,7 +1380,18 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
 #endif
 
        if (q2i < radkern2) then
-          call get_grkern_corrected(q2i,qi,real(hi41),real(zetai*omegai),pmassj,grkerni,grkern_tildei)
+          if (.not.two_kernel) then
+             grkern_tildei = grkern(q2i,qi)*hi41cnormk
+             if (pmassj == pmassi) then
+                grkerni = grkern_tildei*fac_zetai
+             elseif (pmassj > tiny(pmassj)) then
+                grkerni = grkern_tildei*(1. + zetaomegai/pmassj)
+             else
+                grkerni = grkern_tildei
+             endif
+          else
+             call get_grkern_corrected(q2i,qi,real(hi41),zetaomegai,pmassj,grkerni,grkern_tildei)
+          endif
 #ifdef GRAVITY
           call kernel_softening(q2i,qi,phii,fmi)
           phii   = phii*hi1
@@ -1385,7 +1414,23 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
        !
        if (q2j < radkern2) then
           qj = (rij2*rij1)*hj1
-          call get_grkern_corrected(q2j,qj,hj21*hj21,zetaomegaj,pmassi,grkernj,grkern_tildej)
+          if (iamsinkj) then
+             zetaomegaj = 0.
+#ifdef GRAVITY
+             softomegaj = 0.
+#endif
+          else
+             zetaomegaj = real(gradh(igradzeta,j))*real(gradh(igradomega,j))
+#ifdef GRAVITY
+             softomegaj = real(gradh(igradsoft,j))*real(gradh(igradomega,j))
+#endif
+          endif
+          if (.not.two_kernel) then
+             grkern_tildej = grkern(q2j,qj)*(hj21*hj21)*cnormk
+             grkernj       = grkern_tildej*(1. + zetaomegaj*pmassi1)
+          else
+             call get_grkern_corrected(q2j,qj,hj21*hj21,zetaomegaj,pmassi,grkernj,grkern_tildej)
+          endif
 #ifdef GRAVITY
           call kernel_softening(q2j,qj,phij,fmj)
           fmj    = fmj*hj21
@@ -1406,8 +1451,8 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
        if (maxphase == maxp) then
           ! Particle j is a neighbour of an active particle;
           ! flag it to see if it needs to be woken up next step.
-          if (.not.iamboundary(iamtypej)) then
-             ibin_wake(j)  = max(ibinnow_m1,ibin_wake(j))
+          if (iamtypej == igas .or. .not.iamboundary(iamtypej)) then
+             if (ibin_wake(j) < ibinnow_m1) ibin_wake(j) = ibinnow_m1
              ibin_neighi = max(ibin_neighi,ibin_old(j))
           endif
           if (use_dust .and. drag_implicit) then
@@ -1420,7 +1465,7 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
        ! derivation of this term has been performed carefully by DJP to be
        ! correct when h is computed from number density, the expression
        ! reduces to that given in PM07 when m_i=m_j
-       fgrav = 0.5*pmassj*(fmi + fmj) + 0.5*(dsofti + dsoftj*(pmassj/pmassi))
+       fgrav = 0.5*pmassj*(fmi + fmj) + 0.5*(dsofti + dsoftj*(pmassj*pmassi1))
 #else
        fgrav = 0.
 #endif
@@ -1429,8 +1474,6 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
        vxj = vxyzu(1,j)
        vyj = vxyzu(2,j)
        vzj = vxyzu(3,j)
-       projvi = vxi*runix + vyi*runiy + vzi*runiz
-       projvj = vxj*runix + vyj*runiy + vzj*runiz
        dvx = vxi - vxj
        dvy = vyi - vyj
        dvz = vzi - vzj
@@ -1453,6 +1496,8 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
 
        if (gr) then
           !-- Get velocites required in GR shock capturing
+          projvi = vxi*runix + vyi*runiy + vzi*runiz
+          projvj = vxj*runix + vyj*runiy + vzj*runiz
           velj  = [vxj,vyj,vzj]
           metricj(0:3,0:3,1:2) = metrics(:,:,:,j)
           call get_bigv(metricj,velj,bigvj,bigv2j,alphagrj,lorentzj)
@@ -1482,12 +1527,11 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
              vsigavi   = alphai*vsigi
           else
              vsigi     = max(vwavei - beta*projv,0.)
-             vsigavi   = max(alphai*vwavei - beta*projv,0.)
+             if (.not.disc_viscosity) vsigavi = max(alphai*vwavei - beta*projv,0.)
           endif
           if (vsigi > vsigmax) vsigmax = vsigi
 
           if (mhd) then
-             hj   = xyzh(4,j)
              Bxj  = Bevol(1,j)*rhoj
              Byj  = Bevol(2,j)*rhoj
              Bzj  = Bevol(3,j)*rhoj
@@ -1507,8 +1551,10 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
           vsigi = max(-projv,0.0)
           if (vsigi > vsigmax) vsigmax = vsigi
           vsigavi = 0.
-          dBx = 0.; dBy = 0.; dBz = 0.; dB2 = 0.
-          projBi = 0.; projBj = 0.; divBdiffterm = 0.
+          if (mhd) then
+             dBx = 0.; dBy = 0.; dBz = 0.; dB2 = 0.
+             projBi = 0.; projBj = 0.; divBdiffterm = 0.
+          endif
        endif
 
        !--HII regions: count the ionised gas neighbours of i,
@@ -1519,11 +1565,11 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
 
        !--get terms required for particle j
        if (usej) then
-          hj       = 1./hj1
+          if (need_hj) hj = 1./hj1
           rho1j    = 1./rhoj
           rho21j   = rho1j*rho1j
 
-          if (maxdvdx==maxp) dvdxj(:) = dvdx(:,j)
+          if (need_dvdxj) dvdxj(:) = dvdx(:,j)
 
           if (iamgasj) then
              if (use_dustfrac) then
@@ -1533,10 +1579,12 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
                 !--sqrt(epsilon/1-epsilon) method (Ballabio et al. 2018)
                 sqrtrhodustfracj(:) = sqrt(dustfracj(:)/(1.-dustfracj(:)))
              else
-                dustfracj(:) = 0.
-                dustfracjsum = 0.
-                rhogasj      = rhoj
-                sqrtrhodustfracj(:) = 0.
+                if (use_dust) then
+                   dustfracj(:) = 0.
+                   dustfracjsum = 0.
+                   rhogasj      = rhoj
+                   sqrtrhodustfracj(:) = 0.
+                endif
              endif
 
              if (maxalpha==maxp) alphaj  = alphaind(1,j)
@@ -1548,14 +1596,24 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
              !
              !--calculate j terms (which were precalculated outside loop for i)
              !
-             call get_stress(prj,spsoundj,rhoj,rho1j,xj,yj,zj,Bxj,Byj,Bzj, &
-                        pro2j,vwavej, &
-                        sxxj,sxyj,sxzj,syyj,syzj,szzj,visctermisoj,visctermanisoj, &
-                        realviscosity,bulkvisc,dvdxj,stressmax,radPj)
+             if (need_stress) then
+                call get_stress(prj,spsoundj,rhoj,rho1j,xj,yj,zj,Bxj,Byj,Bzj, &
+                           pro2j,vwavej, &
+                           sxxj,sxyj,sxzj,syyj,syzj,szzj,visctermisoj,visctermanisoj, &
+                           realviscosity,bulkvisc,dvdxj,stressmax,radPj)
+             else
+                if (do_radiation) then
+                   pro2j  = (prj + radPj)*rho1j*rho1j
+                   vwavej = sqrt(spsoundj*spsoundj + 4.*radPj/(3.*rhoj))
+                else
+                   pro2j  = prj*rho1j*rho1j
+                   vwavej = spsoundj
+                endif
+             endif
 
              ! shock conductivity / resistivity (mass applied in pair loop)
-             autermj  = 0.5*rho1j*alphau
-             avBtermj = 0.5*alphaB*rho1j*rho1j
+             if (maxvxyzu >= 4) autermj  = 0.5*rho1j*alphau
+             if (mhd)           avBtermj = 0.5*alphaB*rho21j
 
              if (gr) then
                 ! as for particle i
@@ -1563,41 +1621,38 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
                 vsigavj = alphaj*vsigj
              else
                 vsigj = max(vwavej - beta*projv,0.)
-                vsigavj = max(alphaj*vwavej - beta*projv,0.)
+                if (.not.disc_viscosity) vsigavj = max(alphaj*vwavej - beta*projv,0.)
              endif
              if (vsigj > vsigmax) vsigmax = vsigj
           else
              vsigj = max(-projv,0.)
              if (vsigj > vsigmax) vsigmax = vsigj
              vsigavj = 0.; vwavej = 0.; avBtermj = 0.; autermj = 0. ! avoid compiler warnings
-             sxxj = 0.; sxyj = 0.; sxzj = 0.; syyj = 0.; syzj = 0.; szzj = 0.; pro2j = 0.; prj = 0.
-             dustfracj = 0.; dustfracjsum = 0.; sqrtrhodustfracj = 0.
+             if (need_stress) then
+                sxxj = 0.; sxyj = 0.; sxzj = 0.; syyj = 0.; syzj = 0.; szzj = 0.
+             endif
+             pro2j = 0.; prj = 0.
+             if (use_dust) then
+                dustfracj = 0.; dustfracjsum = 0.; sqrtrhodustfracj = 0.
+             endif
           endif
        else ! set to zero terms which are used below without an if (usej)
-          !rhoj      = 0.
-          hj        = 1./hj1
           rho1j     = 0.
           rho21j    = 0.
-
-          autermj   = 0.
-          avBtermj  = 0.
-          psij = 0.
-
           gradpj    = 0.
-          projsxj   = 0.
-          projsyj   = 0.
-          projszj   = 0.
-          projBj = 0.
-          prj   = 0.
-          pro2j = 0.
-          vwavej = 0.
-          vsigavj = 0.
-          spsoundj = 0.
-          dustfracj = 0.
-          dustfracjsum = 0.
-          sqrtrhodustfracj = 0.
-          dvdxj(:) = 0.
-          sxxj = 0.; sxyj = 0.; sxzj = 0.; syyj = 0.; syzj = 0.; szzj = 0.
+          if (maxvxyzu >= 4) autermj = 0.
+          if (mhd) then
+             avBtermj = 0.; psij = 0.; projBj = 0.
+          endif
+          if (need_stress) then
+             projsxj = 0.; projsyj = 0.; projszj = 0.
+             sxxj = 0.; sxyj = 0.; sxzj = 0.; syyj = 0.; syzj = 0.; szzj = 0.
+          endif
+          prj = 0.; pro2j = 0.; vwavej = 0.; vsigavj = 0.; spsoundj = 0.
+          if (use_dust) then
+             dustfracj = 0.; dustfracjsum = 0.; sqrtrhodustfracj = 0.
+          endif
+          if (need_dvdxj) dvdxj(:) = 0.
        endif
 
        ifgas: if (iamgasi .and. iamgasj) then
@@ -1636,16 +1691,19 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
                    qrho2i = -0.5*rho1i*alphai*spsoundi*enthi*du_losi*hi*rij1
                    if (usej) qrho2j = -0.5*rho1j*alphaj*spsoundj*enthj*du_losj*hj*rij1
                 endif
-                dudtdissi = -0.5*pmassj*rho1i*alphai*spsoundi*enthi*du_losi*hi*rij1*projv*grkerni
+                if (maxvxyzu >= 4 .or. track_lum) &
+                   dudtdissi = -0.5*pmassj*rho1i*alphai*spsoundi*enthi*du_losi*hi*rij1*projv*grkerni
              else
+                rij1_projv = rij1*projv
                 if (projv < 0.) then
-                   qrho2i = -0.5*rho1i*(alphai*spsoundi - beta*projv)*hi*rij1*projv
-                   if (usej) qrho2j = -0.5*rho1j*(alphaj*spsoundj - beta*projv)*hj*rij1*projv
+                   qrho2i = visc_fac_i*(alpha_cs_i - beta*projv)*rij1_projv
+                   if (usej) qrho2j = -0.5*rho1j*(alphaj*spsoundj - beta*projv)*hj*rij1_projv
                 else
-                   qrho2i = -0.5*rho1i*alphai*spsoundi*hi*rij1*projv
-                   if (usej) qrho2j = -0.5*rho1j*alphaj*spsoundj*hj*rij1*projv
+                   qrho2i = visc_fac_i*alpha_cs_i*rij1_projv
+                   if (usej) qrho2j = -0.5*rho1j*alphaj*spsoundj*hj*rij1_projv
                 endif
-                dudtdissi = -0.5*pmassj*rho1i*alphai*spsoundi*hi*rij1*projv**2*grkerni
+                if (maxvxyzu >= 4 .or. track_lum) &
+                   dudtdissi = pmassj*visc_fac_i*alpha_cs_i*rij1_projv*projv*grkerni
              endif
           else
              if (projv < 0.) then
@@ -1658,7 +1716,7 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
                 endif
              endif
              !--energy conservation from artificial viscosity
-             dudtdissi = pmassj*qrho2i*projv*grkerni
+             if (maxvxyzu >= 4 .or. track_lum) dudtdissi = pmassj*qrho2i*projv*grkerni
           endif
 
           !--add av term to pressure
@@ -1742,46 +1800,53 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
           endif
           !
           !--get projection of anisotropic part of stress tensor
-          !  in direction of particle pair
+          !  in direction of particle pair (only non-zero for MHD or physical viscosity)
           !
-          projsxi = pmassj*(sxxi*runix + sxyi*runiy + sxzi*runiz)*grkerni
-          projsyi = pmassj*(sxyi*runix + syyi*runiy + syzi*runiz)*grkerni
-          projszi = pmassj*(sxzi*runix + syzi*runiy + szzi*runiz)*grkerni
-          if (usej) then
-             projsxj = pmassj*(sxxj*runix + sxyj*runiy + sxzj*runiz)*grkernj
-             projsyj = pmassj*(sxyj*runix + syyj*runiy + syzj*runiz)*grkernj
-             projszj = pmassj*(sxzj*runix + syzj*runiy + szzj*runiz)*grkernj
-          endif
-          !
-          !--physical viscosity term (direct second derivatives)
-          !
-          if (realviscosity .and. maxdvdx /= maxp) then
-             grgrkerni = -2.*grkerni*rij1
-             gradpi = gradpi + pmassj*visctermiso*projv*grgrkerni
-             projsxi = projsxi + pmassj*visctermaniso*dvx*grgrkerni
-             projsyi = projsyi + pmassj*visctermaniso*dvy*grgrkerni
-             projszi = projszi + pmassj*visctermaniso*dvz*grgrkerni
-             dudtdissi = dudtdissi + pmassj*grgrkerni*(visctermiso*projv**2 &
-                                 + visctermaniso*(dvx*dvx + dvy*dvy + dvz*dvz))
+          if (need_stress) then
+             projsxi = pmassj*(sxxi*runix + sxyi*runiy + sxzi*runiz)*grkerni
+             projsyi = pmassj*(sxyi*runix + syyi*runiy + syzi*runiz)*grkerni
+             projszi = pmassj*(sxzi*runix + syzi*runiy + szzi*runiz)*grkerni
              if (usej) then
-                grgrkernj = -2.*grkernj*rij1
-                gradpj = gradpj + pmassj*visctermisoj*projv*grgrkernj
-                projsxj = projsxj + pmassj*visctermanisoj*dvx*grgrkernj
-                projsyj = projsyj + pmassj*visctermanisoj*dvy*grgrkernj
-                projszj = projszj + pmassj*visctermanisoj*dvz*grgrkernj
+                projsxj = pmassj*(sxxj*runix + sxyj*runiy + sxzj*runiz)*grkernj
+                projsyj = pmassj*(sxyj*runix + syyj*runiy + syzj*runiz)*grkernj
+                projszj = pmassj*(sxzj*runix + syzj*runiy + szzj*runiz)*grkernj
              endif
+             !
+             !--physical viscosity term (direct second derivatives)
+             !
+             if (realviscosity .and. maxdvdx /= maxp) then
+                grgrkerni = -2.*grkerni*rij1
+                gradpi = gradpi + pmassj*visctermiso*projv*grgrkerni
+                projsxi = projsxi + pmassj*visctermaniso*dvx*grgrkerni
+                projsyi = projsyi + pmassj*visctermaniso*dvy*grgrkerni
+                projszi = projszi + pmassj*visctermaniso*dvz*grgrkerni
+                dudtdissi = dudtdissi + pmassj*grgrkerni*(visctermiso*projv**2 &
+                                    + visctermaniso*(dvx*dvx + dvy*dvy + dvz*dvz))
+                if (usej) then
+                   grgrkernj = -2.*grkernj*rij1
+                   gradpj = gradpj + pmassj*visctermisoj*projv*grgrkernj
+                   projsxj = projsxj + pmassj*visctermanisoj*dvx*grgrkernj
+                   projsyj = projsyj + pmassj*visctermanisoj*dvy*grgrkernj
+                   projszj = projszj + pmassj*visctermanisoj*dvz*grgrkernj
+                endif
+             endif
+
+             !--terms used in force
+             gradp  = gradpi + gradpj
+             projsx = projsxi + projsxj
+             projsy = projsyi + projsyj
+             projsz = projszi + projszj
+
+             fsum(ifxi) = fsum(ifxi) - runix*(gradp + fgrav) - projsx
+             fsum(ifyi) = fsum(ifyi) - runiy*(gradp + fgrav) - projsy
+             fsum(ifzi) = fsum(ifzi) - runiz*(gradp + fgrav) - projsz
+          else
+             gradp = gradpi + gradpj
+             fsum(ifxi) = fsum(ifxi) - runix*(gradp + fgrav)
+             fsum(ifyi) = fsum(ifyi) - runiy*(gradp + fgrav)
+             fsum(ifzi) = fsum(ifzi) - runiz*(gradp + fgrav)
           endif
-
-          !--terms used in force
-          gradp = gradpi + gradpj
-          projsx = projsxi + projsxj
-          projsy = projsyi + projsyj
-          projsz = projszi + projszj
-
-          fsum(ifxi) = fsum(ifxi) - runix*(gradp + fgrav) - projsx
-          fsum(ifyi) = fsum(ifyi) - runiy*(gradp + fgrav) - projsy
-          fsum(ifzi) = fsum(ifzi) - runiz*(gradp + fgrav) - projsz
-          fsum(ipot) = fsum(ipot) + pmassj*phii ! no need to symmetrise (see PM07)
+          if (gravity) fsum(ipot) = fsum(ipot) + pmassj*phii ! no need to symmetrise (see PM07)
 
           if (icooling == 9) then
              fsum(igradpxi) = fsum(igradpxi) + runix*(gradP_cooli + gradP_coolj)
@@ -2066,10 +2131,13 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
        !
        rij1 = 1./sqrt(rij2)
 
-       if (iamtypej == isink) then
+       if (iamsinkj) then
           ! mass is not cached in xyzcache, always read from xyzmh_ptmass
           pmassj = xyzmh_ptmass(4,j-maxpsph)
+       elseif (cached) then
+          pmassj = xyzcache(im,n)
        else
+          if (maxphase==maxp) iamtypej = iamtype(iphase(j))
           if (use_apr) then
              pmassj = aprmassoftype(iamtypej,apr_level(j))
           else
@@ -2127,6 +2195,359 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  if (ind_timesteps) xpartveci(idti) = dti
 
 end subroutine compute_forces
+
+!----------------------------------------------------------------
+!+
+!  Fast 2-pass hydro pair-force path for pure-gas runs (no MHD,
+!  dust, radiation, self-gravity, GR, physical viscosity, or
+!  two-kernel). Uses unit-stride SoA distances, branchless hit
+!  compaction, tiled batch kernel gradients, and a lazy per-cell
+!  neighbour attribute cache.
+!+
+!----------------------------------------------------------------
+subroutine compute_forces_gas(i,xpartveci,hi,hi1,hi21,hi41,gradhi,beta,pmassi,&
+                              listneigh,nneigh,xc,yc,zc,hj1c,xyzcache,jcache,icache,attr_state,&
+                              ifilledcellcache,fsum,vsigmax,ts_min,ibinnow_m1,ibin_wake,ibin_neighi,&
+                              ignoreself,vxyzu,iphase,massoftype,eos_vars,gradh,alphaind,alphau,apr_level)
+ use boundary,    only:dxbound,dybound,dzbound
+ use kernel,      only:radkern2,grkern_batch,cnormk
+ use part,        only:igas,maxphase,maxvxyzu,igasP,ics,rho,aprmassoftype,get_partinfo, &
+                       ibin_old,iamboundary
+ use dim,         only:maxalpha,maxp,periodic,use_apr,disc_viscosity,track_lum, &
+                       ind_timesteps,igradomega,igradzeta
+ use neighkdtree, only:nneighblock
+ use timestep,    only:bignumber
+ integer,         intent(in)    :: i,nneigh
+ real,            intent(in)    :: xpartveci(:)
+ real,            intent(in)    :: hi,beta,pmassi,alphau
+ real(kind=8),    intent(in)    :: hi1,hi21,hi41,gradhi
+ integer,         intent(in)    :: listneigh(:)
+ real,            intent(in)    :: xc(nneighblock),yc(nneighblock),zc(nneighblock),hj1c(nneighblock)
+ real,            intent(in)    :: xyzcache(nforcecache,maxcellcache)
+ real,            intent(inout) :: jcache(13,nneighblock)
+ integer(kind=1), intent(inout) :: icache(nneighblock),attr_state(nneighblock)
+ logical,         intent(in)    :: ifilledcellcache,ignoreself
+ real,            intent(out)   :: fsum(:),vsigmax,ts_min
+ integer(kind=1), intent(in)    :: ibinnow_m1
+ integer(kind=1), intent(inout) :: ibin_wake(:)
+ integer(kind=1), intent(out)   :: ibin_neighi
+ real,            intent(in)    :: vxyzu(:,:),massoftype(:),eos_vars(:,:)
+ integer(kind=1), intent(in)    :: iphase(:),apr_level(:)
+ real(kind=4),    intent(in)    :: gradh(:,:),alphaind(:,:)
+ integer, parameter :: ntile = 64
+ integer         :: n,j,k,k1,k2,t,nt,nhit,iamtypej
+ integer         :: hit_n(nneighblock+1),t_n(ntile),t_j(ntile)
+ integer(kind=1) :: iphasej
+ logical         :: iactivej,iamgasj,iamdustj,usej
+ real            :: r2_buf(nneighblock),t_r2(ntile),t_rij1(ntile),t_hj1(ntile),t_hj21(ntile)
+ real            :: t_q2i(ntile),t_qi(ntile),t_q2j(ntile),t_qj(ntile),t_grki(ntile),t_grkj(ntile)
+ real            :: xi,yi,zi,vxi,vyi,vzi,eni,rhoi,rho1i,pri,pro2i,spsoundi,vwavei,alphai,zetai
+ real            :: hi41cnormk,zetaomegai,pmassi1,fac_zetai,visc_fac_i,alpha_cs_i,auterm,tiny_r2
+ real            :: dx,dy,dz,r2,rij,rij1,q2i,q2j,hj1,hj21,runix,runiy,runiz
+ real            :: pmassj,rhoj,rho1j,prj,pro2j,spsoundj,alphaj,zetaomegaj,hj,enj
+ real            :: grkerni,grkernj,grkern_tildei,grkern_tildej
+ real            :: dvx,dvy,dvz,projv,vsigi,vsigj,vsigavi,vsigavj,rij1_projv
+ real            :: qrho2i,qrho2j,gradpi,gradpj,gradp,dudtdissi,denij,rhoav1,vsigu,autermj
+ real            :: s_fx,s_fy,s_fz,s_drhodt,s_dudtdiss,s_dendtdiss
+
+ xi       = xpartveci(ixi)
+ yi       = xpartveci(iyi)
+ zi       = xpartveci(izi)
+ vxi      = xpartveci(ivxi)
+ vyi      = xpartveci(ivyi)
+ vzi      = xpartveci(ivzi)
+ eni      = xpartveci(ieni)
+ vwavei   = xpartveci(ivwavei)
+ rhoi     = xpartveci(irhoi)
+ zetai    = xpartveci(izetai)
+ spsoundi = xpartveci(ispsoundi)
+ pri      = xpartveci(ipri)
+ pro2i    = xpartveci(ipro2i)
+ alphai   = xpartveci(ialphai)
+ rho1i    = 1./rhoi
+
+ hi41cnormk = real(hi41)*cnormk
+ zetaomegai = real(zetai*gradhi)
+ if (pmassi > tiny(pmassi)) then
+    pmassi1 = 1./pmassi
+ else
+    pmassi1 = 0.
+ endif
+ fac_zetai  = 1. + zetaomegai*pmassi1
+ visc_fac_i = -0.5*rho1i*hi
+ alpha_cs_i = alphai*spsoundi
+ auterm     = 0.5*rho1i*alphau
+ tiny_r2    = tiny(r2)
+
+ s_fx = 0.; s_fy = 0.; s_fz = 0.
+ s_drhodt = 0.; s_dudtdiss = 0.; s_dendtdiss = 0.
+ vsigmax = 0.; ts_min = bignumber; ibin_neighi = 0_1
+ vsigavi = 0.; vsigavj = 0.; dudtdissi = 0.
+
+ ! Pass 1: unit-stride squared distances
+ if (periodic) then
+    do n = 1,nneigh
+       dx = xi - xc(n)
+       dy = yi - yc(n)
+       dz = zi - zc(n)
+       if (abs(dx) > 0.5*dxbound) dx = dx - dxbound*sign(1.0,dx)
+       if (abs(dy) > 0.5*dybound) dy = dy - dybound*sign(1.0,dy)
+       if (abs(dz) > 0.5*dzbound) dz = dz - dzbound*sign(1.0,dz)
+       r2_buf(n) = dx*dx + dy*dy + dz*dz
+    enddo
+ else
+    do n = 1,nneigh
+       dx = xi - xc(n)
+       dy = yi - yc(n)
+       dz = zi - zc(n)
+       r2_buf(n) = dx*dx + dy*dy + dz*dz
+    enddo
+ endif
+
+ ! Branchless hit compaction: q2i < radkern2 .or. q2j < radkern2
+ nhit = 0
+ do n = 1,nneigh
+    hit_n(nhit+1) = n
+    r2 = r2_buf(n)
+    nhit = nhit + merge(1,0,(real(r2*hi21) < radkern2) .or. (r2*hj1c(n)*hj1c(n) < radkern2))
+ enddo
+
+ ! Pass 2: tiled kernel-gradient evaluation + lazy per-cell attribute cache + sequential force sums
+ over_tiles: do k1 = 1,nhit,ntile
+    k2 = min(k1+ntile-1,nhit)
+    nt = 0
+    do k = k1,k2
+       n = hit_n(k)
+       j = abs(listneigh(n))
+       if (ignoreself .and. i==j) cycle
+       nt = nt + 1
+       t_n(nt)   = n
+       t_j(nt)   = j
+       t_r2(nt)  = r2_buf(n)
+       t_hj1(nt) = hj1c(n)
+    enddo
+    if (nt == 0) cycle over_tiles
+
+    do t = 1,nt
+       if (t_r2(t) > tiny_r2) then
+          t_rij1(t) = 1./sqrt(t_r2(t))
+          rij       = t_r2(t)*t_rij1(t)
+       else
+          t_rij1(t) = 0.
+          rij       = 0.
+       endif
+       t_q2i(t)  = real(t_r2(t)*hi21)
+       t_qi(t)   = real(rij*hi1)
+       t_hj21(t) = t_hj1(t)*t_hj1(t)
+       t_q2j(t)  = t_r2(t)*t_hj21(t)
+       t_qj(t)   = rij*t_hj1(t)
+    enddo
+
+    call grkern_batch(nt,t_q2i,t_qi,t_grki)
+    call grkern_batch(nt,t_q2j,t_qj,t_grkj)
+
+    do t = 1,nt
+       n    = t_n(t)
+       j    = t_j(t)
+       hj1  = t_hj1(t)
+       hj21 = t_hj21(t)
+       q2i  = t_q2i(t)
+       q2j  = t_q2j(t)
+       rij1 = t_rij1(t)
+
+       if (attr_state(n) == 0_1) then
+          if (maxphase == maxp) then
+             iphasej = iphase(j)
+             if (abs(int(iphasej)) == igas) then
+                iamtypej = igas
+                iamgasj  = .true.
+             else
+                call get_partinfo(iphasej,iactivej,iamgasj,iamdustj,iamtypej)
+             endif
+          else
+             iamtypej = igas
+             iamgasj  = .true.
+          endif
+          icache(n) = int(iamtypej,kind=1)
+          if (iamgasj) then
+             jcache(1:3,n) = vxyzu(1:3,j)
+             rhoj = rho(j)
+             if (rhoj > 0.) then
+                rho1j = 1./rhoj
+             else
+                rho1j = 0.
+             endif
+             prj = eos_vars(igasP,j)
+             jcache(4,n) = rhoj
+             jcache(5,n) = rho1j
+             jcache(6,n) = prj
+             jcache(7,n) = prj*rho1j*rho1j
+             jcache(8,n) = eos_vars(ics,j)
+             if (maxalpha == maxp) then
+                jcache(9,n) = alphaind(1,j)
+             else
+                jcache(9,n) = 0.
+             endif
+             jcache(10,n) = real(gradh(igradzeta,j))*real(gradh(igradomega,j))
+             if (disc_viscosity .and. hj1 > 0.) then
+                jcache(11,n) = 1./hj1
+             else
+                jcache(11,n) = 0.
+             endif
+             if (ifilledcellcache .and. n <= maxcellcache) then
+                jcache(12,n) = xyzcache(im,n)
+             elseif (use_apr) then
+                jcache(12,n) = aprmassoftype(iamtypej,apr_level(j))
+             else
+                jcache(12,n) = massoftype(iamtypej)
+             endif
+             if (maxvxyzu >= 4) then
+                jcache(13,n) = vxyzu(4,j)
+             else
+                jcache(13,n) = 0.
+             endif
+             attr_state(n) = 1_1
+          else
+             attr_state(n) = -1_1
+          endif
+       endif
+
+       iamtypej = int(icache(n))
+       if (ind_timesteps .and. maxphase == maxp) then
+          if (iamtypej == igas .or. .not.iamboundary(iamtypej)) then
+             if (ibin_wake(j) < ibinnow_m1) ibin_wake(j) = ibinnow_m1
+             ibin_neighi = max(ibin_neighi,ibin_old(j))
+          endif
+       endif
+
+       dx = xi - xc(n)
+       dy = yi - yc(n)
+       dz = zi - zc(n)
+       if (periodic) then
+          if (abs(dx) > 0.5*dxbound) dx = dx - dxbound*sign(1.0,dx)
+          if (abs(dy) > 0.5*dybound) dy = dy - dybound*sign(1.0,dy)
+          if (abs(dz) > 0.5*dzbound) dz = dz - dzbound*sign(1.0,dz)
+       endif
+       runix = dx*rij1
+       runiy = dy*rij1
+       runiz = dz*rij1
+
+       if (attr_state(n) /= 1_1) then
+          dvx   = vxi - vxyzu(1,j)
+          dvy   = vyi - vxyzu(2,j)
+          dvz   = vzi - vxyzu(3,j)
+          projv = dvx*runix + dvy*runiy + dvz*runiz
+          vsigi = max(-projv,0.)
+          if (vsigi > vsigmax) vsigmax = vsigi
+          cycle
+       endif
+
+       dvx   = vxi - jcache(1,n)
+       dvy   = vyi - jcache(2,n)
+       dvz   = vzi - jcache(3,n)
+       projv = dvx*runix + dvy*runiy + dvz*runiz
+
+       pmassj = jcache(12,n)
+       if (q2i < radkern2) then
+          grkern_tildei = t_grki(t)*hi41cnormk
+          if (pmassj == pmassi) then
+             grkerni = grkern_tildei*fac_zetai
+          elseif (pmassj > tiny(pmassj)) then
+             grkerni = grkern_tildei*(1. + zetaomegai/pmassj)
+          else
+             grkerni = grkern_tildei
+          endif
+       else
+          grkerni = 0.
+       endif
+
+       if (q2j < radkern2) then
+          zetaomegaj    = jcache(10,n)
+          grkern_tildej = t_grkj(t)*(hj21*hj21)*cnormk
+          grkernj       = grkern_tildej*(1. + zetaomegaj*pmassi1)
+          usej          = .true.
+       else
+          grkernj = 0.
+          usej    = (maxvxyzu >= 4)
+       endif
+
+       vsigi = max(vwavei - beta*projv,0.)
+       if (.not.disc_viscosity) vsigavi = max(alphai*vwavei - beta*projv,0.)
+       if (vsigi > vsigmax) vsigmax = vsigi
+
+       if (usej) then
+          rho1j    = jcache(5,n)
+          pro2j    = jcache(7,n)
+          spsoundj = jcache(8,n)
+          if (maxalpha == maxp) then
+             alphaj = jcache(9,n)
+          else
+             alphaj = alphai
+          endif
+          vsigj = max(spsoundj - beta*projv,0.)
+          if (.not.disc_viscosity) vsigavj = max(alphaj*spsoundj - beta*projv,0.)
+          if (vsigj > vsigmax) vsigmax = vsigj
+       else
+          rho1j = 0.; pro2j = 0.; spsoundj = 0.; alphaj = alphai
+       endif
+
+       qrho2i = 0.; qrho2j = 0.
+       if (disc_viscosity) then
+          rij1_projv = rij1*projv
+          hj         = jcache(11,n)
+          if (projv < 0.) then
+             qrho2i = visc_fac_i*(alpha_cs_i - beta*projv)*rij1_projv
+             if (usej) qrho2j = -0.5*rho1j*(alphaj*spsoundj - beta*projv)*hj*rij1_projv
+          else
+             qrho2i = visc_fac_i*alpha_cs_i*rij1_projv
+             if (usej) qrho2j = -0.5*rho1j*alphaj*spsoundj*hj*rij1_projv
+          endif
+          if (maxvxyzu >= 4 .or. track_lum) dudtdissi = pmassj*visc_fac_i*alpha_cs_i*rij1_projv*projv*grkerni
+       else
+          if (projv < 0.) then
+             qrho2i = -0.5*rho1i*vsigavi*projv
+             if (usej) qrho2j = -0.5*rho1j*vsigavj*projv
+          endif
+          if (maxvxyzu >= 4 .or. track_lum) dudtdissi = pmassj*qrho2i*projv*grkerni
+       endif
+
+       gradpi = pmassj*(pro2i + qrho2i)*grkerni
+       if (usej) then
+          gradpj = pmassj*(pro2j + qrho2j)*grkernj
+       else
+          gradpj = 0.
+       endif
+       gradp    = gradpi + gradpj
+       s_fx     = s_fx - runix*gradp
+       s_fy     = s_fy - runiy*gradp
+       s_fz     = s_fz - runiz*gradp
+       s_drhodt = s_drhodt + pmassj*projv*grkerni
+
+       if (maxvxyzu >= 4 .or. track_lum) then
+          s_dudtdiss = s_dudtdiss + dudtdissi
+          if (maxvxyzu >= 4) then
+             rhoj        = jcache(4,n)
+             prj         = jcache(6,n)
+             enj         = jcache(13,n)
+             denij       = eni - enj
+             rhoav1      = 2./(rhoi + rhoj)
+             vsigu       = sqrt(abs(pri - prj)*rhoav1)
+             autermj     = 0.5*rho1j*alphau
+             s_dendtdiss = s_dendtdiss + vsigu*denij*pmassj*(auterm*grkerni + autermj*grkernj)
+          endif
+       endif
+    enddo
+ enddo over_tiles
+
+ fsum(ifxi)        = s_fx
+ fsum(ifyi)        = s_fy
+ fsum(ifzi)        = s_fz
+ fsum(ipot)        = 0.
+ fsum(idrhodti)    = s_drhodt
+ fsum(idudtdissi)  = s_dudtdiss
+ fsum(idendtdissi) = s_dendtdiss
+
+end subroutine compute_forces_gas
 
 !----------------------------------------------------------------
 !+
@@ -2302,6 +2723,7 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
  logical :: iactivei,iamgasi,iamdusti,iamsinki,realviscosity
 
  realviscosity = (irealvisc > 0)
+ dvdxi(:) = 0.
 
  cell%npcell = 0
  over_parts: do ip = inoderange(1,cell%icell),inoderange(2,cell%icell)
@@ -2349,7 +2771,7 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
        !
        !--velocity gradients, used for reconstruction and physical viscosity
        !
-       if (maxdvdx==maxp) dvdxi(:) = dvdx(:,i)
+       if (maxdvdx==maxp .and. realviscosity) dvdxi(:) = dvdx(:,i)
     endif
 
     if (iamgasi) then
@@ -2519,7 +2941,6 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
           cell%xpartvec(iszzi,cell%npcell)           = szzi
           cell%xpartvec(ivisctermisoi,cell%npcell)   = visctermiso
           cell%xpartvec(ivisctermanisoi,cell%npcell) = visctermaniso
-          cell%xpartvec(ipri,cell%npcell)            = pri
           cell%xpartvec(ipro2i,cell%npcell)          = pro2i
           if (use_dustfrac) then
              cell%xpartvec(itstop:itstopend,cell%npcell) = tstopi
@@ -2578,7 +2999,9 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
           cell%xpartvec(ifyi_drag,cell%npcell)       = fxyz_drag(2,i)
           cell%xpartvec(ifzi_drag,cell%npcell)       = fxyz_drag(3,i)
        endif
-       cell%xpartvec(idvxdxi:idvzdzi,cell%npcell)    = dvdx(1:9,i)
+       if (maxdvdx==maxp .and. (realviscosity .or. use_dust .or. gr)) then
+          cell%xpartvec(idvxdxi:idvzdzi,cell%npcell) = dvdx(1:9,i)
+       endif
     endif
  enddo over_parts
 
@@ -2588,13 +3011,14 @@ subroutine compute_cell(cell,listneigh,nneigh,Bevol,xyzh,vxyzu,fxyzu, &
                         iphase,divcurlv,divcurlB,alphaind,eta_nimhd, eos_vars, &
                         dustfrac,dustprop,fxyz_drag,gradh,ibinnow_m1,ibin_wake,stressmax,xyzcache,&
                         rad,radprop,dens,metrics,apr_level,dt)
- use io,              only:error,id,master
- use dim,             only:maxvxyzu,use_apr,use_sinktree
- use options,         only:implicit_radiation
+ use io,              only:error,id,nprocs
+ use dim,             only:maxvxyzu,use_apr,use_sinktree,gravity,use_dust,gr,mpi
+ use options,         only:implicit_radiation,two_kernel
  use neighkdtree,     only:nneighblock
- use part,            only:get_partinfo,iamgas,mhd,igas,isink,maxphase,massoftype,aprmassoftype
+ use part,            only:get_partinfo,mhd,igas,isink,maxphase,massoftype,aprmassoftype
  use viscosity,       only:irealvisc,bulkvisc
- use eos,             only:iresistive_heating
+ use eos,             only:iresistive_heating,ieos,icooling,eos_is_non_ideal,use_var_comp
+ use HIIRegion,       only:iH2R
  use shock_capturing, only:beta,alphau,alphaB
 
  type(cellforce), intent(inout) :: cell
@@ -2639,25 +3063,63 @@ subroutine compute_cell(cell,listneigh,nneigh,Bevol,xyzh,vxyzu,fxyzu, &
 
  logical                         :: realviscosity
  logical                         :: useresistiveheat
- logical                         :: ignoreself
+ logical                         :: ignoreself,do_fast_gas,full_fsum
 
- integer                         :: i,ip,n1,n2
+ integer                         :: i,ip,j,n,n1,n2,nb,ncached
  real                            :: fsum(maxfsum),vsigmax,tsmin,fonrmaxi
- integer(kind=1)                 :: ibinneigh
+ real                            :: xc(nneighblock),yc(nneighblock),zc(nneighblock),hj1c(nneighblock)
+ real                            :: jcache(13,nneighblock)
+ integer(kind=1)                 :: ibinneigh,iphasei,icache(nneighblock),attr_state(nneighblock)
 
  realviscosity    = (irealvisc > 0)
  useresistiveheat = (iresistive_heating > 0)
+ do_fast_gas      = (.not. gravity .and. .not. use_sinktree .and. .not. mhd .and. &
+                     .not. use_dust .and. .not. do_radiation .and. .not. gr .and. &
+                     .not. realviscosity .and. .not. two_kernel .and. &
+                     icooling /= 9 .and. iH2R == 0 .and. &
+                     .not. (eos_is_non_ideal(ieos) .or. use_var_comp))
+ full_fsum        = (gravity .or. mhd .or. use_dust .or. do_radiation .or. &
+                     use_sinktree .or. icooling == 9 .or. iH2R > 0 .or. (mpi .and. nprocs > 1))
 
  over_blocks: do n1 = 1,max(nneigh,1),nneighblock
     n2 = min(n1+nneighblock-1,nneigh)
+    nb = n2 - n1 + 1
+    if (do_fast_gas .and. nb > 0) then
+       ncached = merge(min(nb,maxcellcache),0,n1 == 1)
+       do n = 1,ncached
+          xc(n)   = xyzcache(1,n)
+          yc(n)   = xyzcache(2,n)
+          zc(n)   = xyzcache(3,n)
+          hj1c(n) = xyzcache(ih1,n)
+       enddo
+       do n = ncached+1,nb
+          j = abs(listneigh(n1+n-1))
+          xc(n)   = xyzh(1,j)
+          yc(n)   = xyzh(2,j)
+          zc(n)   = xyzh(3,j)
+          hj1c(n) = 1./xyzh(4,j)
+       enddo
+       attr_state(1:nb) = 0_1
+    endif
     over_parts: do ip = 1,cell%npcell
 
        if (maxphase==maxp) then
-          call get_partinfo(cell%iphase(ip),iactivei,iamgasi,iamdusti,iamtypei)
-          if (iamtypei == isink) then
-             iamsinki = .true.
-          else
+          iphasei = cell%iphase(ip)
+          if (iphasei == igas) then
+             iactivei = .true.
+             iamtypei = igas
+             iamdusti = .false.
+             iamgasi  = .true.
              iamsinki = .false.
+          elseif (iphasei == -igas) then
+             iactivei = .false.
+             iamtypei = igas
+             iamdusti = .false.
+             iamgasi  = .true.
+             iamsinki = .false.
+          else
+             call get_partinfo(iphasei,iactivei,iamgasi,iamdusti,iamtypei)
+             iamsinki = (iamtypei == isink)
           endif
        else
           iactivei = .true.
@@ -2715,26 +3177,41 @@ subroutine compute_cell(cell,listneigh,nneigh,Bevol,xyzh,vxyzu,fxyzu, &
        !--loop over current particle's neighbours (includes self)
        !
        ignoreself = (cell%owner == id)
-       call compute_forces(i,iamgasi,iamdusti,cell%xpartvec(:,ip),hi,hi1,hi21,hi41,gradhi,gradsofti, &
-                         beta, &
-                         pmassi,listneigh(n1:n2),n2-n1+1,xyzcache,fsum,vsigmax, &
-                         (n1==1),realviscosity,useresistiveheat, &
-                         xyzh,vxyzu,Bevol,cell%iphase(ip),iphase,massoftype, &
-                         divcurlB,eta_nimhd,eos_vars, &
-                         dustfrac,dustprop,fxyz_drag,gradh,divcurlv,alphaind, &
-                         alphau,alphaB,bulkvisc,stressmax, &
-                         cell%ndrag,cell%nstokes,cell%nsuper,tsmin,ibinnow_m1,ibin_wake,ibinneigh, &
-                         ignoreself,rad,radprop,dens,metrics,apr_level,dt)
+       if (do_fast_gas .and. iamgasi .and. .not. iamsinki) then
+          call compute_forces_gas(i,cell%xpartvec(:,ip),hi,hi1,hi21,hi41,gradhi,beta,pmassi, &
+                            listneigh(n1:n2),nb,xc,yc,zc,hj1c,xyzcache,jcache,icache,attr_state, &
+                            (n1==1),fsum,vsigmax,tsmin,ibinnow_m1,ibin_wake,ibinneigh, &
+                            ignoreself,vxyzu,iphase,massoftype,eos_vars,gradh,alphaind,alphau,apr_level)
+       else
+          call compute_forces(i,iamgasi,iamdusti,cell%xpartvec(:,ip),hi,hi1,hi21,hi41,gradhi,gradsofti, &
+                            beta, &
+                            pmassi,listneigh(n1:n2),nb,xyzcache,fsum,vsigmax, &
+                            (n1==1),realviscosity,useresistiveheat, &
+                            xyzh,vxyzu,Bevol,cell%iphase(ip),iphase,massoftype, &
+                            divcurlB,eta_nimhd,eos_vars, &
+                            dustfrac,dustprop,fxyz_drag,gradh,divcurlv,alphaind, &
+                            alphau,alphaB,bulkvisc,stressmax, &
+                            cell%ndrag,cell%nstokes,cell%nsuper,tsmin,ibinnow_m1,ibin_wake,ibinneigh, &
+                            ignoreself,rad,radprop,dens,metrics,apr_level,dt)
+       endif
        if (n1 == 1) then
-          cell%fsums(:,ip)   = fsum
+          if (full_fsum) then
+             cell%fsums(:,ip) = fsum
+          else
+             cell%fsums(1:idendtdissi,ip) = fsum(1:idendtdissi)
+          endif
           cell%vsigmax(ip)   = vsigmax
           cell%tsmin(ip)     = tsmin
           cell%ibinneigh(ip) = ibinneigh
        else
-          ! sums add over blocks, but the largest sink force is a maximum
-          fonrmaxi           = max(cell%fsums(ifonrmaxi,ip),fsum(ifonrmaxi))
-          cell%fsums(:,ip)   = cell%fsums(:,ip) + fsum
-          cell%fsums(ifonrmaxi,ip) = fonrmaxi
+          if (full_fsum) then
+             ! sums add over blocks, but the largest sink force is a maximum
+             fonrmaxi                 = max(cell%fsums(ifonrmaxi,ip),fsum(ifonrmaxi))
+             cell%fsums(:,ip)         = cell%fsums(:,ip) + fsum
+             cell%fsums(ifonrmaxi,ip) = fonrmaxi
+          else
+             cell%fsums(1:idendtdissi,ip) = cell%fsums(1:idendtdissi,ip) + fsum(1:idendtdissi)
+          endif
           cell%vsigmax(ip)   = max(cell%vsigmax(ip),vsigmax)
           cell%tsmin(ip)     = min(cell%tsmin(ip),tsmin)
           cell%ibinneigh(ip) = max(cell%ibinneigh(ip),ibinneigh)
@@ -2764,10 +3241,10 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
                                          ndustres,dustresfacmax,dustresfacmean,&
                                          rad,drad,radprop,dtrad)
 
- use io,             only:fatal,warning
+ use io,             only:fatal,warning,nprocs
  use dim,            only:mhd,mhd_nonideal,track_lum,use_dust,maxdvdx,use_dustgrowth,gr,use_krome,driving,isothermal,&
                           store_dust_temperature,do_nucleation,update_muGamma,h2chemistry,use_apr,use_sinktree,gravity,&
-                          ind_timesteps,ndivcurlB
+                          ind_timesteps,ndivcurlB,mpi
  use eos,            only:ieos,icooling,iopacity_type,ipdv_heating,ishock_heating,correct_entropy_derivative
  use options,        only:alpha,use_dustfrac,implicit_radiation,use_porosity
  use part,           only:iboundary,igas,isink,maxphase,maxvxyzu,nptmass,xyzmh_ptmass,eos_vars, &
@@ -2856,8 +3333,8 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
  real    :: vsigdtc,dtc,dtf,dti,dtcool,dtdiffi,ts_min,dudti
  real    :: dtohmi,dtambii,dthalli,dtvisci,dtdrag,dtdusti,dtclean
  integer :: iamtypei
- logical :: iactivei,iamgasi,iamdusti,iamsinki,realviscosity
- integer(kind=1)       :: ibin_neighi
+ logical :: iactivei,iamgasi,iamdusti,iamsinki,realviscosity,full_fsum
+ integer(kind=1)       :: ibin_neighi,iphasei
 #ifdef IND_TIMESTEPS
  logical               :: allow_decrease,dtcheck
  character(len=16)     :: dtchar
@@ -2870,15 +3347,28 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
  integer               :: ii,ia,ib,ic,ierror
  eni = 0.
  realviscosity = (irealvisc > 0)
+ full_fsum     = (gravity .or. mhd .or. use_dust .or. do_radiation .or. &
+                  use_sinktree .or. icooling == 9 .or. iH2R > 0 .or. (mpi .and. nprocs > 1))
 
  over_parts: do ip = 1,cell%npcell
 
     if (maxphase==maxp) then
-       call get_partinfo(cell%iphase(ip),iactivei,iamgasi,iamdusti,iamtypei)
-       if (iamtypei == isink) then
-          iamsinki = .true.
-       else
+       iphasei = cell%iphase(ip)
+       if (iphasei == igas) then
+          iactivei = .true.
+          iamtypei = igas
+          iamdusti = .false.
+          iamgasi  = .true.
           iamsinki = .false.
+       elseif (iphasei == -igas) then
+          iactivei = .false.
+          iamtypei = igas
+          iamdusti = .false.
+          iamgasi  = .true.
+          iamsinki = .false.
+       else
+          call get_partinfo(iphasei,iactivei,iamgasi,iamdusti,iamtypei)
+          iamsinki = (iamtypei == isink)
        endif
     else
        iactivei = .true.
@@ -2902,7 +3392,11 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
        i = inodeparts(cell%arr_index(ip))
     endif
 
-    fsum(:)       = cell%fsums(:,ip)
+    if (full_fsum) then
+       fsum(:) = cell%fsums(:,ip)
+    else
+       fsum(1:idendtdissi) = cell%fsums(1:idendtdissi,ip)
+    endif
     xpartveci(:)  = cell%xpartvec(:,ip)
     if (icooling == 9 .and. .not.iamsinki) gradP_cool(i) = sqrt(fsum(igradpxi)**2 + fsum(igradpyi)**2 + fsum(igradpzi)**2)
     if (ind_timesteps) ibin_neighi   = cell%ibinneigh(ip)
@@ -2988,7 +3482,7 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
        if (maxvxyzu >= 4) then
           eni = xpartveci(ieni)
        endif
-       if (maxdvdx == maxp) then
+       if (maxdvdx == maxp .and. realviscosity) then
           dvdxi(:) = xpartveci(idvxdxi:idvzdzi)
        else
           dvdxi(:) = 0.

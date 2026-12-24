@@ -56,6 +56,36 @@ pure subroutine get_kernel_tilde(q2,q,wkern,grkern)
 
 end subroutine get_kernel_tilde
 
+!------------------------------------------
+! branchless batch kernel evaluation for hot tiled loops (dens.F90);
+! amortises cross-module call overhead and enables SIMD vectorisation.
+! Scalar get_kernel is retained for single-point callers, gravity, and tests.
+!------------------------------------------
+pure subroutine get_kernel_batch(n,q2in,qin,wout,grout)
+ integer, intent(in)  :: n
+ real,    intent(in)  :: q2in(n),qin(n)
+ real,    intent(out) :: wout(n),grout(n)
+ integer :: i
+ real    :: q,q2
+
+ do i = 1,n
+    q2 = q2in(i)
+    q  = qin(i)
+    wout(i)  = merge((0.5*q - 1.)**8*(4.*q2*q + 6.25*q2 + 4.*q + 1.),0.,q < 2.)
+    grout(i) = merge(q*(0.5*q - 1.)**7*(22.*q2 + 19.25*q + 5.5),0.,q < 2.)
+ enddo
+
+end subroutine get_kernel_batch
+
+pure subroutine get_kernel_tilde_batch(n,q2in,qin,wout,grout)
+ integer, intent(in)  :: n
+ real,    intent(in)  :: q2in(n),qin(n)
+ real,    intent(out) :: wout(n),grout(n)
+
+ call get_kernel_batch(n,q2in,qin,wout,grout)
+
+end subroutine get_kernel_tilde_batch
+
 pure elemental real function wkern(q2,q)
  real, intent(in) :: q2,q
 
@@ -77,6 +107,26 @@ pure elemental real function grkern(q2,q)
  endif
 
 end function grkern
+
+!------------------------------------------
+! branchless batch kernel gradient for hot tiled loops (force.F90);
+! amortises cross-module call overhead and enables SIMD vectorisation.
+! Scalar grkern is retained for single-pair callers, general physics paths, and tests.
+!------------------------------------------
+pure subroutine grkern_batch(n,q2in,qin,grout)
+ integer, intent(in)  :: n
+ real,    intent(in)  :: q2in(n),qin(n)
+ real,    intent(out) :: grout(n)
+ integer :: i
+ real    :: q,q2
+
+ do i = 1,n
+    q2 = q2in(i)
+    q  = qin(i)
+    grout(i) = merge(q*(0.5*q - 1.)**7*(22.*q2 + 19.25*q + 5.5),0.,q < 2.)
+ enddo
+
+end subroutine grkern_batch
 
 pure subroutine get_kernel_grav1(q2,q,wkern,grkern,dphidh)
  real, intent(in)  :: q2,q
