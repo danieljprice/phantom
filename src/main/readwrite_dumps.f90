@@ -44,7 +44,7 @@ contains
 !  (this is everything needed to restart a run)
 !+
 !-------------------------------------------------------------------
-recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
+recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG,ierrwrite)
  use dim,   only:maxp,maxvxyzu,maxalpha,ndivcurlv,ndivcurlB,maxgrav,gravity,use_dust,&
                    track_lum,use_dustgrowth,store_dust_temperature,gr,do_nucleation,&
                    ind_timesteps,mhd_nonideal,use_krome,h2chemistry,update_muGamma,mpi,use_apr
@@ -80,12 +80,13 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
  integer,          intent(in), optional :: iorder(:)
  logical,          intent(in), optional :: sphNG
  integer(kind=8),  intent(in), optional :: ntotal
+ integer,          intent(out), optional :: ierrwrite   ! 1 if the dump file could not be opened
 
  integer, parameter :: isteps_sphNG = 0, iphase0 = 0
  integer(kind=8)    :: ilen(4)
  integer            :: nums(ndatatypes,4)
  integer            :: ipass,k,l,ioffset
- integer            :: ierr,nerr
+ integer            :: ierr,nerr,ierropen
  integer            :: nblocks,nblockarrays,narraylengths
  integer(kind=8)    :: nparttot
  logical            :: sphNGdump,write_itype,use_gas,parallel_write
@@ -94,6 +95,8 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
  character(len=120)    :: blankarray
  type(dump_h)          :: hdr
  real, allocatable :: temparr(:),temparrdg(:)
+
+ if (present(ierrwrite)) ierrwrite = 0
  !
  !--collect global information from MPI threads
  !
@@ -137,6 +140,7 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
  !
  !--open dumpfile
  !
+ ierropen = 0
  masterthread: if (id==master) then
 
     if (idtmax_frac==0) then
@@ -149,35 +153,44 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
        write(iprint,"('-------->                        Writing sub-dumps: ',I4,' of',I4,a,'<--------',/)")  &
          idtmax_frac,idtmax_n,blankarray(1:ioffset)
     endif
-    call open_dumpfile_w(idump,dumpfile,fileid,ierr)
-    if (ierr /= 0) then
+    call open_dumpfile_w(idump,dumpfile,fileid,ierropen)
+    if (ierropen /= 0) then
        call error('write_fulldump','error creating new dumpfile '//trim(dumpfile))
-       return
+    else
+       !
+       !--single values
+       !
+       hdr = allocate_header(nint=maxphead,nreal=maxphead,err=ierr)
+
+       call fill_header(sphNGdump,t,nparttot,npartoftypetot,nblocks,nptmass,hdr,ierr)
+       if (ierr /= 0) call warning('write_fulldump','error filling header arrays')
+
+       call write_header(idump,hdr,ierr)
+       if (ierr /= 0) call error('write_fulldump','error writing header to dumpfile')
+
+       call free_header(hdr,ierr)
+       if (ierr /= 0) call error('write_fulldump','error deallocating header')
+       !
+       !--arrays
+       !
+       !--total number of blocks
+       !  each thread has up to 4 blocks (hydro variables, sink particles, radiative transfer and MHD)
+       !  repeated nblocks times (once for each MPI process)
+       !
+       nblockarrays = narraylengths*nblocks
+       write (idump,iostat=ierr) nblockarrays
     endif
-    !
-    !--single values
-    !
-    hdr = allocate_header(nint=maxphead,nreal=maxphead,err=ierr)
-
-    call fill_header(sphNGdump,t,nparttot,npartoftypetot,nblocks,nptmass,hdr,ierr)
-    if (ierr /= 0) call warning('write_fulldump','error filling header arrays')
-
-    call write_header(idump,hdr,ierr)
-    if (ierr /= 0) call error('write_fulldump','error writing header to dumpfile')
-
-    call free_header(hdr,ierr)
-    if (ierr /= 0) call error('write_fulldump','error deallocating header')
-    !
-    !--arrays
-    !
-    !--total number of blocks
-    !  each thread has up to 4 blocks (hydro variables, sink particles, radiative transfer and MHD)
-    !  repeated nblocks times (once for each MPI process)
-    !
-    nblockarrays = narraylengths*nblocks
-    write (idump,iostat=ierr) nblockarrays
 
  endif masterthread
+
+ !
+ !--all tasks give up together if the master could not open the file: the others would
+ !  otherwise wait in the collective calls below for a master that has already left
+ !
+ if (reduceall_mpi('max',ierropen) /= 0) then
+    if (present(ierrwrite)) ierrwrite = 1
+    return
+ endif
 
  !
  !--columns computed from other arrays: once here, not in every pass of the
@@ -380,7 +393,7 @@ recursive subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
        if (id==master) call warning('write_fulldump','parallel write of '//trim(dumpfile)// &
           ' failed: writing it again, and from now on, one task after another')
        dump_parallel_failed = .true.
-       call write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
+       call write_fulldump(t,dumpfile,ntotal,iorder,sphNG,ierrwrite)
        return
     endif
     call barrier_mpi()   ! the dump is complete on return
@@ -400,9 +413,10 @@ end subroutine write_fulldump
 !  and its bytes in the order they are in memory (put_rec writes them as
 !  they are), and if MPI-IO does direct I/O on the file (mpiio_open): ordinary
 !  writes from several tasks into one file are no faster than the tasks
-!  taking turns.  The master task closes the header to check it and to get
-!  its size (hdrbytes); the file is then open through MPI-IO, or, if the
-!  tasks are to take turns, open again on the master to append.
+!  taking turns.  PHANTOM_DUMP_PARALLEL=always skips the direct I/O test.
+!  The master task closes the header to check it and to get its size
+!  (hdrbytes); the file is then open through MPI-IO, or, if the tasks are
+!  to take turns, open again on the master to append.
 !+
 !--------------------------------------------------------------------
 logical function dump_parallel_ok(dumpfile,hdrbytes) result(ok)
@@ -413,16 +427,17 @@ logical function dump_parallel_ok(dumpfile,hdrbytes) result(ok)
  use dump_utils, only:int1
  character(len=*), intent(in)  :: dumpfile
  integer(kind=8),  intent(out) :: hdrbytes
- character(len=3) :: val
+ character(len=8) :: val
  integer(kind=1)  :: b(64)
  integer(kind=4)  :: m
  integer          :: iu,ierr,ierrmpi
- logical          :: direct
+ logical          :: direct,always
 
  hdrbytes = 0_8
  ok = mpi .and. nprocs > 1 .and. &
       (index(compiler_version(),'GCC') > 0 .or. index(compiler_version(),'Intel') > 0)
  call get_environment_variable('PHANTOM_DUMP_PARALLEL',val)
+ always = (trim(val) == 'always')
  if (scan(val(1:1),'nN0fF') > 0 .or. dump_parallel_failed) ok = .false.
  if (.not.ok) return
  if (id==master) then
@@ -442,7 +457,7 @@ logical function dump_parallel_ok(dumpfile,hdrbytes) result(ok)
  call bcast_mpi(hdrbytes)
  if (ok) then
     call mpiio_open(dumpfile,ierrmpi,direct)
-    ok = (reduceall_mpi('max',merge(1,0,ierrmpi /= 0 .or. .not.direct)) == 0)
+    ok = (reduceall_mpi('max',merge(1,0,ierrmpi /= 0 .or. (.not.direct .and. .not.always))) == 0)
     if (.not.ok .and. ierrmpi == 0) call mpiio_close(ierr)
  endif
  if (.not.ok .and. id==master) then
@@ -481,7 +496,7 @@ subroutine write_smalldump(t,dumpfile)
  character(len=*), intent(in) :: dumpfile
  integer(kind=8) :: ilen(4)
  integer         :: nums(ndatatypes,4)
- integer         :: ierr,ipass,k
+ integer         :: ierr,ierropen,ipass,k
  integer         :: nblocks,nblockarrays,narraylengths
  integer(kind=8) :: nparttot
  logical         :: write_itype
@@ -496,6 +511,7 @@ subroutine write_smalldump(t,dumpfile)
  narraylengths = 2
  if (mhd) narraylengths = 4
 
+ ierropen = 0
  masterthread: if (id==master) then
     !
     !--open dumpfile
@@ -503,32 +519,35 @@ subroutine write_smalldump(t,dumpfile)
     write(iprint,"(/,/,'-------->   TIME = ',g12.4,"// &
                 "': small dump written to file ',a,'   <--------',/)")  t,trim(dumpfile)
 
-    call open_dumpfile_w(idump,dumpfile,fileident('ST'),ierr,singleprec=.true.)
-    if (ierr /= 0) then
+    call open_dumpfile_w(idump,dumpfile,fileident('ST'),ierropen,singleprec=.true.)
+    if (ierropen /= 0) then
        call error('write_smalldump','could not write new dumpfile '//trim(dumpfile))
-       return
+    else
+       !
+       !--single values
+       !
+       hdr = allocate_header(nint=maxphead,nreal=maxphead,err=ierr)
+
+       call fill_header(.false.,t,nparttot,npartoftypetot,nblocks,nptmass,hdr,ierr)
+       if (ierr /= 0) call warning('write_smalldump','error filling header arrays')
+
+       call write_header(idump,hdr,ierr,singleprec=.true.)
+       if (ierr /= 0) call error('write_smalldump','error writing header to dumpfile')
+
+       call free_header(hdr,ierr)
+       if (ierr /= 0) call error('write_smalldump','error deallocating header')
+       !
+       !--arrays: number of array lengths
+       !
+       nblockarrays = narraylengths*nblocks
+       write (idump,iostat=ierr) nblockarrays
+       if (ierr /= 0) call error('write_smalldump','error writing nblockarrays')
     endif
-    !
-    !--single values
-    !
-    hdr = allocate_header(nint=maxphead,nreal=maxphead,err=ierr)
-
-    call fill_header(.false.,t,nparttot,npartoftypetot,nblocks,nptmass,hdr,ierr)
-    if (ierr /= 0) call warning('write_smalldump','error filling header arrays')
-
-    call write_header(idump,hdr,ierr,singleprec=.true.)
-    if (ierr /= 0) call error('write_smalldump','error writing header to dumpfile')
-
-    call free_header(hdr,ierr)
-    if (ierr /= 0) call error('write_smalldump','error deallocating header')
-    !
-    !--arrays: number of array lengths
-    !
-    nblockarrays = narraylengths*nblocks
-    write (idump,iostat=ierr) nblockarrays
-    if (ierr /= 0) call error('write_smalldump','error writing nblockarrays')
 
  endif masterthread
+
+ !--all tasks give up together if the master could not open the file (see write_fulldump)
+ if (reduceall_mpi('max',ierropen) /= 0) return
 
  call start_threadwrite(id,idump,dumpfile)
 

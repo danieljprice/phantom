@@ -268,6 +268,7 @@ subroutine read_infile_and_initial_conditions(infile,logfile,evfile,dumpfile,tim
  real,             intent(out)   :: time
  integer,          intent(out)   :: ierr
  integer :: nerr,nwarn,irestart
+ character(len=len(dumpfile)) :: tmpname
  real :: hfactfile
 
  ierr = 0
@@ -306,7 +307,10 @@ subroutine read_infile_and_initial_conditions(infile,logfile,evfile,dumpfile,tim
 
  ! if starting from a restart dump, rename the dumpfile to that of the previous non-restart dump
  irestart = index(dumpfile,'.restart')
- if (irestart > 0) write(dumpfile,'(2a,i5.5)') dumpfile(:irestart-1),'_',idumpfile
+ if (irestart > 0) then
+    write(tmpname,'(2a,i5.5)') dumpfile(:irestart-1),'_',idumpfile
+    dumpfile = tmpname
+ endif
 
 end subroutine read_infile_and_initial_conditions
 
@@ -868,7 +872,7 @@ end subroutine init_conservation_checks
 !+
 !----------------------------------------------------------------
 subroutine write_initial_dump(time,dumpfile,infile,logfile,evfile)
- use io,               only:id,master,iprint,idisk1,iwritein
+ use io,               only:id,master,iprint,idisk1,iwritein,fatal
  use readwrite_dumps,  only:write_fulldump
  use readwrite_infile, only:write_infile
  use mpiutils,         only:barrier_mpi
@@ -877,7 +881,7 @@ subroutine write_initial_dump(time,dumpfile,infile,logfile,evfile)
  character(len=*), intent(inout) :: dumpfile
  real,             intent(in)    :: time
  character(len=len(dumpfile)) :: dumpfileold
- integer :: ipostmp
+ integer :: ipostmp,ierr
  logical :: iexist
  !
  ! write initial conditions to output file
@@ -888,7 +892,8 @@ subroutine write_initial_dump(time,dumpfile,infile,logfile,evfile)
     if (ipostmp > 0) then
        dumpfileold = dumpfile
        dumpfile = trim(dumpfile(1:ipostmp-1))
-       call write_fulldump(time,trim(dumpfile))
+       call write_fulldump(time,trim(dumpfile),ierrwrite=ierr)
+       if (ierr /= 0) call fatal('initial','could not write '//trim(dumpfile)//', keeping '//trim(dumpfileold))
        if (id==master) call write_infile(infile,logfile,evfile,trim(dumpfile),iwritein,iprint)
        !
        !  delete temporary dump file dump_00000.tmp if it exists

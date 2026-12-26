@@ -14,8 +14,8 @@ module testpart
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: boundary, io, kernel, mpidomain, part, physcon, testutils,
-!   unifdis
+! :Dependencies: boundary, io, kernel, mpidomain, part, physcon,
+!   splitmergeutils, testutils, unifdis
 !
  use testutils, only:update_test_scores,checkval
  implicit none
@@ -37,6 +37,7 @@ subroutine test_part(ntests,npass)
  if (id==master) write(*,"(/,a,/)") '--> TESTING PART MODULE'
 
  call test_accrete_and_kill_routines(ntests, npass)
+ call test_split_a_particle(ntests, npass)
 
  if (id==master) write(*,"(/,a)") '<-- PART MODULE TEST COMPLETE'
 
@@ -130,5 +131,49 @@ subroutine test_accrete_and_kill_routines(ntests, npass)
  call update_test_scores(ntests,nfailed,npass)
 
 end subroutine test_accrete_and_kill_routines
+
+!----------------------------------------------------------
+!+
+!  test that split_a_particle gives each parent and its
+!  children h/nchild^(1/3)
+!+
+!----------------------------------------------------------
+subroutine test_split_a_particle(ntests, npass)
+ use io,              only:id,master
+ use part,            only:xyzh,vxyzu,npart,init_part
+ use splitmergeutils, only:split_a_particle
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: nparent = 3, nchild = 4
+ integer :: nfailed(2*nparent),i,ichild,i1
+ real    :: hfac
+
+ if (id==master) write(*,"(/,a)") '--> testing split_a_particle'
+
+ call init_part()
+ npart = nparent
+ do i=1,nparent
+    xyzh(1:3,i) = 10.*i
+    xyzh(4,i)   = real(i)
+    vxyzu(:,i)  = 0.
+ enddo
+ !
+ ! split as in split_all_particles: the children of parent i are stored after ichild
+ !
+ ichild = npart
+ do i=1,nparent
+    call split_a_particle(nchild,i,xyzh,vxyzu,1,0,ichild)
+    ichild = ichild + nchild - 1
+ enddo
+
+ nfailed = 0
+ hfac = 1./nchild**(1./3.)
+ do i=1,nparent
+    i1 = npart + (i-1)*(nchild-1) + 1
+    call checkval(xyzh(4,i),i*hfac,1.e-12,nfailed(2*i-1),'h of parent')
+    call checkval(nchild-1,xyzh(4,i1:i1+nchild-2),i*hfac,1.e-12,nfailed(2*i),'h of children')
+ enddo
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_split_a_particle
 
 end module testpart
