@@ -625,7 +625,7 @@ subroutine read_dump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,heade
  use io,       only:real4,master,iverbose,error,warning ! do not allow calls to fatal in this routine
  use part,     only:xyzh,vxyzu,massoftype,npart,npartoftype,maxtypes,iphase, &
                     maxphase,isetphase,nptmass,nsinkproperties,maxptmass,get_pmass, &
-                    xyzmh_ptmass,vxyz_ptmass,norig,use_winds,use_dem,idem,npartoftypetot
+                    xyzmh_ptmass,vxyz_ptmass,norig,use_winds,use_dem,idem,ntypetot_file=>npartoftypetot
  use dump_utils,   only:get_dump_size,skipblock,skip_arrays,check_tag,lenid,ndatatypes,read_header, &
                           open_dumpfile_r,get_error_text,ierr_realsize,free_header,read_block_header,&
                           get_blocklimits
@@ -718,7 +718,7 @@ subroutine read_dump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,heade
     call free_header(hdr,ierrh)
     return
  endif
- use_dem = (npartoftypetot(idem) > 0)  ! so that the spin arrays are allocated
+ use_dem = (ntypetot_file(idem) > 0)  ! so that the spin arrays are allocated
 
  call free_header(hdr,ierr)
  !
@@ -917,7 +917,7 @@ subroutine read_smalldump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,
  use dim,      only:maxvxyzu,mhd,maxphase,maxp
  use io,       only:real4,master,iverbose,error,warning ! do not allow calls to fatal in this routine
  use part,     only:npart,npartoftype,maxtypes,nptmass,nsinkproperties,maxptmass, &
-                      massoftype,use_dem,idem,npartoftypetot
+                      massoftype,use_dem,idem,ntypetot_file=>npartoftypetot
  use dump_utils,   only:skipblock,skip_arrays,check_tag,open_dumpfile_r,get_error_text,&
                           ierr_realsize,read_header,extract,free_header,read_block_header,get_blocklimits
  use mpiutils,     only:reduce_mpi,reduceall_mpi
@@ -995,7 +995,7 @@ subroutine read_smalldump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,
     call free_header(hdr,ierr)
     return
  endif
- use_dem = (npartoftypetot(idem) > 0)  ! so that the spin arrays are allocated
+ use_dem = (ntypetot_file(idem) > 0)  ! so that the spin arrays are allocated
 
  call free_header(hdr,ierr)
  !
