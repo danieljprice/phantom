@@ -16,8 +16,8 @@ module checksetup
 !
 ! :Dependencies: HIIRegion, apr, boundary, boundary_dyn, centreofmass,
 !   cooling, dim, dust, dust_formation, eos, externalforces, io, metric,
-!   metric_tools, nicil, options, orbital_freq, part, physcon, ptmass,
-!   ptmass_radiation, sortutils, timestep, units, utils_gr
+!   metric_tools, mpiutils, nicil, options, orbital_freq, part, physcon,
+!   ptmass, ptmass_radiation, sortutils, timestep, units, utils_gr
 !
  implicit none
  public :: check_setup
@@ -63,6 +63,8 @@ subroutine check_setup(nerror,nwarn,restart)
  use metric_tools,    only:imetric,imet_minkowski
  use physcon,         only:au,solarm
  use dust,            only:drag_implicit
+ use part,            only:idem,use_dem
+ use mpiutils,        only:reduceall_mpi
  integer, intent(out) :: nerror,nwarn
  logical, intent(in), optional :: restart
  integer      :: i,nbad,itype,iu,ndead
@@ -94,6 +96,7 @@ subroutine check_setup(nerror,nwarn,restart)
     print*,'ERROR: npartoftype -ve: ',npartoftype(:)
     nerror = nerror + 1
  endif
+ use_dem = (reduceall_mpi('+',npartoftype(idem)) > 0)
  if (sum(npartoftype) > maxp) then
     print*,'ERROR: sum(npartoftype) > maxp ',sum(npartoftype(:))
     nerror = nerror + 1
@@ -586,15 +589,11 @@ subroutine check_setup_ptmass(nerror,nwarn,hmin)
  use part, only:nptmass,xyzmh_ptmass,ihacc,ihsoft,gr,iTeff,sinks_have_luminosity,&
                 ilum,iJ2,ispinx,ispinz,iReff
  use ptmass_radiation, only:isink_radiation
- use ptmass, only:use_fourthorder
  integer, intent(inout) :: nerror,nwarn
  real,    intent(in)    :: hmin
  integer :: i,j,n
  real :: dx(3)
- real :: r,hsink,hsoft,J2
- logical :: isoblate
-
- isoblate = .false.
+ real :: r,hsink,hsoft,J2,r_eff
 
  if (nptmass < 0) then
     print*,' ERROR: nptmass = ',nptmass, ' should be >= 0 '
@@ -653,10 +652,15 @@ subroutine check_setup_ptmass(nerror,nwarn,hmin)
     if (xyzmh_ptmass(4,i) < 0.) cycle
     hsoft = xyzmh_ptmass(ihsoft,i)
     hsink = max(xyzmh_ptmass(ihacc,i),hsoft)
-    if (hsink <= 0.) then
+    r_eff = xyzmh_ptmass(iReff,i)
+    if (hsink <= 0. .and. r_eff <= 0.) then
        nerror = nerror + 1
        print*,'ERROR: sink ',i,' has accretion radius ',xyzmh_ptmass(ihacc,i),&
-              ' and softening radius ',xyzmh_ptmass(ihsoft,i)
+              ', softening length ',hsoft,' and Reff ',r_eff
+    elseif (hsink <= 0.) then
+       nwarn = nwarn + 1
+       print*,'WARNING: sink ',i,' has accretion radius ',xyzmh_ptmass(ihacc,i),&
+              ', softening length ',hsoft,' and Reff ',r_eff
     elseif (hsink <= 0.5*hmin .and. hmin > 0.) then
        nwarn = nwarn + 1
        print*,'WARNING: sink ',i,' has unresolved accretion radius: hmin/racc = ',hmin/hsink
@@ -682,7 +686,6 @@ subroutine check_setup_ptmass(nerror,nwarn,hmin)
     ! in order to specify the rotation direction
     !
     if (J2 > 0.) then
-       isoblate = .true.
        if (dot_product(xyzmh_ptmass(ispinx:ispinz,i),xyzmh_ptmass(ispinx:ispinz,i)) < tiny(0.)) then
           nerror = nerror + 1
           print*,'ERROR! non-zero J2 requires non-zero spin on sink particle ',i
@@ -693,12 +696,6 @@ subroutine check_setup_ptmass(nerror,nwarn,hmin)
        endif
     endif
  enddo
-
- if (isoblate .and. use_fourthorder) then
-    nwarn = nwarn + 1
-    print*, 'WARNING: Substepping integration switched back to leapfrog due to oblateness'
-    use_fourthorder = .false.
- endif
 
  !
  !  check that radiation properties are sensible

@@ -39,8 +39,8 @@ module forces
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: HIIRegion, boundary, cooling, derivutils, dim, dust, eos,
-!   eos_shen, eos_stamatellos, growth, io, io_summary, kdtree, kernel,
+! :Dependencies: HIIRegion, boundary, cooling, dem, derivutils, dim, dust,
+!   eos, eos_shen, eos_stamatellos, growth, io, io_summary, kdtree, kernel,
 !   metric_tools, mpiderivs, mpiforce, mpikdtree, mpimemory, mpiutils,
 !   neighkdtree, nicil, nuclear_burning, options, part, physcon, ptmass,
 !   ptmass_heating, radiation_utils, shock_capturing, timestep,
@@ -116,14 +116,17 @@ module forces
        imsinki         = 52, &
        idvxdxi         = 53, &
        idvzdzi         = 61, &
+ !--predicted spin of dem grains
+       ispinxi         = 62, &
+       ispinzi         = 64, &
  !--dust arrays initial index
-       idustfraci      = 62, &
+       idustfraci      = 65, &
  !--dust arrays final index
-       idustfraciend   = 62 + (maxdusttypes - 1), &
-       itstop          = 63 + (maxdusttypes - 1), &
-       itstopend       = 63 + 2*(maxdusttypes - 1), &
+       idustfraciend   = 65 + (maxdusttypes - 1), &
+       itstop          = 66 + (maxdusttypes - 1), &
+       itstopend       = 66 + 2*(maxdusttypes - 1), &
  !--final dust index
-       lastxpvdust     = 63 + 2*(maxdusttypes - 1), &
+       lastxpvdust     = 66 + 2*(maxdusttypes - 1), &
        iradxii         = lastxpvdust + 1, &
        iradfxi         = lastxpvdust + 2, &
        iradfyi         = lastxpvdust + 3, &
@@ -186,7 +189,11 @@ module forces
        igradpyi       = 36 + 5*(maxdustsmall-1), &
        igradpzi       = 37 + 5*(maxdustsmall-1), &
  !--HII regions: number of ionised neighbours
-       ifronti        = 38 + 5*(maxdustsmall-1)
+       ifronti        = 38 + 5*(maxdustsmall-1), &
+ !--torque on dem grains
+       idspinxi       = 39 + 5*(maxdustsmall-1), &
+       idspinyi       = 40 + 5*(maxdustsmall-1), &
+       idspinzi       = 41 + 5*(maxdustsmall-1)
 
  private
 
@@ -952,10 +959,11 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  use derivutils,  only:get_grkern_corrected
  use part,        only:igas,idust,isink,iohm,ihall,iambi,maxphase,iactive,xyzmh_ptmass,&
                        iamtype,iamdust,get_partinfo,mhd,maxvxyzu,maxdvdx,igasP,ics,iradP,itemp,&
-                       ihsoft
+                       ihsoft,idem
+ use dem,         only:get_ssdem_force,dem_radius,dem_inertia
  use dim,         only:maxalpha,maxp,mhd_nonideal,gravity,gr,use_apr,isothermal,&
                       use_sinktree,disc_viscosity,track_lum,igradomega,igradsoft,igradzeta
- use part,        only:rho,dvdx,aprmassoftype,shortsinktree
+ use part,        only:rho,dvdx,aprmassoftype,shortsinktree,spinpred,iorig,icontact_new
  use nicil,       only:nimhd_get_jcbcb,nimhd_get_dBdt
  use eos,         only:ieos,eos_is_non_ideal,use_var_comp,icooling
  use eos_stamatellos, only:getopac_opdep
@@ -1069,6 +1077,7 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  real    :: alphai,grainmassi,graindensi,filfaci
  logical :: usej
  integer :: iamtypei
+ real    :: dr_dem(3),dv_dem(3),wi_dem(3),wj_dem(3),Ri_dem,Rj_dem
  real    :: radFi(3),radFj(3),radRj,radDFWi,radDFWj,c_code,radkappai,radkappaj,&
             radDi,radDj,radeni,radenj,radlambdai,radlambdaj
  real    :: xi,yi,zi,densi,eni,metrici(0:3,0:3,2)
@@ -1156,17 +1165,17 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  endif
 
  iamtypei = iamtype(iphasei)
- if (iamtypei == isink) then
-    rho1i = 0.
-    iamsinki = .true.
- else
-    rho1i = 1./rhoi
-    iamsinki = .false.
- endif
+ iamsinki = (iamtypei == isink)
+ rho1i = 0.
+ if (.not.iamsinki .and. rhoi > 0.) rho1i = 1./rhoi  ! no density for sinks or dem grains
 
  fsum(:) = 0.
  vsigmax = 0.
  pmassonrhoi = pmassi*rho1i
+ !
+ ! the trial dem contact list of i is rebuilt by every force evaluation
+ !
+ if (allocated(icontact_new) .and. iamtypei == idem) icontact_new(:,i) = 0
 
  ! default settings for active/phase if iphase not used
  iactivej = .true.
@@ -1338,7 +1347,8 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
        else
           pmassj = massoftype(iamtypej)
        endif
-       if (iamsinkj) then
+       if (iamsinkj .or. iamtypej == idem) then
+          ! no grad-h terms for sinks or dem grains (fixed h)
           rhoj       = 0.
           zetaomegaj = 0.
 #ifdef GRAVITY
@@ -1520,7 +1530,8 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
        !--get terms required for particle j
        if (usej) then
           hj       = 1./hj1
-          rho1j    = 1./rhoj
+          rho1j    = 0.
+          if (rhoj > 0.) rho1j = 1./rhoj  ! no density for dem grains
           rho21j   = rho1j*rho1j
 
           if (maxdvdx==maxp) dvdxj(:) = dvdx(:,j)
@@ -2054,6 +2065,18 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
                 endif
              endif
           endif
+          if (iamtypei==idem .and. iamtypej==idem) then
+             !--dem contact force and torque between two grains; the contact
+             !  history is indexed by the local i, so friction needs MPI=no
+             Ri_dem   = dem_radius(hi)
+             Rj_dem   = dem_radius(1./hj1)
+             dr_dem   = (/dx,dy,dz/)
+             dv_dem   = (/dvx,dvy,dvz/)
+             wi_dem   = xpartveci(ispinxi:ispinzi)/dem_inertia(pmassi,Ri_dem)
+             wj_dem   = spinpred(:,j)/dem_inertia(pmassj,Rj_dem)
+             call get_ssdem_force(Ri_dem,Rj_dem,pmassi,pmassj,rij1,dr_dem,fsum(ifxi:ifzi),dv_dem,&
+                                  wi_dem,wj_dem,fsum(idspinxi:idspinzi),i,iorig(j))
+          endif
        endif ifgas
 
 #ifdef GRAVITY
@@ -2251,7 +2274,7 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
                 igradzeta,igradsoft
  use part,      only:iamgas,maxphase,igas,isink,massoftype,get_partinfo,&
                      iohm,ihall,iambi,ndustsmall,iradP,igasP,ics,itemp,aprmassoftype,ihsoft,&
-                     xyzmh_ptmass,rho
+                     xyzmh_ptmass,rho,idem,spinpred
  use viscosity, only:irealvisc,bulkvisc
  use dust,      only:get_ts,idrag
  use options,   only:use_porosity,implicit_radiation
@@ -2345,7 +2368,8 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
 
        hi1  = 1./abs(hi)
        rhoi = rho(i)
-       rho1i = 1./rhoi
+       rho1i = 0.
+       if (rhoi > 0.) rho1i = 1./rhoi  ! no density for dem grains
        !
        !--velocity gradients, used for reconstruction and physical viscosity
        !
@@ -2466,11 +2490,19 @@ subroutine start_cell(cell,iphase,xyzh,vxyzu,gradh,divcurlv,divcurlB,dvdx,Bevol,
        cell%xpartvec(iyi,cell%npcell)                 = xyzh(2,i)
        cell%xpartvec(izi,cell%npcell)                 = xyzh(3,i)
        cell%xpartvec(ihi,cell%npcell)                 = xyzh(4,i)
-       cell%xpartvec(igradhi1,cell%npcell)            = gradh(1,i)
-       cell%xpartvec(izetai,cell%npcell)              = gradh(igradzeta,i)
+       if (iamtypei == idem) then
+          ! dem grains have fixed h, so no grad-h terms
+          cell%xpartvec(igradhi1,cell%npcell)         = 1.
+          cell%xpartvec(izetai,cell%npcell)           = 0.
+          cell%xpartvec(igradhi2,cell%npcell)         = 0.
+          cell%xpartvec(ispinxi:ispinzi,cell%npcell)  = spinpred(:,i)
+       else
+          cell%xpartvec(igradhi1,cell%npcell)         = gradh(1,i)
+          cell%xpartvec(izetai,cell%npcell)           = gradh(igradzeta,i)
 #ifdef GRAVITY
-       cell%xpartvec(igradhi2,cell%npcell)            = gradh(igradsoft,i)
+          cell%xpartvec(igradhi2,cell%npcell)         = gradh(igradsoft,i)
 #endif
+       endif
        cell%xpartvec(ivxi,cell%npcell)                = vxyzu(1,i)
        cell%xpartvec(ivyi,cell%npcell)                = vxyzu(2,i)
        cell%xpartvec(ivzi,cell%npcell)                = vxyzu(3,i)
@@ -2779,7 +2811,8 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
  use nuclear_burning,only:inuclear,energ_nuclear,can_burn
  use part,           only:xspecies
  use dust,           only:drag_implicit
- use part,           only:bin_info,ipertg,fxyz_ptmass_tree
+ use part,           only:bin_info,ipertg,fxyz_ptmass_tree,dspindt,idem
+ use dem,            only:get_dem_dt
 #ifdef IND_TIMESTEPS
  use part,           only:ibin
  use timestep_ind,   only:get_newbin,check_dtmin
@@ -3085,6 +3118,7 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
        fxyzu(2,i) = fsum(ifyi)
        fxyzu(3,i) = fsum(ifzi)
     endif
+    if (iamtypei == idem) dspindt(:,i) = fsum(idspinxi:idspinzi)
     if (use_dust) then
        if (drag_implicit) then
           fxyz_drag(1,i) = fsum(ifdragxi)
@@ -3352,6 +3386,9 @@ subroutine finish_cell_and_store_results(icall,cell,fxyzu,xyzh,vxyzu,poten,dt,dv
     if (abs(fonrmaxi)> epsilon(fonrmaxi)) then
        dtf = min(dtf,C_force*1./sqrt(fonrmaxi))
     endif
+
+    ! dem contact spring timestep
+    if (iamtypei == idem) dtf = min(dtf,get_dem_dt(pmassi))
 
     ! one fluid dust timestep
     if (use_dustfrac .and. iamgasi) then

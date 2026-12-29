@@ -16,7 +16,7 @@ module initial
 !
 ! :Dependencies: HIIRegion, analysis, apr, boundary, boundary_dyn,
 !   centreofmass, checkconserved, checkoptions, checksetup, cons2prim,
-!   cooling, cpuinfo, deriv, dim, dust, dust_formation, dynamic_dtmax,
+!   cooling, cpuinfo, dem, deriv, dim, dust, dust_formation, dynamic_dtmax,
 !   energies, eos, evolve_utils, evwrite, extern_gr, externalforces,
 !   fileutils, forcing, growth, growth_coala, inject, io, io_control,
 !   io_summary, krome_interface, metric, metric_et_utils, metric_tools,
@@ -332,6 +332,7 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  use growth_coala,   only:init_growth_coala
  use porosity,       only:init_porosity,init_filfac
  use eos,            only:init_eos,ieos,gmw,gamma
+ use dem,            only:init_dem
  use nicil,          only:nicil_initialise
  use nicil_sup,      only:use_consistent_gmw
  use dust_formation, only:init_nucleation,set_abundances
@@ -366,6 +367,9 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  !
  call init_eos(ieos,ierr)
  if (ierr /= 0) call fatal('initial','error initialising equation of state')
+
+ ! convert dem contact parameters to code units
+ call init_dem()
 
  ! initialise turbulence driving
  if (driving) then
@@ -627,7 +631,7 @@ subroutine initialise_sink_particle_forces(time,dtextforce,dtsinkgas,logfile,ier
        endif
        call get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,epot_sinksink,dtsinksink,&
                                iexternalforce,time,merge_ij,merge_n,dsdt_ptmass,&
-                               group_info,bin_info)
+                               group_info,bin_info,vxyz_ptmass=vxyz_ptmass)
     endif
 
     if (gr) then

@@ -15,13 +15,13 @@ module testorbits
 ! :Runtime parameters: None
 !
 ! :Dependencies: io, orbits, part, setbinary, sethier_utils,
-!   sethierarchical, setorbit, testutils
+!   sethierarchical, setorbit, setsolarsystem, testutils
 !
  use testutils, only:checkval,update_test_scores
  use orbits,    only:get_eccentricity,get_semimajor_axis, get_orbital_period, &
                      get_E_from_true_anomaly,get_E_from_mean_anomaly, &
                      get_true_anomaly_from_separation,get_time_to_separation, &
-                     convert_flyby_to_elements,escape,pi,rad_to_deg, &
+                     convert_flyby_to_elements,escape,pi,rad_to_deg,deg_to_rad, &
                      get_orbital_elements,get_pericentre_distance,&
                      get_inclination,get_true_anomaly,get_dx_dv_ptmass,orbit_is_parabolic
  use setbinary, only:set_binary
@@ -50,6 +50,7 @@ subroutine test_orbits(ntests,npass)
  call test_set_binary_simple(ntests,npass)
  call test_set_binary_full_elements(ntests,npass)
  call test_set_orbits_nstar(ntests,npass)
+ call test_ecliptic(ntests,npass)
 
 end subroutine test_orbits
 
@@ -413,6 +414,51 @@ subroutine test_set_orbits_nstar(ntests,npass)
  endif
 
 end subroutine test_set_orbits_nstar
+
+!--------------------------------------------
+!+
+!  Test that orbits set from elements in the ecliptic frame
+!  have the ascending node measured from the x axis
+!+
+!--------------------------------------------
+subroutine test_ecliptic(ntests,npass)
+ use setsolarsystem, only:set_orbit_ecliptic
+ integer, intent(inout) :: ntests,npass
+ real    :: mu,a,e,inc,O,w,f,x(3),v(3),xexact(3),vexact(3),vperi,cosi,sini
+ real    :: a_rec,e_rec,i_rec,O_rec,w_rec,f_rec
+ integer :: nfailed(9),ierr
+
+ nfailed = 0
+ mu = 1.; a = 2.; e = 0.3; inc = 20.; O = 50.
+ !
+ ! a body at pericentre with w = 0 sits on the ascending node, at
+ ! longitude O from the x axis, and is moving up through the plane
+ !
+ call set_orbit_ecliptic(mu,a,e,inc,O,0.,x,v,ierr,f=0.)
+ cosi = cos(inc*deg_to_rad)
+ sini = sin(inc*deg_to_rad)
+ vperi = sqrt(mu*(1. + e)/(a*(1. - e)))
+ xexact = a*(1. - e)*(/cos(O*deg_to_rad),sin(O*deg_to_rad),0./)
+ vexact = vperi*(/-cosi*sin(O*deg_to_rad),cosi*cos(O*deg_to_rad),sini/)
+ call checkval(ierr,0,0,nfailed(1),'set_orbit_ecliptic')
+ call checkval(3,x,xexact,tol,nfailed(2),'position at ascending node')
+ call checkval(3,v,vexact,tol,nfailed(3),'velocity at ascending node')
+ !
+ ! elements of a general orbit are recovered from its position and
+ ! velocity, with the node from get_orbital_elements a position angle
+ !
+ inc = 35.; O = 250.; w = 70.; f = 130.
+ call set_orbit_ecliptic(mu,a,e,inc,O,w,x,v,ierr,f=f)
+ call get_orbital_elements(mu,x,v,a_rec,e_rec,i_rec,O_rec,w_rec,f_rec)
+ call checkval(a_rec,a,tol,nfailed(4),'a (ecliptic)')
+ call checkval(e_rec,e,tol,nfailed(5),'e (ecliptic)')
+ call checkval(i_rec,inc,tol,nfailed(6),'inc (ecliptic)')
+ call checkval(modulo(O_rec + 90.,360.),O,tol,nfailed(7),'Omega (ecliptic)')
+ call checkval(w_rec,w,tol,nfailed(8),'w (ecliptic)')
+ call checkval(f_rec,f,tol,nfailed(9),'f (ecliptic)')
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_ecliptic
 
 end module testorbits
 

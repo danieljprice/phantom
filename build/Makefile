@@ -517,7 +517,7 @@ SOURCES= physcon.f90 ${CONFIG} ${SRCKERNEL} io.F90 units.f90 geometry.f90 \
          ${SRCINJECT_DEPS} wind_equations.f90 wind.F90 ptmass_wind.f90 \
          krome.F90 memory.f90 ${SRCRW_DUMPS} ${SRCINJECT} injection.f90 \
          H2regions.f90 subgroup.f90 \
-         quitdump.f90 dens.F90\
+         quitdump.f90 dens.F90 dem.f90 \
          ptmass.F90 force.F90 deriv.f90 ${SRCAPR} readwrite_infile.f90 energies.f90 sort_particles.f90 \
          utils_shuffleparticles.F90 evwrite.f90 substepping.F90 step_leapfrog.f90 writeheader.f90 ${SRCAN} \
          mf_write.f90 egg.f90 evolve_utils.F90 utils_pcg.f90 divb_projection.f90 evolve.f90 \
@@ -634,9 +634,12 @@ libsetup: $(OBJLIBSETUP)
 .PHONY: phantomsetup
 phantomsetup: setup
 
+# sources for setting up solar system bodies
+SRCSETSOLAR= utils_ephemeris.f90 utils_mpc.f90 set_solarsystem.f90
+
 SRCSETSTAR= prompting.f90 density_profiles.f90 readwrite_kepler.f90 readwrite_mesa.f90 readwrite_aton.f90 \
             set_cubic_core.f90 set_fixedentropycore.f90 set_softened_core.f90 \
-            set_star_utils.f90 relax_star.f90 set_star.f90 set_hierarchical.f90 set_orbit.f90
+            set_shape.f90 set_star_utils.f90 relax_star.f90 set_rubblepile.f90 set_star.f90 set_asteroid.f90 set_hierarchical.f90 set_orbit.f90
 
 SRCSETUP= utils_omp.f90 setup_params.f90 \
           ${SRCSETSTAR} set_dust_options.f90 set_units.f90 \
@@ -673,8 +676,9 @@ SRCTESTS=utils_testsuite.f90 test_kernel.f90 \
          test_eos_stam.f90 test_eos.f90 test_externf.f90 test_rwdump.f90 \
          test_step.F90 test_indtstep.f90 ${SRCSETSTAR} utils_filenames.f90 utils_tables.f90 \
          grids_for_setup.f90 test_setdisc.f90 test_setstar.f90 \
-         test_hierarchical.f90 test_damping.f90 test_wind.f90 test_iorig.f90 \
-         test_neigh.f90 test_kdtree.F90 test_orbits.f90 utils_splitmerge.f90 test_part.f90 test_ptmass.f90 test_luminosity.f90\
+         test_hierarchical.f90 test_damping.f90 test_dem.f90 test_setshape.f90 test_wind.f90 test_iorig.f90 \
+         test_neigh.f90 test_kdtree.F90 ${SRCSETSOLAR} test_orbits.f90 \
+         utils_splitmerge.f90 test_part.f90 test_ptmass.f90 test_luminosity.f90\
          test_gnewton.f90 test_corotate.f90 test_gr.f90 test_geometry.f90 \
          test_mpi.f90 test_sedov.f90 test_poly.f90 test_linalg.f90 test_divb_projection.f90 \
          test_radiation.f90 test_units.f90 test_infile.f90 \

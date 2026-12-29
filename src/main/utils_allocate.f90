@@ -42,6 +42,7 @@ module allocutils
       allocate_array_real4_3d, &
       allocate_array_real4_4d, &
       allocate_array_integer8_1d, &
+      allocate_array_integer8_2d, &
       allocate_array_integer4_1d, &
       allocate_array_integer4_1d_long, &
       allocate_array_integer4_2d, &
@@ -174,6 +175,19 @@ subroutine allocate_array_integer8_1d(name, x, n1)
  call print_allocation_stats(name, int((/n1/),kind=8), 'integer(8)')
  call first_touch_int8(x, 1, n1)
 end subroutine allocate_array_integer8_1d
+
+subroutine allocate_array_integer8_2d(name, x, n1, n2)
+ character(len=*),             intent(in)    :: name
+ integer(kind=8), allocatable, intent(inout) :: x(:,:)
+ integer,                      intent(in)    :: n1, n2
+ integer                                        :: allocstat
+
+ allocate(x(n1, n2), stat = allocstat)
+ call check_allocate(name, allocstat)
+ call print_allocation_stats(name, int((/n1, n2/),kind=8), 'integer(8)')
+ call first_touch_int8(x, n1, n2)
+
+end subroutine allocate_array_integer8_2d
 
 subroutine allocate_array_integer4_1d(name, x, n1)
  character(len=*),             intent(in)    :: name

@@ -15,10 +15,10 @@ module testsetstar
 ! :Runtime parameters: None
 !
 ! :Dependencies: checksetup, datafiles, dim, eos, infile_utils, io,
-!   mpidomain, nuclear_burning, options, part, physcon, radiation_utils,
-!   readwrite_aton, readwrite_mesa, relaxstar, rho_profile,
-!   setsoftenedcore, setstar, setstar_utils, sortutils, table_utils,
-!   testutils, units, vectorutils
+!   mpidomain, mpiutils, nuclear_burning, options, part, physcon,
+!   radiation_utils, readwrite_aton, readwrite_mesa, relaxstar,
+!   rho_profile, setshape, setsoftenedcore, setstar, setstar_utils,
+!   sortutils, table_utils, testutils, units, vectorutils
 !
  use testutils, only:checkval,update_test_scores
  implicit none
@@ -63,6 +63,9 @@ subroutine test_setstar(ntests,npass)
 
  ! test polytrope
  if (.not. do_radiation) call test_polytrope(ntests,npass)
+
+ ! test uniform-density body of non-spherical shape
+ if (.not. do_radiation) call test_uniform_shape(ntests,npass)
 
  ! test red supergiant
  call test_redsupergiant(ntests,npass)
@@ -595,6 +598,73 @@ subroutine test_polytrope(ntests,npass)
  call update_test_scores(ntests,nfail,npass)
 
 end subroutine test_polytrope
+
+!-----------------------------------------------------------------------
+!+
+!   uniform-density ellipsoid: mass and mean density follow from its
+!   semi-axes, with or without relaxing an enclosing sphere first
+!+
+!-----------------------------------------------------------------------
+subroutine test_uniform_shape(ntests,npass)
+ use io,        only:id,master,iverbose
+ use part,      only:npart,npartoftype,xyzh,vxyzu,eos_vars,rad,massoftype,hfact,&
+                     xyzmh_ptmass,vxyz_ptmass,nptmass,igas
+ use mpidomain, only:i_belong
+ use mpiutils,  only:reduceall_mpi
+ use options,   only:ieos
+ use physcon,   only:pi
+ use eos,       only:gamma,X_in,Z_in
+ use setstar,   only:star_t,set_star,set_defaults_star,iuniform
+ use setshape,  only:ishape_ellipsoid,inside_shape
+ use units,     only:set_units
+ integer, intent(inout) :: ntests,npass
+ type(star_t) :: star
+ real :: rhozero
+ integer(kind=8) :: ntot
+ real :: dims(3)
+ integer :: ierr,irelax,nfail(4),nout,i
+ logical :: relax
+
+ call set_units(dist=1.d0,mass=1.d0,G=1.d0)
+ ieos = 2
+ gamma = 5./3.
+ iverbose = 0
+ call set_defaults_star(star)
+ star%iprofile = iuniform
+ star%m = '1.'
+ star%r = '1.'
+ star%shape%ishape = ishape_ellipsoid
+ star%shape%dims(1:2) = (/'0.8','0.5'/)
+ star%np = 1000
+ dims = (/1.,0.8,0.5/)
+ do irelax=1,2
+    nfail = 0
+    relax = (irelax==2)
+    npart = 0
+    npartoftype = 0
+    massoftype = 0.
+    nptmass = 0
+    call set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
+                  npart,npartoftype,massoftype,hfact,&
+                  xyzmh_ptmass,vxyz_ptmass,nptmass,ieos,gamma,X_in,Z_in,&
+                  relax=relax,use_var_comp=.false.,write_rho_to_file=.false.,&
+                  rhozero=rhozero,npart_total=ntot,mask=i_belong,ierr=ierr,write_files=.false.)
+    call checkval(ierr,0,0,nfail(1),'set_star with shape = ellipsoid')
+    call checkval(rhozero,1./(4./3.*pi*0.4),1.e-15,nfail(2),'mean density of ellipsoid')
+    call checkval(real(reduceall_mpi('+',npartoftype(igas)))*massoftype(igas),1.,1.e-15,nfail(3),&
+                  'mass of ellipsoid')
+    nout = 0
+    do i=1,npart
+       if (.not.inside_shape(ishape_ellipsoid,dims,xyzh(1:3,i))) nout = nout + 1
+    enddo
+    call checkval(nout,0,0,nfail(4),'particles inside ellipsoid')
+    call update_test_scores(ntests,nfail,npass)
+ enddo
+ npart = 0
+ npartoftype = 0
+ massoftype = 0.
+
+end subroutine test_uniform_shape
 
 !-----------------------------------------------------------------------
 !+

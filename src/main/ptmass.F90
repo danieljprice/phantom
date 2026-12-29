@@ -27,7 +27,7 @@ module ptmass
 !   - h_soft_sinkgas  : *softening length for new sink particles*
 !   - h_soft_sinksink : *softening length between sink particles*
 !   - icreate_sinks   : *allow automatic sink particle creation*
-!   - isink_potential : *sink potential (0=1/r,1=surf)*
+!   - isink_potential : *sink potential (0=1/r,1=surf,2=surf+dem contacts)*
 !   - r_crit          : *critical radius for point mass creation (no new sinks < r_crit from existing sink)*
 !   - r_merge_cond    : *sinks will merge if bound within this radius*
 !   - r_merge_uncond  : *sinks will unconditionally merge within this separation*
@@ -36,7 +36,7 @@ module ptmass
 !   - use_regnbody    : *allow subgroup integration method*
 !   - use_sinktree    : *allow ptmasses to be pushed in the kd-tree*
 !
-! :Dependencies: HIIRegion, boundary, densityforce, dim, eos,
+! :Dependencies: HIIRegion, boundary, dem, densityforce, dim, eos,
 !   eos_barotropic, eos_piecewise, extern_geopot, extern_gr,
 !   externalforces, infile_utils, io, io_summary, kernel, metric_tools,
 !   mpidomain, mpiutils, neighkdtree, options, orbits, part, physcon,
@@ -178,7 +178,7 @@ subroutine get_accel_sink_gas(nptmass,xi,yi,zi,hi,xyzmh_ptmass,fxi,fyi,fzi,phi, 
  real                             :: ftmpxi,ftmpyi,ftmpzi
  real                             :: dx,dy,dz,rr2,ddr,dr3,f1,f2,pmassj,J2,shat(3),Rsink
  real                             :: hsoft,hsoft1,hsoft21,q2i,qi,psoft,fsoft
- real                             :: fxj,fyj,fzj,dsx,dsy,dsz,fac,r
+ real                             :: fxj,fyj,fzj,dsx,dsy,dsz
  integer                          :: j
  logical                          :: tofrom,extrap,pert_on_subg
  !
@@ -264,20 +264,8 @@ subroutine get_accel_sink_gas(nptmass,xi,yi,zi,hi,xyzmh_ptmass,fxi,fyi,fzi,phi, 
        ! acceleration of sink from gas
        if (tofrom) f2 = pmassi*dr3
 
-       ! modified potential
-       select case (isink_potential)
-       case(1)
-          ! Ayliffe & Bate (2010) equation 2 (prevent accretion on to sink)
-          Rsink = xyzmh_ptmass(iReff,j)
-          r=1./ddr
-          if (Rsink > 0. .and. r < 2*Rsink) then
-             fac = (1. - (2. - r/Rsink)**4)
-             f1 = f1*fac
-             f2 = f2*fac
-             phi = phi - pmassj*(r**3/3.-4.*r**2*Rsink+24.*r*Rsink**2 &
-                  -16.*Rsink**4/r-32.*Rsink**3*log(r))/Rsink**4
-          endif
-       end select
+       ! modified potential, giving gas a surface to sit on (also for hard-surface sinks)
+       if (isink_potential >= 1) call get_surface_force(xyzmh_ptmass(iReff,j),pmassj,ddr,phi,f1,f2)
 
        ftmpxi = ftmpxi - dx*f1
        ftmpyi = ftmpyi - dy*f1
@@ -357,6 +345,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
                           fgr_ptmass
  use extern_gr,      only:get_grforce
  use timestep,       only:C_force,bignumber,dtf_gr_ptmass_min
+ use dem,            only:get_ssdem_force,dem_inertia
  integer, intent(in)  :: nptmass
  integer, intent(in)  :: iexternalforce
  real,    intent(in)  :: xyzmh_ptmass(nsinkproperties,nptmass)
@@ -379,6 +368,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  real    :: xyzhi(4),vxyz(3),densi,pri,uui,fstar(3)
  real    :: J2i,rsinki,shati(3)
  real    :: J2j,rsinkj,shatj(3)
+ real    :: wi(3),wj(3),dv(3),dr(3),fdem(3),torque(3)
  integer :: k,l,i,j,gidi,gidj,compi
  logical :: extrap,calc_gr,do_recompute_gr
 
@@ -423,10 +413,10 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  !$omp parallel do default(none) &
  !$omp shared(nptmass,xyzmh_ptmass,fxyz_ptmass,merge_ij,r_merge2,dsdt_ptmass) &
  !$omp shared(iexternalforce,ti,h_soft_sinksink,potensoft0,hsoft1,hsoft21) &
- !$omp shared(extrapfac,extrap,fsink_old,h_acc,icreate_sinks,use_sinktree) &
+ !$omp shared(extrapfac,extrap,fsink_old,h_acc,icreate_sinks,isink_potential,use_sinktree) &
  !$omp shared(group_info,bin_info,use_regnbody,shortsinktree) &
  !$omp shared(vxyz_ptmass,metrics_ptmass,metricderivs_ptmass,calc_gr) &
- !$omp shared(fgr_ptmass,do_recompute_gr) &
+ !$omp shared(fgr_ptmass,do_recompute_gr,dtfacphi) &
  !$omp private(i,j,xi,yi,zi,pmassi,pmassj,hacci,haccj) &
  !$omp private(compi,pert_out) &
  !$omp private(uui,densi,pri,xyzhi,vxyz,fstar,dtf) &
@@ -435,7 +425,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  !$omp private(fxi,fyi,fzi,phii,dsx,dsy,dsz) &
  !$omp private(fextx,fexty,fextz,phiext) &
  !$omp private(q2i,qi,psoft,fsoft) &
- !$omp private(fterm,pterm,J2i,J2j,shati,shatj,rsinki,rsinkj) &
+ !$omp private(fterm,pterm,J2i,J2j,shati,shatj,rsinki,rsinkj,wi,wj,dv,dr,fdem,torque) &
  !$omp firstprivate(gidi,gidj)&
  !$omp reduction(min:dtsinksink) &
  !$omp reduction(+:phitot,merge_n)
@@ -471,6 +461,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
     dsx    = 0.
     dsy    = 0.
     dsz    = 0.
+    torque = 0.
     do l=1,nptmass
        if (use_regnbody) then
           j = group_info(igarg,l)
@@ -520,14 +511,40 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
        else
           ! no softening on the sink-sink interaction
           dr3   = ddr*ddr*ddr
+          f1    = pmassj*dr3
+
+          if (isink_potential==1) call get_surface_force(xyzmh_ptmass(iReff,j),pmassj,ddr,phii,f1)
+
+          ! resolve bound pairs (e.g. a moon of a planet) whose orbit the total potential hides
+          dv = 0.
+          if (present(vxyz_ptmass)) then
+             dv = vxyz_ptmass(1:3,i) - vxyz_ptmass(1:3,j)
+             dtsinksink = min(dtsinksink,dtfacphi*get_dt_bound_pair(rr2,ddr,dv,pmassi,pmassj))
+          endif
 
           ! acceleration of sink1 from sink2
-          f1    = pmassj*dr3
           fxi   = fxi - dx*f1
           fyi   = fyi - dy*f1
           fzi   = fzi - dz*f1
           pterm = -ddr
           phii  = phii + pmassj*pterm    ! potential (GM/r)
+
+          if (isink_potential==2) then
+             ! hard-surface contact, with friction but no contact history;
+             ! sink spin is angular momentum, so convert to angular velocity
+             ! (zero for a point mass, which has no moment of inertia)
+             wi = 0.
+             wj = 0.
+             if (xyzmh_ptmass(iReff,i) > 0.) wi = xyzmh_ptmass(ispinx:ispinz,i)/dem_inertia(pmassi,xyzmh_ptmass(iReff,i))
+             if (xyzmh_ptmass(iReff,j) > 0.) wj = xyzmh_ptmass(ispinx:ispinz,j)/dem_inertia(pmassj,xyzmh_ptmass(iReff,j))
+             dr = (/dx,dy,dz/)
+             fdem = 0.
+             call get_ssdem_force(xyzmh_ptmass(iReff,i),xyzmh_ptmass(iReff,j),pmassi,pmassj,ddr,dr,&
+                                  fdem,dv,wi,wj,torque,dtmin=dtsinksink)
+             fxi = fxi + fdem(1)
+             fyi = fyi + fdem(2)
+             fzi = fzi + fdem(3)
+          endif
 
           ! additional acceleration due to oblateness of sink particles j and i
           if (abs(J2j) > 0.) then
@@ -627,9 +644,9 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
     fxyz_ptmass(2,i) = fyi
     fxyz_ptmass(3,i) = fzi
     fxyz_ptmass(4,i) = phii
-    dsdt_ptmass(1,i) = pmassi*dsx
-    dsdt_ptmass(2,i) = pmassi*dsy
-    dsdt_ptmass(3,i) = pmassi*dsz
+    dsdt_ptmass(1,i) = pmassi*dsx + torque(1)
+    dsdt_ptmass(2,i) = pmassi*dsy + torque(2)
+    dsdt_ptmass(3,i) = pmassi*dsz + torque(3)
  enddo
  !$omp end parallel do
 
@@ -2616,7 +2633,7 @@ subroutine write_options_ptmass(iunit)
  integer, intent(in) :: iunit
 
  write(iunit,"(/,a)") '# options controlling sink particles'
- call write_inopt(isink_potential,'isink_potential','sink potential (0=1/r,1=surf)',iunit)
+ call write_inopt(isink_potential,'isink_potential','sink potential (0=1/r,1=surf,2=surf+dem contacts)',iunit)
  if (gravity) then
     call write_inopt(icreate_sinks,'icreate_sinks','allow automatic sink particle creation',iunit)
     if (icreate_sinks > 0) then
@@ -2669,7 +2686,7 @@ subroutine read_options_ptmass(db,nerr)
  character(len=*), parameter :: label = 'read_infile'
 
  call read_inopt(icreate_sinks,'icreate_sinks',db,errcount=nerr,min=0,max=2,default=icreate_sinks)
- call read_inopt(isink_potential,'isink_potential',db,errcount=nerr,min=0,max=1,default=isink_potential)
+ call read_inopt(isink_potential,'isink_potential',db,errcount=nerr,min=0,max=2,default=isink_potential)
  call read_inopt(rho_crit_cgs,'rho_crit_cgs',db,errcount=nerr,min=0.,default=rho_crit_cgs)
  call read_inopt(r_crit,'r_crit',db,errcount=nerr,min=0.,default=r_crit)
  call read_inopt(h_acc,'h_acc',db,errcount=nerr,min=0.,default=h_acc)
@@ -2726,5 +2743,52 @@ subroutine get_pressure_on_sinks(nptmass,xyzmh_ptmass)
  enddo
 
 end subroutine get_pressure_on_sinks
+
+!----------------------------------------------------------------
+!+
+!  Calculate surface force modification for sink particles
+!  Implements Ayliffe & Bate (2010) equation 2 to prevent accretion onto sink
+!+
+!----------------------------------------------------------------
+subroutine get_surface_force(Rsink,pmassj,ddr,phi,f1,f2)
+ real, intent(in)    :: Rsink,pmassj,ddr
+ real, intent(inout) :: phi,f1
+ real, intent(inout), optional :: f2
+ real :: r,fac
+
+ if (Rsink <= 0.) return
+ r = 1./ddr
+ if (r < 2*Rsink) then
+    fac = (1. - (2. - r/Rsink)**4)
+    f1 = f1*fac
+    if (present(f2)) f2 = f2*fac
+    ! potential of this force, continuous with -m/r at r = 2*Rsink
+    phi = phi - pmassj*(r**3/3.-4.*r**2*Rsink+24.*r*Rsink**2 &
+         -16.*Rsink**4/r-80.*Rsink**3/3.-32.*Rsink**3*log(r/(2.*Rsink)))/Rsink**4
+ endif
+
+end subroutine get_surface_force
+
+!----------------------------------------------------------------
+!+
+!  timestep (before the dtfacphi factor) for a gravitationally
+!  bound pair of sinks: sqrt(phi_ij/f_ij^2) = sqrt(r^3/m_j), the
+!  same form as the criterion from the total potential, so that
+!  an isolated binary keeps the same step. Unbound pairs return
+!  huge, since they do not need their orbit resolved
+!+
+!----------------------------------------------------------------
+pure real function get_dt_bound_pair(rr2,ddr,dv,pmassi,pmassj) result(dt)
+ real, intent(in) :: rr2,ddr,dv(3),pmassi,pmassj
+ real :: ebind
+
+ ebind = 0.5*dot_product(dv,dv) - (pmassi + pmassj)*ddr
+ if (ebind < 0. .and. pmassj > 0.) then
+    dt = sqrt(rr2/(pmassj*ddr))
+ else
+    dt = huge(dt)
+ endif
+
+end function get_dt_bound_pair
 
 end module ptmass

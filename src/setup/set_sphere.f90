@@ -110,7 +110,7 @@ subroutine set_sphere(lattice,id,master,rmin,rmax,delta,hfact,np,xyzh,nptot, &
  else
     call set_unifdis(lattice,id,master,xmin,xmax,ymin,ymax, &
                      zmin,zmax,delta,hfact,np,xyzh,.false.,&
-                     rmin=rmin,rmax=rmax,nptot=nptot,verbose=isverbose,centre=.true.)
+                     rmin=rmin,rmax=rmax,nptot=nptot,verbose=isverbose,centre=.true.,mask=my_mask)
  endif
 
  !
@@ -313,7 +313,7 @@ subroutine set_unifdis_sphereN(lattice,id,master,xmin,xmax,ymin,ymax,zmin,zmax,p
        nold(3) = nps_lo
        nold(4) = nps_hi
     endif
-    npart0 = npart - npin
+    npart0 = int(npart_total - npart_local)  ! number added across all MPI tasks
     if (npart0==nps_requested) then
        iterate_to_get_nps = .false.
        nps_hi_nx          = nx
@@ -359,7 +359,7 @@ subroutine set_unifdis_sphereN(lattice,id,master,xmin,xmax,ymin,ymax,zmin,zmax,p
           ierr = ierr_unknown
           return
        endif
-       if ((npart-npin)==nps_hi) nps_hi_nx = nx
+       if (npart0==nps_hi) nps_hi_nx = nx
     endif
  enddo
  if (iter >= 100 .or. nps_lo > nps_requested .or. nps_requested > nps_hi) then
@@ -384,7 +384,7 @@ subroutine set_unifdis_sphereN(lattice,id,master,xmin,xmax,ymin,ymax,zmin,zmax,p
                         hfact,npart,xyzh,.false.,rellipsoid=r_ellipsoid,in_ellipsoid=in_ellipsoid,&
                         nptot=npart_total,verbose=.false.,mask=mask)
     endif
-    npart0 = npart - npin
+    npart0 = int(npart_total - npart_local)  ! number added across all MPI tasks
     if (npart0 == nps_requested) then
        if (id==master .and. verbose) write(*,'(a,i0)') " set_sphere: Iterated to exactly the requested number of ",nps_requested
     else

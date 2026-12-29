@@ -314,18 +314,46 @@ test_setupfile_options()
           mv ${setupfile}.tmp $setupfile
        fi
        echo $setupfile
-       rm $infile
-       ./phantomsetup $setupfile $flags < /dev/null > /dev/null;
-       ./phantomsetup $setupfile $flags < /dev/null > /dev/null;
-
-       if [ -e $infile ]; then
-          print_result "successful phantomsetup with $valstring" $pass;
-       else
-          print_result "FAIL: failed to create .in file with $valstring" $fail;
-          myfail=$(( myfail + 1 ));
-          echo $setup $valstring >> $faillogsetup;
-       fi
+       check_setup_creates_infile "$setupfile" "$flags" "$setup" "$infile" "$valstring";
    done
+   #
+   # shapes of a uniform-density body (not relaxed); the mesh file option is not checked
+   #
+   if [ "X$setup" == "Xstar" ]; then
+      for x in 0 1 2 3; do
+          valstring="ishape1 = $x"
+          echo "checking $valstring for SETUP=$setup"
+          rm $setupfile;
+          ./phantomsetup $setupfile < mycleanin.txt > /dev/null;
+          sed -e "s/^ *iprofile1 .*=.*$/iprofile1 = 1/" -e "s/^ *relax .*=.*$/relax = F/" $setupfile > ${setupfile}.tmp
+          echo "$valstring" >> ${setupfile}.tmp
+          mv ${setupfile}.tmp $setupfile
+          check_setup_creates_infile "$setupfile" "$flags" "$setup" "$infile" "$valstring";
+      done
+   fi
+}
+#
+# run phantomsetup on a .setup file and check that it creates the .in file
+# (run twice, as the first run may only rewrite the .setup file)
+#
+check_setup_creates_infile()
+{
+   setupfile=$1;
+   flags=$2;
+   setup=$3;
+   infile=$4;
+   valstring=$5;
+   rm $infile
+   ./phantomsetup $setupfile $flags < /dev/null > /dev/null;
+   ./phantomsetup $setupfile $flags < /dev/null > /dev/null;
+
+   if [ -e $infile ]; then
+      print_result "successful phantomsetup with $valstring" $pass;
+   else
+      print_result "FAIL: failed to create .in file with $valstring" $fail;
+      myfail=$(( myfail + 1 ));
+      echo $setup $valstring >> $faillogsetup;
+   fi
 }
 #
 # unit tests for phantomanalysis utility

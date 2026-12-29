@@ -28,7 +28,7 @@ subroutine allocate_memory(ntot, part_only,reallocation,nfirsttouch)
  use io,          only:iprint,warning,nprocs,id,master
  use dim,         only:update_max_sizes,maxp,mpi
  use allocutils,  only:nbytes_allocated,bytes2human,set_first_touch
- use part,        only:allocate_part
+ use part,        only:allocate_part,use_dem,allocate_dem_spin
  use neighkdtree, only:allocate_neigh,leaf_is_active
  use ptmass_tree, only:allocate_ptmasstree
  use mpimemory,   only:allocate_mpi_memory
@@ -67,6 +67,7 @@ subroutine allocate_memory(ntot, part_only,reallocation,nfirsttouch)
        !write(iprint, '(a)') '--> ALLOCATING KDTREE ARRAYS' ! no need to broadcast this
        call allocate_neigh()
     endif
+    if (use_dem) call allocate_dem_spin
     ! skip remaining memory allocation (arrays already big enough)
     return
  endif
