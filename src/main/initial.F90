@@ -21,9 +21,10 @@ module initial
 !   fileutils, forcing, growth, growth_coala, inject, io, io_control,
 !   io_summary, krome_interface, metric, metric_et_utils, metric_tools,
 !   mf_write, mpibalance, mpidomain, mpimemory, mpiutils, nicil, nicil_sup,
-!   omputils, options, part, porosity, ptmass, ptmass_wind,
-!   radiation_utils, readwrite_dumps, readwrite_infile, subgroup, timestep,
-!   timestep_ind, timing, units, utils_subgroup, writeheader
+!   nuclear_burning, omputils, options, part, porosity, ptmass,
+!   ptmass_wind, radiation_utils, readwrite_dumps, readwrite_infile,
+!   subgroup, timestep, timestep_ind, timing, units, utils_subgroup,
+!   writeheader
 !
 
  implicit none
@@ -222,7 +223,6 @@ subroutine startrun(infile,logfile,evfile,dumpfile,noread)
 
  ! calculate current centre of mass
  call get_centreofmass(xyzcom,dummy,npart,xyzh,vxyzu,nptmass,xyzmh_ptmass,vxyz_ptmass)
-
  ! write second header to logfile/screen
  if (id==master .and. read_files) call write_header(2,infile,evfile,logfile,dumpfile,ntot)
 
@@ -268,6 +268,7 @@ subroutine read_infile_and_initial_conditions(infile,logfile,evfile,dumpfile,tim
  real,             intent(out)   :: time
  integer,          intent(out)   :: ierr
  integer :: nerr,nwarn,irestart
+ character(len=len(dumpfile)) :: tmpname
  real :: hfactfile
 
  ierr = 0
@@ -306,7 +307,10 @@ subroutine read_infile_and_initial_conditions(infile,logfile,evfile,dumpfile,tim
 
  ! if starting from a restart dump, rename the dumpfile to that of the previous non-restart dump
  irestart = index(dumpfile,'.restart')
- if (irestart > 0) write(dumpfile,'(2a,i5.5)') dumpfile(:irestart-1),'_',idumpfile
+ if (irestart > 0) then
+    write(tmpname,'(2a,i5.5)') dumpfile(:irestart-1),'_',idumpfile
+    dumpfile = tmpname
+ endif
 
 end subroutine read_infile_and_initial_conditions
 
@@ -321,6 +325,7 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  use io,             only:id,master,iprint,error,fatal
  use apr,            only:init_apr
  use cooling,        only:init_cooling
+ use nuclear_burning,only:inuclear,init_nuclear
  use dust,           only:init_drag
  use forcing,        only:init_forcing
  use growth,         only:init_growth
@@ -338,7 +343,8 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  character(len=*), intent(in)  :: dumpfile,infile
  real,             intent(in)  :: time
  integer,          intent(out) :: ierr
- real :: gmw_nicil
+ real    :: gmw_nicil
+ integer :: ierr_nuc
 
  ierr = 0
  ! initialise apr if it is being used
@@ -395,6 +401,13 @@ subroutine initialise_physics_modules(dumpfile,infile,time,ierr)
  ! this will initialise all cooling variables, including if h2chemistry = true
  !
  if (icooling > 0) call init_cooling(id,master,iprint,ierr)
+ !
+ ! initialise nuclear burning
+ !
+ if (inuclear > 0) then
+    call init_nuclear(npart,ierr_nuc)
+    if (ierr_nuc /= 0) call fatal('initial','error initialising nuclear burning')
+ endif
 
  if (idamp > 0 .and. idamp < 3 .and. any(abs(vxyzu(1:3,:)) > tiny(0.)) .and. abs(time) < tiny(time)) then
     call error('setup','damping on: setting non-zero velocities to zero')
@@ -872,7 +885,7 @@ end subroutine init_conservation_checks
 !+
 !----------------------------------------------------------------
 subroutine write_initial_dump(time,dumpfile,infile,logfile,evfile)
- use io,               only:id,master,iprint,idisk1,iwritein
+ use io,               only:id,master,iprint,idisk1,iwritein,fatal
  use readwrite_dumps,  only:write_fulldump
  use readwrite_infile, only:write_infile
  use mpiutils,         only:barrier_mpi
@@ -881,7 +894,7 @@ subroutine write_initial_dump(time,dumpfile,infile,logfile,evfile)
  character(len=*), intent(inout) :: dumpfile
  real,             intent(in)    :: time
  character(len=len(dumpfile)) :: dumpfileold
- integer :: ipostmp
+ integer :: ipostmp,ierr
  logical :: iexist
  !
  ! write initial conditions to output file
@@ -892,7 +905,8 @@ subroutine write_initial_dump(time,dumpfile,infile,logfile,evfile)
     if (ipostmp > 0) then
        dumpfileold = dumpfile
        dumpfile = trim(dumpfile(1:ipostmp-1))
-       call write_fulldump(time,trim(dumpfile))
+       call write_fulldump(time,trim(dumpfile),ierrwrite=ierr)
+       if (ierr /= 0) call fatal('initial','could not write '//trim(dumpfile)//', keeping '//trim(dumpfileold))
        if (id==master) call write_infile(infile,logfile,evfile,trim(dumpfile),iwritein,iprint)
        !
        !  delete temporary dump file dump_00000.tmp if it exists

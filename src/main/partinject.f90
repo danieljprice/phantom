@@ -45,7 +45,7 @@ subroutine add_or_update_particle(itype,position,velocity,h,u,particle_number,np
  use part, only:maxalpha,alphaind,maxgradh,gradh,fxyzu,fext,set_particle_type
  use part, only:mhd,Bevol,dBevol,Bxyz,divBsymm,gr,pxyzu,apr_level
  use part, only:divcurlv,divcurlB,ndivcurlB,ntot,ibin,imu,igamma
- use part, only:iorig,new_iorig,iseed_sink,rho,rhoh,massoftype,aprmassoftype,idgamma
+ use part, only:iorig,new_iorig,iseed_sink,rho,rhoh,massoftype,aprmassoftype,idgamma,xspecies
  use io,   only:fatal
  use eos,  only:gamma,gmw
  use dim,  only:ind_timesteps,update_muGamma,h2chemistry,use_apr
@@ -133,6 +133,8 @@ subroutine add_or_update_particle(itype,position,velocity,h,u,particle_number,np
     endif
  endif
  if (h2chemistry) abundance(:,particle_number) = abund_default
+ ! flag the species of a new particle as not set, as the slot may hold those of a dead particle
+ if (new_particle .and. allocated(xspecies)) xspecies(:,particle_number) = -1.
 
  if (use_apr) apr_level(particle_number) = 1 ! since it has the largest mass
 
@@ -198,12 +200,14 @@ subroutine update_injected_particles(npartold,npart,istepfrac,nbinmax,time,dtmax
  real                           :: dtext_dum
  !
  !--Exit if particles not added or updated on any MPI task, so that all tasks
- !  take the same branch (and agree on the timestep and number of bins)
+ !  take the same branch (and agree on the timestep and number of bins).
+ !  The total is updated first, since particles may have been deleted
+ !  since npartold was set (e.g. dead wind particles)
  !
+ ntot = reduceall_mpi('+',npart)
  nchanged = 0
  if (npartold /= npart .or. updated_particle) nchanged = 1
  if (reduceall_mpi('max',nchanged) == 0) return
- ntot = reduceall_mpi('+',npart)
 
  if (gr) then
     !

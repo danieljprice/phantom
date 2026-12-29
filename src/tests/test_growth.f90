@@ -15,8 +15,8 @@ module testgrowth
 ! :Runtime parameters: None
 !
 ! :Dependencies: boundary, checksetup, deriv, dim, dust, energies, eos,
-!   growth, io, kernel, mpidomain, mpiutils, options, part, physcon,
-!   step_lf_global, testdust, testutils, timestep, unifdis, units
+!   growth, io, kernel, mpidomain, mpiutils, options, orbital_freq, part,
+!   physcon, step_lf_global, testdust, testutils, timestep, unifdis, units
 !
  use testutils, only:checkval,update_test_scores
  use io,        only:id,master
@@ -64,6 +64,16 @@ subroutine test_growth(ntests,npass)
  call update_test_scores(ntests,nfailed,npass)
 
  !
+ ! initial conditions for growth from dust nucleation
+ !
+ call test_nucleation_to_growth(ntests,npass)
+
+ !
+ ! orbital frequency options
+ !
+ call test_omega(ntests,npass)
+
+ !
  ! The return of the dustybox test
  !
  call test_dustybox(ntests,npass)
@@ -83,18 +93,115 @@ subroutine test_growth(ntests,npass)
 
 end subroutine test_growth
 
-!-------------------
-!-------------------
-!-------------------
+!-----------------------------------------------------------------------
+!+
+!   Check that dust fraction and grain properties are correctly set
+!   from the moments of the dust nucleation model
+!+
+!-----------------------------------------------------------------------
+subroutine test_nucleation_to_growth(ntests,npass)
+ use growth,  only:set_dustprop_from_nucleation,get_size
+ use part,    only:n_nucleation,idK0,idK1,idK3
+ use physcon, only:rho_Cdust,a0_carbon,mass_carbon
+ use units,   only:udist,unit_density
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: np = 3
+ real,    parameter :: tol = 50.*epsilon(1.)  ! allows for single precision
+ real,    parameter :: mass_per_H = 2.3e-24, amincgs = 1.e-8
+ real    :: nucleation(n_nucleation,np),dustfrac(1,np),dustprop(2,np)
+ real    :: aexact(np),fracexact(np)
+ integer :: i,nfailed(3*np)
 
+ if (id==master) write(*,"(/,a)") '--> testing initial conditions for growth from dust nucleation'
+
+ nucleation = 0.
+ !--particle 1: no grains formed, so minimum size and zero dust fraction
+ aexact(1) = amincgs
+ !--particle 2: mean grain radius a0 K1/K0 of 1000 monomers
+ nucleation(idK0,2) = 1.e-12
+ nucleation(idK1,2) = 1.e3*nucleation(idK0,2)
+ nucleation(idK3,2) = 1.e-4
+ aexact(2) = 1.e3*a0_carbon
+ !--particle 3: grains smaller than the minimum size are set to the minimum size
+ nucleation(idK0,3) = 1.e-12
+ nucleation(idK1,3) = 0.5*nucleation(idK0,3)
+ nucleation(idK3,3) = 1.e-5
+ aexact(3) = amincgs
+ fracexact = nucleation(idK3,:)*mass_carbon/mass_per_H
+
+ call set_dustprop_from_nucleation(np,nucleation,mass_per_H,real(amincgs/udist),dustfrac,dustprop)
+
+ nfailed = 0
+ do i=1,np
+    call checkval(dustfrac(1,i),fracexact(i),tol,nfailed(3*i-2),'dust fraction from K3')
+    call checkval(real(dustprop(2,i)*unit_density/rho_Cdust),1.,tol,nfailed(3*i-1),'grain density')
+    call checkval(real(get_size(dustprop(1,i),dustprop(2,i))*udist/aexact(i)),1.,tol,nfailed(3*i),'grain size from K1/K0')
+ enddo
+ call update_test_scores(ntests,nfailed,npass)
+
+end subroutine test_nucleation_to_growth
+
+!-----------------------------------------------------------------------
+!+
+!   Check the different options for computing the orbital frequency
+!+
+!-----------------------------------------------------------------------
+subroutine test_omega(ntests,npass)
+ use orbital_freq, only:get_omega,iomega,isink_omega,iomega_origin,iomega_sink,iomega_sinks,iomega_wind
+ use part,         only:ivwind,iReff
+ use dim,          only:nsinkproperties
+ integer, intent(inout) :: ntests,npass
+ integer, parameter :: nsinks = 2
+ real    :: xyzmh_ptmass(nsinkproperties,nsinks),x,y,z
+ integer :: nfailed(5),iomega_prev,isink_prev
+ real, parameter :: tol = 50.*epsilon(1.)  ! allows for single precision
+
+ if (id==master) write(*,"(/,a)") '--> testing orbital frequency options'
+
+ iomega_prev = iomega
+ isink_prev  = isink_omega
+ xyzmh_ptmass = 0.
+ xyzmh_ptmass(1:4,1) = (/0.,0.,0.,2./)    ! star of mass 2 at the origin
+ xyzmh_ptmass(1:4,2) = (/3.,0.,0.,0.5/)   ! companion of mass 0.5 at x=3
+ xyzmh_ptmass(iReff,1)  = 0.5
+ xyzmh_ptmass(ivwind,1) = 4.
+ x = 1.; y = 0.; z = 0.
+
+ nfailed = 0
+ iomega = iomega_origin
+ call checkval(get_omega(x,y,z,xyzmh_ptmass,nsinks,4.),2.,tol,nfailed(1),'Omega from central potential')
+ !--far from the binary, Omega is Keplerian about the total mass at the centre of mass (x=0.6)
+ iomega = iomega_sinks
+ call checkval(get_omega(0.6,0.,1.e3,xyzmh_ptmass,nsinks,1.),sqrt(2.5/1.e9),1.e-5,nfailed(2),'Omega far from binary')
+ iomega = iomega_sink
+ isink_omega = 2
+ call checkval(get_omega(x,y,z,xyzmh_ptmass,nsinks,1.),sqrt(0.5/8.),tol,nfailed(3),'Omega about a given sink')
+ iomega = iomega_sinks
+ call checkval(get_omega(x,y,z,xyzmh_ptmass,nsinks,1.),sqrt(2. + 0.5/8.),tol,nfailed(4),'Omega summed over all sinks')
+ iomega = iomega_wind
+ isink_omega = 1
+ call checkval(get_omega(x,y,z,xyzmh_ptmass,nsinks,1.),8.,tol,nfailed(5),'Omega from wind crossing time')
+ call update_test_scores(ntests,nfailed,npass)
+
+ iomega = iomega_prev
+ isink_omega = isink_prev
+
+end subroutine test_omega
+
+!-----------------------------------------------------------------------
+!+
+!   Dust growth in a periodic box (farmingbox test)
+!+
+!-----------------------------------------------------------------------
 subroutine test_farmingbox(ntests,npass,frag,onefluid)
  use boundary,       only:set_boundary,xmin,xmax,ymin,ymax,zmin,zmax,dxbound,dybound,dzbound
  use kernel,         only:hfact_default
+ use growth,         only:Omega_k
  use part,           only:init_part,igas,idust,npart,xyzh,vxyzu,npartoftype,&
                           massoftype,set_particle_type,&
                           fxyzu,fext,Bevol,dBevol,dustprop,ddustprop,&
                           dustfrac,dustevol,ddustevol,iphase,maxtypes,&
-                          VrelVf,dustgasprop,Omega_k,alphaind,iamtype,&
+                          VrelVf,dustgasprop,alphaind,iamtype,&
                           ndustlarge,ndustsmall,deltav,this_is_a_test,periodic, &
                           npartoftypetot,update_npartoftypetot
  use step_lf_global, only:step,init_step

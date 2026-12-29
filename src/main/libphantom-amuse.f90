@@ -1216,9 +1216,10 @@ end subroutine amuse_set_rhofinal
 
 subroutine amuse_set_rho_crit(rho_crit_in)
  use units, only:unit_density
- use ptmass, only:rho_crit_cgs
+ use ptmass, only:rho_crit_cgs,rho_crit
  double precision, intent(in) :: rho_crit_in
  rho_crit_cgs = rho_crit_in*unit_density
+ rho_crit = real(rho_crit_in)
 end subroutine amuse_set_rho_crit
 
 subroutine amuse_set_r_crit(r_crit_in)

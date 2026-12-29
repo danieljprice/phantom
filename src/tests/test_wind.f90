@@ -33,18 +33,20 @@ contains
 !+
 !----------------------------------------------------------
 subroutine test_wind(ntests,npass)
- use boundary,   only:set_boundary
- use physcon,    only:au,solarm
- use units,      only:set_units,udist
- use part,       only:npart,xyzmh_ptmass,xyzh,vxyzu,dust_temp,iReff
- use dim,        only:maxTdust,maxp,sink_radiation,nucleation,ind_timesteps,disc_viscosity,&
-                      nalpha,isothermal,inject_parts
- use ptmass,     only:set_integration_precision
- use allocutils, only:allocate_array
- use options,    only:alpha
- use timestep,   only:tmax,tolv
+ use boundary,         only:set_boundary
+ use physcon,          only:au,solarm
+ use units,            only:set_units,udist
+ use part,             only:npart,xyzmh_ptmass,xyzh,vxyzu,dust_temp,iReff
+ use dim,              only:maxTdust,maxp,sink_radiation,nucleation,ind_timesteps,disc_viscosity,&
+                            nalpha,isothermal,inject_parts
+ use ptmass,           only:set_integration_precision
+ use allocutils,       only:allocate_array
+ use options,          only:alpha
+ use timestep,         only:tmax,tolv
+ use ptmass_radiation, only:isink_radiation
+ use dust_formation,   only:idust_opacity
  integer, intent(inout) :: ntests,npass
- integer :: npart_old,istepfrac,npart_prefill
+ integer :: npart_old,istepfrac,npart_prefill,isink_radiation_prev,idust_opacity_prev
  real    :: dtinject,rmax,mstar0
  integer :: i
  integer, parameter :: nshell_test(3) = (/12,252,1000/)
@@ -56,6 +58,10 @@ subroutine test_wind(ntests,npass)
  else
     if (id==master) write(*,"(/,a,/)") '--> TESTING WIND MODULE'
  endif
+
+ ! options changed by the tests below, restored at the end
+ isink_radiation_prev = isink_radiation
+ idust_opacity_prev   = idust_opacity
 
  call set_units(dist=au,mass=solarm,G=1.d0)
  call set_boundary(-50.,50.,-50.,50.,-50.,50.)
@@ -128,6 +134,9 @@ subroutine test_wind(ntests,npass)
  else
     if (id==master) write(*,"(/,a,/)") '--> skipping sink radiation test'
  endif
+
+ isink_radiation = isink_radiation_prev
+ idust_opacity   = idust_opacity_prev
 
  if (id==master) write(*,"(/,a)") '<-- WIND TEST COMPLETE'
 

@@ -20,9 +20,10 @@ module test
 !   testdivbproj, testdust, testeos, testexternf, testgeometry,
 !   testgnewton, testgr, testgravity, testgrowth, testindtstep, testinfile,
 !   testiorig, testkdtree, testkernel, testlinalg, testlum, testmpi,
-!   testneigh, testnimhd, testorbits, testpart, testpoly, testptmass,
-!   testradiation, testrwdump, testsedov, testsetdisc, testsethier,
-!   testsetshape, testsetstar, teststep, testunits, testwind, timing
+!   testneigh, testnimhd, testnuclear, testorbits, testpart, testpoly,
+!   testptmass, testradiation, testrwdump, testsedov, testsetdisc,
+!   testsethier, testsetshape, testsetstar, teststep, testunits,
+!   testvelfieldturb, testwind, timing
 !
  implicit none
  public :: testsuite
@@ -60,7 +61,9 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  use testsethier,  only:test_sethier
  use testeos,      only:test_eos
  use testcooling,  only:test_cooling
+ use testnuclear,  only:test_nuclear
  use testgeometry, only:test_geometry
+ use testvelfieldturb, only:test_velfield_turb
  use testwind,     only:test_wind
  use testiorig,    only:test_iorig
  use testpoly,     only:test_poly
@@ -82,10 +85,10 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  logical,          intent(in)    :: first,last
  integer,          intent(inout) :: ntests,npass,nfail
  logical :: testall,doneigh,dokdtree,doderivs,dokernel,dostep,dorwdump,docoala
- logical :: doptmass,dognewton,dosedov,doexternf,doindtstep,dogravity,dogeom
+ logical :: doptmass,dognewton,dosedov,doexternf,doindtstep,dogravity,dogeom,doturb
  logical :: dosetdisc,dosetstar,doeos,docooling,dodust,donimhd,docorotate,doany,dogrowth
  logical :: dogr,doradiation,dopart,dopoly,dompi,dohier,dodamp,dowind,dodem,doshape
- logical :: doiorig,doapr,dounits,dolum,dosinktree,doorbits,dolinalg,dodivb,doinfile
+ logical :: doiorig,doapr,dounits,dolum,dosinktree,doorbits,dolinalg,dodivb,doinfile,donuclear
  real(kind=4) :: twall1,tcpu1,twall2,tcpu2
 
  call summary_initialise
@@ -129,7 +132,9 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  dogrowth    = .false.
  donimhd     = .false.
  docooling   = .false.
+ donuclear   = .false.
  dogeom      = .false.
+ doturb      = .false.
  dogr        = .false.
  docoala     = .false.
  doradiation = .false.
@@ -161,7 +166,9 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  if (index(string,'dump')      /= 0) dorwdump    = .true.
  if (index(string,'ptmass')    /= 0) doptmass    = .true.
  if (index(string,'cool')      /= 0) docooling   = .true.
+ if (index(string,'nuclear')   /= 0) donuclear   = .true.
  if (index(string,'geom')      /= 0) dogeom      = .true.
+ if (index(string,'turb')      /= 0) doturb      = .true.
  if (index(string,'gr')        /= 0) dogr        = .true.
  if (index(string,'coala')     /= 0) docoala      = .true.
  if (index(string,'rad')       /= 0) doradiation = .true.
@@ -184,7 +191,7 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
  doany = any((/doderivs,dogravity,dodust,dogrowth,donimhd,dorwdump,&
                doptmass,docooling,dogeom,dogr,docoala,doradiation,&
                dopart,dopoly,dohier,dodamp,dodem,doshape,dowind,doiorig,doapr,dounits,&
-               dolum,doorbits,dodivb,doinfile/))
+               dolum,doorbits,dodivb,doinfile,donuclear,doturb/))
 
  select case(trim(string))
  case('kernel','kern')
@@ -297,6 +304,13 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
 !
  if (docooling.or.testall) then
     call test_cooling(ntests,npass)
+    call set_default_options_testsuite(iverbose) ! restore defaults
+ endif
+!
+!--test of nuclear burning module
+!
+ if (donuclear.or.testall) then
+    call test_nuclear(ntests,npass)
     call set_default_options_testsuite(iverbose) ! restore defaults
  endif
 !
@@ -450,6 +464,13 @@ subroutine testsuite(string,first,last,ntests,npass,nfail)
 !
  if (dogeom.or.testall) then
     call test_geometry(ntests,npass)
+    call set_default_options_testsuite(iverbose) ! restore defaults
+ endif
+!
+!--test of turbulent velocity field generator
+!
+ if (doturb.or.testall) then
+    call test_velfield_turb(ntests,npass)
     call set_default_options_testsuite(iverbose) ! restore defaults
  endif
 !

@@ -17,7 +17,8 @@ OMPFLAGS= -qopenmp
 
 # -ipo objects are LLVM bitcode: archive them with the llvm-ar shipped with ifx
 # (plain ar cannot index them, a system llvm-ar may be an older LLVM version)
-LLVM_AR := $(firstword $(wildcard $(dir $(shell command -v ifx 2>/dev/null))compiler/llvm-ar) llvm-ar)
+IFX_BIN := $(dir $(shell command -v ifx 2>/dev/null))
+LLVM_AR := $(firstword $(wildcard $(IFX_BIN)compiler/llvm-ar $(IFX_BIN)../bin-llvm/llvm-ar) llvm-ar)
 LIBTOOL = $(LLVM_AR) rcs
 
 ifeq ($(NOWARN),yes)

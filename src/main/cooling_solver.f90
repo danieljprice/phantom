@@ -27,8 +27,8 @@ module cooling_solver
 !   - relax_stefan   : *radiative relaxation (1=on/0=off)*
 !   - shock_problem  : *piecewise formulation for analytic shock solution (1=on/0=off)*
 !
-! :Dependencies: cooling_functions, eos, infile_utils, io, physcon, timestep,
-!   units
+! :Dependencies: cooling_functions, eos, infile_utils, io, physcon,
+!   timestep, units
 !
  use cooling_functions, only:bowen_Cprime,lambda_shock_cgs,T0_value,T1_factor
  implicit none

@@ -17,7 +17,7 @@ module cooling_gammie
 ! :Runtime parameters:
 !   - beta_cool : *beta factor in Gammie (2001) cooling*
 !
-! :Dependencies: externalforces, infile_utils, part
+! :Dependencies: externalforces, infile_utils, orbital_freq, part
 !
  implicit none
  real, private :: beta_cool  = 3.
@@ -29,23 +29,14 @@ contains
 !+
 !-----------------------------------------------------------------------
 subroutine cooling_Gammie_explicit(xi,yi,zi,ui,dudti)
- use part,           only:xyzmh_ptmass, nptmass
+ use part,           only:xyzmh_ptmass,nptmass
  use externalforces, only:mass1
+ use orbital_freq,   only:get_omega
  real, intent(in)    :: ui,xi,yi,zi
  real, intent(inout) :: dudti
+ real :: tcool1
 
- real :: omegai,r2,tcool1,m1
-
- if (nptmass > 0) then
-    r2 = (xi-xyzmh_ptmass(1,1))**2 + (yi-xyzmh_ptmass(2,1))**2 + (zi-xyzmh_ptmass(3,1))**2
-    m1 = xyzmh_ptmass(4,1)
- else
-    r2 = xi*xi + yi*yi + zi*zi
-    m1 = mass1
- endif
-
- Omegai = sqrt(m1)*r2**(-0.75)
- tcool1 = Omegai/beta_cool
+ tcool1 = get_omega(xi,yi,zi,xyzmh_ptmass,nptmass,mass1)/beta_cool
  dudti  = dudti - ui*tcool1
 
 end subroutine cooling_Gammie_explicit

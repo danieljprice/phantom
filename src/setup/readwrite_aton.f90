@@ -29,7 +29,8 @@ contains
 !  Read quantities from ATON profile (e.g. ATONStar.txt)
 !+
 !-----------------------------------------------------------------------
-subroutine read_aton(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits)
+subroutine read_aton(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits,&
+                     species_label,species)
  use physcon,   only:solarm,solarr
  use fileutils, only:get_nlines,get_ncolumns,string_delete,lcase,read_column_labels
  use table_utils, only:flip_array
@@ -41,7 +42,9 @@ subroutine read_aton(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mst
  real, allocatable, intent(out) :: rho(:),r(:),pres(:),m(:),ene(:),temp(:),Xfrac(:),Yfrac(:),mu(:)
  real,              intent(out) :: Mstar
  logical,           intent(in), optional :: cgsunits
- integer                                    :: lines,i,ncols,nheaderlines,nlabels
+ character(len=*),  intent(in),  optional :: species_label(:)
+ real, allocatable, intent(out), optional :: species(:,:)
+ integer                                    :: lines,i,k,ncols,nheaderlines,nlabels
  integer                                    :: iu
  character(len=120)                         :: fullfilepath
  character(len=24), allocatable              :: header(:)
@@ -163,6 +166,25 @@ subroutine read_aton(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mst
  enddo
  print "(a)"
 
+ ! mass fractions of individual species, if requested
+ if (present(species) .and. present(species_label)) then
+    allocate(species(lines,size(species_label)))
+    species = 0.
+    do i = 1,ncols
+       do k = 1,size(species_label)
+          if (trim(lcase(header(i)))==trim(species_label(k))) species(:,k) = dat(1:lines,i)
+          ! hydrogen and helium can also be given under the names used for X and Y
+          select case(trim(species_label(k))//':'//trim(lcase(header(i))))
+          case('h1:x_mass_fraction_h','h1:x','h1:xfrac','h1:hydrogen','he4:y_mass_fraction_he','he4:y','he4:yfrac','he4:helium')
+             species(:,k) = dat(1:lines,i)
+          case('h1:log_x','he4:log_y')
+             species(:,k) = 10**dat(1:lines,i)
+          end select
+       enddo
+    enddo
+    if (r(1) > r(lines)) species = species(lines:1:-1,:)
+ endif
+
  close(iu)
 
  if (min(minval(pres),minval(rho),minval(r),minval(m)) < 0d0) ierr = 4
@@ -208,36 +230,31 @@ subroutine write_aton(outputpath,m,pres,temp,r,rho,ene,Xfrac,Yfrac,csound,mu)
  character(len=120), intent(in) :: outputpath
  real,               intent(in), optional :: Xfrac(:),Yfrac(:),csound(:),mu(:)
  character(len=200)              :: headers(100)
- integer                         :: i,ncols,noptionalcols,j,iu
- real, allocatable               :: optionalcols(:,:)
+ integer                         :: i,ncols,noptionalcols,iu
  character(len=*), parameter     :: fmtstring = "(5(es24.16e3,2x),es24.16e3)"
+ character(len=*), parameter     :: fmtcol    = "(2x,es24.16e3)"
 
  ncols = 6
  headers(1:ncols) = (/'         #M/Msun','       radius_cm','         density', &
                       ' internal_energy','     temperature','        pressure'/)
 
- ! Add optional columns
+ ! Add headers for the optional columns, in the order they are written below
  noptionalcols = 0
- allocate(optionalcols(size(r),10))
  if (present(Xfrac)) then
     noptionalcols = noptionalcols + 1
     headers(noptionalcols+ncols) = '        hydrogen'
-    optionalcols(:,noptionalcols) = Xfrac
  endif
  if (present(Yfrac)) then
     noptionalcols = noptionalcols + 1
     headers(noptionalcols+ncols) = '          helium'
-    optionalcols(:,noptionalcols) = Yfrac
  endif
  if (present(mu)) then
     noptionalcols = noptionalcols + 1
     headers(noptionalcols+ncols) = 'molecular_weight'
-    optionalcols(:,noptionalcols) = mu
  endif
  if (present(csound)) then
     noptionalcols = noptionalcols + 1
     headers(noptionalcols+ncols) = '          csound'
-    optionalcols(:,noptionalcols) = csound
  endif
 
  open(newunit=iu,file=outputpath,status='replace')
@@ -250,19 +267,14 @@ subroutine write_aton(outputpath,m,pres,temp,r,rho,ene,Xfrac,Yfrac,csound,mu)
  enddo
  write(iu,'(a24)') trim(adjustl(headers(noptionalcols+ncols)))
 
+ ! write each row: the required columns, then any optional columns, then end the record
  do i=1,size(r)
-    if (noptionalcols <= 0) then
-       write(iu,fmtstring) m(i)/solarm,r(i),rho(i),ene(i),temp(i),pres(i)
-    else
-       write(iu,fmtstring,advance="no") m(i)/solarm,r(i),rho(i),ene(i),temp(i),pres(i)
-       do j=1,noptionalcols
-          if (j==noptionalcols) then
-             write(iu,'(2x,es24.16e3)') optionalcols(i,j)
-          else
-             write(iu,'(2x,es24.16e3)',advance="no") optionalcols(i,j)
-          endif
-       enddo
-    endif
+    write(iu,fmtstring,advance="no") m(i)/solarm,r(i),rho(i),ene(i),temp(i),pres(i)
+    if (present(Xfrac))  write(iu,fmtcol,advance="no") Xfrac(i)
+    if (present(Yfrac))  write(iu,fmtcol,advance="no") Yfrac(i)
+    if (present(mu))     write(iu,fmtcol,advance="no") mu(i)
+    if (present(csound)) write(iu,fmtcol,advance="no") csound(i)
+    write(iu,'(a)') ''
  enddo
  close(iu)
 
