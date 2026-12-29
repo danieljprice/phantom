@@ -146,7 +146,7 @@ end subroutine set_sph_body
 !-----------------------------------------------------------------------
 subroutine set_dem_body(id,master,ast,relax,spin,npart,npartoftype,massoftype,&
                         xyzh,vxyzu,xyzmh_ptmass,nptmass,mbody_out,ierr)
- use part,      only:idem,set_particle_type,use_dem
+ use part,      only:idem,set_particle_type,use_dem,allocate_dem_spin
  use kernel,    only:radkern
  use dem,       only:init_dem,kn_cgs
  use units,     only:check_and_convert,is_density_unit,udist,umass,utime,unit_density
@@ -227,6 +227,7 @@ subroutine set_dem_body(id,master,ast,relax,spin,npart,npartoftype,massoftype,&
  enddo
  npartoftype(idem) = npartoftype(idem) + npart - i1
  use_dem = .true.
+ call allocate_dem_spin
  !
  ! provisional grain mass, so the body has its mass during the relaxation
  !

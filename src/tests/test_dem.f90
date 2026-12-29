@@ -179,7 +179,8 @@ subroutine test_step_dem(ntests,npass,elastic)
  use boundary,       only:set_boundary
  use mpidomain,      only:i_belong
  use part,           only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,&
-                          iphase,isetphase,maxphase,idem,spinxyz,use_dem,update_npartoftypetot
+                          iphase,isetphase,maxphase,idem,spinxyz,use_dem,update_npartoftypetot,&
+                          allocate_dem_spin
  use dem,            only:epsilon_n_dem,epsilon_t_dem,init_dem,get_dem_dt,dem_radius
  use deriv,          only:get_derivs_global
  use step_lf_global, only:step,init_step
@@ -218,6 +219,7 @@ subroutine test_step_dem(ntests,npass,elastic)
  call set_boundary(-10.,10.,-10.,10.,-10.,10.)
  npart = 0
  vxyzu = 0.
+ call allocate_dem_spin
  do k=1,2
     if (.not.i_belong(int(k,kind=8))) cycle
     npart = npart + 1
@@ -279,7 +281,8 @@ subroutine test_gas_dem(ntests,npass)
  use dim,       only:maxp,maxvxyzu,periodic,gravity
  use boundary,  only:set_boundary,xmin,xmax,ymin,ymax,zmin,zmax
  use part,      only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,hfact,&
-                     iphase,isetphase,maxphase,igas,idem,use_dem,update_npartoftypetot
+                     iphase,isetphase,maxphase,igas,idem,use_dem,update_npartoftypetot,&
+                     allocate_dem_spin
  use unifdis,   only:set_unifdis
  use mpidomain, only:i_belong
  use mpiutils,  only:reduceall_mpi
@@ -342,6 +345,7 @@ subroutine test_gas_dem(ntests,npass)
  npartoftype(idem) = nd
  massoftype(idem) = 1.e-3
  use_dem = .true.
+ call allocate_dem_spin
  call update_npartoftypetot()
  call get_derivs_global()
 

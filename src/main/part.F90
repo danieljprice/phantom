@@ -69,7 +69,8 @@ module part
 !--dem grain spin angular momentum, its prediction to the end of the step and
 !  its rate of change (the torque), as for the spin of sink particles
 !
- logical :: use_dem = .false.   ! true if there are dem particles (set in check_setup)
+ logical :: use_dem = .false.   ! true if there are dem particles
+ ! spin angular momentum of dem grains, allocated by allocate_dem_spin
  real, allocatable :: spinxyz(:,:)
  real, allocatable :: spinpred(:,:)
  real, allocatable :: dspindt(:,:)
@@ -527,9 +528,7 @@ subroutine allocate_part
  call allocate_array('apr_level',apr_level,maxp_apr)
  call allocate_array('Bxyz', Bxyz, 3, maxmhd)
  call allocate_array('iorig', iorig, maxp)
- call allocate_array('spinxyz',spinxyz,3,maxp)
- call allocate_array('spinpred',spinpred,3,maxp)
- call allocate_array('dspindt',dspindt,3,maxp)
+ if (use_dem) call allocate_dem_spin
  call allocate_array('iseed_sink', iseed_sink, maxp*merge(1,0,inject_parts .or. use_winds))
  call allocate_array('dustprop', dustprop, 2, maxp_growth)
  call allocate_array('dustgasprop', dustgasprop, 4, maxp_growth)
@@ -842,9 +841,11 @@ subroutine init_part
  enddo
 !$omp end parallel do
  norig = int(nprocs,kind=8)*maxp
- spinxyz(:,:)  = 0.
- spinpred(:,:) = 0.
- dspindt(:,:)  = 0.
+ if (allocated(spinxyz)) then
+    spinxyz  = 0.
+    spinpred = 0.
+    dspindt  = 0.
+ endif
 
 end subroutine init_part
 
@@ -862,6 +863,25 @@ integer(kind=8) function new_iorig()
  norig = norig + nprocs
 
 end function new_iorig
+
+!----------------------------------------------------------------
+!+
+!  allocate the spin of dem grains, its predicted value and its
+!  time derivative, if not already allocated
+!+
+!----------------------------------------------------------------
+subroutine allocate_dem_spin
+ use allocutils, only:allocate_array
+
+ if (allocated(spinxyz)) return
+ call allocate_array('spinxyz',spinxyz,3,maxp)
+ call allocate_array('spinpred',spinpred,3,maxp)
+ call allocate_array('dspindt',dspindt,3,maxp)
+ spinxyz  = 0.
+ spinpred = 0.
+ dspindt  = 0.
+
+end subroutine allocate_dem_spin
 
 !----------------------------------------------------------------
 !+

@@ -625,7 +625,7 @@ subroutine read_dump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,heade
  use io,       only:real4,master,iverbose,error,warning ! do not allow calls to fatal in this routine
  use part,     only:xyzh,vxyzu,massoftype,npart,npartoftype,maxtypes,iphase, &
                     maxphase,isetphase,nptmass,nsinkproperties,maxptmass,get_pmass, &
-                    xyzmh_ptmass,vxyz_ptmass,norig,use_winds
+                    xyzmh_ptmass,vxyz_ptmass,norig,use_winds,use_dem,idem,npartoftypetot
  use dump_utils,   only:get_dump_size,skipblock,skip_arrays,check_tag,lenid,ndatatypes,read_header, &
                           open_dumpfile_r,get_error_text,ierr_realsize,free_header,read_block_header,&
                           get_blocklimits
@@ -718,6 +718,7 @@ subroutine read_dump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,heade
     call free_header(hdr,ierrh)
     return
  endif
+ use_dem = (npartoftypetot(idem) > 0)  ! so that the spin arrays are allocated
 
  call free_header(hdr,ierr)
  !
@@ -916,7 +917,7 @@ subroutine read_smalldump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,
  use dim,      only:maxvxyzu,mhd,maxphase,maxp
  use io,       only:real4,master,iverbose,error,warning ! do not allow calls to fatal in this routine
  use part,     only:npart,npartoftype,maxtypes,nptmass,nsinkproperties,maxptmass, &
-                      massoftype
+                      massoftype,use_dem,idem,npartoftypetot
  use dump_utils,   only:skipblock,skip_arrays,check_tag,open_dumpfile_r,get_error_text,&
                           ierr_realsize,read_header,extract,free_header,read_block_header,get_blocklimits
  use mpiutils,     only:reduce_mpi,reduceall_mpi
@@ -994,6 +995,7 @@ subroutine read_smalldump(dumpfile,tfile,hfactfile,idisk1,iprint,id,nprocs,ierr,
     call free_header(hdr,ierr)
     return
  endif
+ use_dem = (npartoftypetot(idem) > 0)  ! so that the spin arrays are allocated
 
  call free_header(hdr,ierr)
  !
@@ -1301,7 +1303,7 @@ subroutine read_phantom_arrays(i1,i2,noffset,narraylengths,nums,npartread,nparto
 
              ! read particle ID's
              call read_array(iorig,'iorig',got_iorig,ik,i1,i2,noffset,idisk1,tag,match,ierr)
-             call read_array(spinxyz,spin_label,got_spin,ik,i1,i2,noffset,idisk1,tag,match,ierr)
+             if (allocated(spinxyz)) call read_array(spinxyz,spin_label,got_spin,ik,i1,i2,noffset,idisk1,tag,match,ierr)
              if (size(iseed_sink) > 0) &
                 call read_array(iseed_sink,'iseed_sink',got_iseed_sink,ik,i1,i2,noffset,idisk1,tag,match,ierr)
 
@@ -1333,7 +1335,7 @@ subroutine read_phantom_arrays(i1,i2,noffset,narraylengths,nums,npartread,nparto
  !
  ! no grain spins in the dump means the grains are not spinning
  !
- if (.not.all(got_spin)) spinxyz(:,i1:i2) = 0.
+ if (allocated(spinxyz) .and. .not.all(got_spin)) spinxyz(:,i1:i2) = 0.
  !
  ! check for errors
  !
