@@ -1507,42 +1507,66 @@ end subroutine output_extra_quantities
 !+
 !----------------------------------------------------------------
 subroutine eos_surfaces
- use eos_gasradrec, only:equationofstate_gasradrec,init_eos_gasradrec
- use eos_mesa,      only:get_eos_kappa_mesa,get_eos_pressure_temp_gamma1_mesa
+ use eos_gasradrec, only:equationofstate_gasradrec,init_eos_gasradrec,calc_uP_from_rhoT_gasradrec
+ use eos_mesa,      only:get_eos_kappa_mesa,get_eos_pressure_temp_gamma1_mesa,get_eos_u_from_rhoT_mesa,get_eos_1overmu_mesa
+ use eos_idealplusrad, only:get_idealplusrad_enfromtemp
+ use ionization_mod,only:get_erec_cveff
  real, allocatable :: rho_array(:),eni_array(:),temp_array(:),temp_out(:,:),R_array(:),&
-                      kappa_array(:,:),gam1_array(:,:),pres_array(:,:)
- real    :: rhoi,imu,cs,kappat,kappar
- integer :: i,j,ierr
- integer, parameter :: Nfiles=4,N=1000
+                      kappa_array(:,:),gam1_array(:,:),erec_array(:,:),pres_array(:,:),Q_array(:)
+ real    :: rhoi,ui,cs,kappat,kappar,imui,presi,cveffi,ethi,tempi
+ integer :: i,j,ierr,ytype
+ integer, parameter :: Nfiles=5,N=1000
  integer, allocatable :: iunit(:)
- logical :: use_R
  character(len=40) :: fmtstr
 
- use_R = .true.
- allocate(rho_array(N),eni_array(N),temp_array(N),R_array(N),iunit(Nfiles))
- allocate(kappa_array(N,N),gam1_array(N,N),pres_array(N,N),temp_out(N,N))
+ ytype = 3  ! 0: rho-T, 1: R-T, 2: Q-T, 3:rho-u
+ allocate(rho_array(N),eni_array(N),temp_array(N),R_array(N),Q_array(N),iunit(Nfiles))
+ allocate(kappa_array(N,N),gam1_array(N,N),pres_array(N,N),erec_array(N,N),temp_out(N,N))
  call logspace(R_array,1e-10,1.e-2)  ! R = rho / T_6 ^3
+ call logspace(Q_array,1e-8,1.)  ! logQ = logrho - 2logT + 12
  call logspace(rho_array,1.e-17,1.e-1)
  call logspace(eni_array,1.e12,1.e15)
  call logspace(temp_array,1.e2,1.e7)
  temp_out = 1000.  ! temperature guess
+ tempi = 1000.
+ imui = 0.6
 
  call init_eos(10,ierr)  ! initialise MESA tables for opacity calculation
  do i=1,N
     do j=1,N
-       if (use_R) then
-          rhoi = R_array(i)*(temp_array(j)/1e6)**3
-       else
+       if ((ytype==0) .or. (ytype==3)) then
           rhoi = rho_array(i)
+       elseif (ytype==1) then
+          rhoi = R_array(i)*(temp_array(j)/1e6)**3
+       elseif (ytype==2) then
+          rhoi = Q_array(i)*temp_array(j)**2/1e12
+       else
+          call fatal('eos_surfaces','ytype not supported')
        endif
 
        call get_eos_kappa_mesa(rhoi,temp_array(j),kappa_array(i,j),kappat,kappar)
        if (ieos==10) then  ! MESA EoS
-          call get_eos_pressure_temp_gamma1_mesa(rhoi,eni_array(j),pres_array(i,j),temp_out(i,j),gam1_array(i,j),ierr)
-          ! pres_array(i,j) = eni_array(j)*rhoi*0.66667 / pres_array(i,j)
+          if (ytype<=2) then
+             tempi = temp_array(j)
+             call get_eos_u_from_rhoT_mesa(rhoi,tempi,ui)
+          elseif (ytype==3) then
+             ui = eni_array(j)
+          endif
+          call get_eos_pressure_temp_gamma1_mesa(rhoi,ui,pres_array(i,j),temp_out(i,j),gam1_array(i,j),ierr)
+          imui = get_eos_1overmu_mesa(rhoi,ui)
+          call get_idealplusrad_enfromtemp(rhoi,temp_out(i,j),1./imui,ethi)
+          erec_array(i,j) = ui - ethi
+
        elseif (ieos==20) then  ! Gas+rad+rec EoS
-          call equationofstate_gasradrec(rhoi,rhoi*eni_array(j),temp_out(i,j),imu,X_in,1.-X_in-Z_in,&
-                                         pres_array(i,j),cs,gam1_array(i,j))
+          if (ytype<=2) then
+             tempi = temp_array(j)
+             call calc_uP_from_rhoT_gasradrec(rhoi,tempi,X_in,1.-X_in-Z_in,ui,presi,imui)
+          elseif (ytype==3) then
+             ui = eni_array(j)
+          endif          
+          call equationofstate_gasradrec(rhoi,rhoi*ui,tempi,imui,X_in,1.-X_in-Z_in,pres_array(i,j),cs,gam1_array(i,j))
+          call get_erec_cveff(log10(rhoi),tempi,X_in,1.-X_in-Z_in,erec_array(i,j),cveffi)
+          temp_out(i,j) = tempi
        else
           call fatal('CE_analysis','Only ieos=10,20 supported for eos_surfaces option')
        endif
@@ -1553,12 +1577,14 @@ subroutine eos_surfaces
  open(newunit=iunit(2),file='mesa_eos_gamma.out',status='replace')
  open(newunit=iunit(3),file='mesa_eos_kappa.out',status='replace')
  open(newunit=iunit(4),file='mesa_eos_temp.out',status='replace')
+ open(newunit=iunit(5),file='mesa_eos_erec.out',status='replace')
  fmtstr = "(*(3x,es18.11e2,1x))"
  do i=1,N
     write(iunit(1),fmtstr) pres_array(i,1:N)
     write(iunit(2),fmtstr) gam1_array(i,1:N)
     write(iunit(3),fmtstr) kappa_array(i,1:N)
     write(iunit(4),fmtstr) temp_out(i,1:N)
+    write(iunit(5),fmtstr) erec_array(i,1:N)
  enddo
  do i=1,Nfiles
     close(unit=iunit(i))

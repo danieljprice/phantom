@@ -20,9 +20,13 @@ module table_utils
 
  public :: yinterp, linspace, logspace, diff, flip_array, interpolator
  public :: find_nearest_index, interp_1d, linear_interpolator_one_d, interpolate_1d
- public :: differentiate
+ public :: differentiate, interp_trilinear
 
  private
+
+ interface interp_trilinear
+  module procedure interp_trilinear_real4,interp_trilinear_real8
+ end interface interp_trilinear
 
 contains
 
@@ -222,6 +226,54 @@ pure subroutine linear_interpolator_one_d(val0,val1,u,val)
  val=(1.-u)*val0+u*val1
 
 end subroutine linear_interpolator_one_d
+
+!-----------------------------------------------------------------------
+!+
+!  Trilinear interpolation on a uniform 3D grid, in the cell between grid
+!  points (ix,iy,iz) and (ix+1,iy+1,iz+1), where fx,fy,fz are the
+!  fractions of the way across the cell in each direction
+!+
+!-----------------------------------------------------------------------
+pure real function interp_trilinear_real4(grid,ix,iy,iz,fx,fy,fz) result(val)
+ real(kind=4), intent(in) :: grid(:,:,:)
+ integer,      intent(in) :: ix,iy,iz
+ real,         intent(in) :: fx,fy,fz
+ real :: v1,v2,vy1,vy2
+
+ v1  = grid(ix,iy,iz)   + fx*(grid(ix+1,iy,iz)-grid(ix,iy,iz))
+ v2  = grid(ix,iy+1,iz) + fx*(grid(ix+1,iy+1,iz)-grid(ix,iy+1,iz))
+ vy1 = v1 + fy*(v2-v1)
+
+ v1  = grid(ix,iy,iz+1)   + fx*(grid(ix+1,iy,iz+1)-grid(ix,iy,iz+1))
+ v2  = grid(ix,iy+1,iz+1) + fx*(grid(ix+1,iy+1,iz+1)-grid(ix,iy+1,iz+1))
+ vy2 = v1 + fy*(v2-v1)
+
+ val = vy1 + fz*(vy2-vy1)
+
+end function interp_trilinear_real4
+
+!-----------------------------------------------------------------------
+!+
+!  same as above but for a real*8 grid
+!+
+!-----------------------------------------------------------------------
+pure real function interp_trilinear_real8(grid,ix,iy,iz,fx,fy,fz) result(val)
+ real(kind=8), intent(in) :: grid(:,:,:)
+ integer,      intent(in) :: ix,iy,iz
+ real,         intent(in) :: fx,fy,fz
+ real :: v1,v2,vy1,vy2
+
+ v1  = grid(ix,iy,iz)   + fx*(grid(ix+1,iy,iz)-grid(ix,iy,iz))
+ v2  = grid(ix,iy+1,iz) + fx*(grid(ix+1,iy+1,iz)-grid(ix,iy+1,iz))
+ vy1 = v1 + fy*(v2-v1)
+
+ v1  = grid(ix,iy,iz+1)   + fx*(grid(ix+1,iy,iz+1)-grid(ix,iy,iz+1))
+ v2  = grid(ix,iy+1,iz+1) + fx*(grid(ix+1,iy+1,iz+1)-grid(ix,iy+1,iz+1))
+ vy2 = v1 + fy*(v2-v1)
+
+ val = vy1 + fz*(vy2-vy1)
+
+end function interp_trilinear_real8
 
 function interpolate_1d(x,datax,datay,dydx) result(y)
  real, intent(in) :: datax(:),datay(:)

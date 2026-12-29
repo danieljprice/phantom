@@ -642,7 +642,7 @@ SRCSETUP= utils_omp.f90 setup_params.f90 \
           ${SRCSETSTAR} set_dust_options.f90 set_units.f90 \
           set_slab.f90 utils_filenames.f90 utils_tables.f90 \
           grids_for_setup.f90 set_disc.f90 \
-          velfield_fromcubes.f90 set_vfield.f90 set_Bfield.f90 \
+          velfield_fromcubes.f90 utils_dft.f90 velfield_turb.f90 set_vfield.f90 set_Bfield.f90 \
           ${SETUPFILE}
 
 OBJSETSTAR= $(SRCSETSTAR:.f90=.o)
@@ -674,10 +674,11 @@ SRCTESTS=utils_testsuite.f90 test_kernel.f90 \
          test_step.F90 test_indtstep.f90 ${SRCSETSTAR} utils_filenames.f90 utils_tables.f90 \
          grids_for_setup.f90 test_setdisc.f90 test_setstar.f90 \
          test_hierarchical.f90 test_damping.f90 test_wind.f90 test_iorig.f90 \
-         test_neigh.f90 test_kdtree.F90 test_orbits.f90 test_part.f90 test_ptmass.f90 test_luminosity.f90\
+         test_neigh.f90 test_kdtree.F90 test_orbits.f90 utils_splitmerge.f90 test_part.f90 test_ptmass.f90 test_luminosity.f90\
          test_gnewton.f90 test_corotate.f90 test_gr.f90 test_geometry.f90 \
          test_mpi.f90 test_sedov.f90 test_poly.f90 test_linalg.f90 test_divb_projection.f90 \
          test_radiation.f90 test_units.f90 test_infile.f90 \
+         utils_dft.f90 velfield_turb.f90 test_velfield_turb.f90 \
          testsuite.f90 setup_params.f90 phantomtest.f90
 
 ifeq (X$(SRCTEST), X)

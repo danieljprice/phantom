@@ -62,7 +62,7 @@ subroutine split_a_particle(nchild,iparent,xyzh,vxyzu, &
 
  !--amend smoothing length of children + parent
  dhfac = 1./(nchild)**(1./3.)
- xyzh(4,ichildren:ichildren+nchild-1) = xyzh(4,iparent)*dhfac
+ xyzh(4,ichildren+1:ichildren+nchild-1) = xyzh(4,iparent)*dhfac
  xyzh(4,iparent) = xyzh(4,iparent)*dhfac
 
 end subroutine split_a_particle
