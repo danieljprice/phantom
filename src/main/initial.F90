@@ -21,9 +21,10 @@ module initial
 !   fileutils, forcing, growth, growth_coala, inject, io, io_control,
 !   io_summary, krome_interface, metric, metric_et_utils, metric_tools,
 !   mf_write, mpibalance, mpidomain, mpimemory, mpiutils, nicil, nicil_sup,
-!   omputils, options, part, porosity, ptmass, ptmass_wind,
-!   radiation_utils, readwrite_dumps, readwrite_infile, subgroup, timestep,
-!   timestep_ind, timing, units, utils_subgroup, writeheader
+!   nuclear_burning, omputils, options, part, porosity, ptmass,
+!   ptmass_wind, radiation_utils, readwrite_dumps, readwrite_infile,
+!   subgroup, timestep, timestep_ind, timing, units, utils_subgroup,
+!   writeheader
 !
 
  implicit none

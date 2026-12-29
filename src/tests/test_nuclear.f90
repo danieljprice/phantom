@@ -20,8 +20,8 @@ module testnuclear
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: io, nuclear_burning, nuclear_network, part, physcon,
-!   testutils
+! :Dependencies: eos, io, nuclear_burning, nuclear_network, options, part,
+!   physcon, testutils
 !
  use testutils, only:checkval,update_test_scores
  use io,        only:id,master

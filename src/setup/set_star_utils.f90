@@ -15,9 +15,10 @@ module setstar_utils
 ! :Runtime parameters: None
 !
 ! :Dependencies: dim, eos, eos_piecewise, extern_densprofile, fileutils,
-!   io, kernel, mpiutils, part, physcon, radiation_utils, readwrite_aton,
-!   readwrite_kepler, readwrite_mesa, rho_profile, setsoftenedcore,
-!   sortutils, spherical, table_utils, unifdis, units
+!   io, kernel, mpiutils, nuclear_burning, nuclear_network, part, physcon,
+!   radiation_utils, readwrite_aton, readwrite_kepler, readwrite_mesa,
+!   rho_profile, setsoftenedcore, sortutils, spherical, table_utils,
+!   unifdis, units
 !
  use extern_densprofile, only:nrhotab
  use readwrite_kepler,   only:write_kepler_comp

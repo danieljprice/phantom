@@ -17,9 +17,9 @@ module evolve_utils
 ! :Dependencies: analysis, checkconserved, dim, dynamic_dtmax, energies,
 !   evwrite, externalforces, fileutils, forcing, inject, injection, io,
 !   io_control, io_summary, mf_write, mpiderivs, mpikdtree, mpiutils,
-!   options, part, partinject, ptmass, ptmass_wind, readwrite_dumps,
-!   readwrite_infile, subgroup, substepping, timestep, timestep_ind,
-!   timing, utils_apr
+!   nuclear_burning, options, part, partinject, ptmass, ptmass_wind,
+!   readwrite_dumps, readwrite_infile, subgroup, substepping, timestep,
+!   timestep_ind, timing, utils_apr
 !
  implicit none
  public :: update_time_and_dt

@@ -23,7 +23,6 @@ module ptmass
 !
 ! :Runtime parameters:
 !   - f_acc           : *particles < f_acc*h_acc accreted without checks*
-!   - f_crit_override : *sink forced if rho > f_crit_override*rho_crit; 2h<h_acc and r_crit still apply*
 !   - h_acc           : *accretion radius for new sink particles*
 !   - h_soft_sinkgas  : *softening length for new sink particles*
 !   - h_soft_sinksink : *softening length between sink particles*
