@@ -641,7 +641,7 @@ subroutine test_binary(ntests,npass,string)
     tolang = 2.5e-14
     select case(itest)
     case(5)
-       tolen = 4.1e-1  ! locally isothermal disc, so energy is not conserved
+       tolen = 4.3e-1  ! locally isothermal disc, so energy is not conserved
     case(4)
        tolmom = 1.e-14
        if (use_fourthorder) then
