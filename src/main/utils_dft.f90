@@ -108,7 +108,7 @@ subroutine dft_3d(a,isign)
        a(:,j,k) = line(1:n(1))
     enddo
  enddo
- !$omp end do
+ !$omp enddo
  !$omp do collapse(2)
  do k=1,n(3)
     do i=1,n(1)
@@ -117,7 +117,7 @@ subroutine dft_3d(a,isign)
        a(i,:,k) = line(1:n(2))
     enddo
  enddo
- !$omp end do
+ !$omp enddo
  !$omp do collapse(2)
  do j=1,n(2)
     do i=1,n(1)
@@ -126,7 +126,7 @@ subroutine dft_3d(a,isign)
        a(i,j,:) = line(1:n(3))
     enddo
  enddo
- !$omp end do
+ !$omp enddo
  deallocate(line)
  !$omp end parallel
 
