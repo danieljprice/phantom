@@ -19,7 +19,7 @@ module readwrite_infile
 !   - logfile  : *file to which output is directed*
 !   - tolh     : *tolerance on h-n iterations*
 !
-! :Dependencies: HIIRegion, boundary_dyn, cooling, damping, dim, dust,
+! :Dependencies: HIIRegion, boundary_dyn, cooling, damping, dem, dim, dust,
 !   dust_formation, eos, externalforces, fileutils, forcing, gravwaveutils,
 !   growth, growth_coala, infile_utils, injection, io, io_control,
 !   mcfost_utils, metric, mpiutils, neighkdtree, nicil_sup,

@@ -14,7 +14,9 @@ module testsetshape
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: io, mpidomain, mpiutils, physcon, setshape, testutils
+! :Dependencies: boundary, dem, dim, io, mpidomain, mpiutils, part,
+!   physcon, setasteroid, setshape, spherical, testutils, units,
+!   vectorutils
 !
  use testutils, only:checkval,update_test_scores
  implicit none

@@ -14,7 +14,7 @@ module deriv
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: HIIRegion, cons2prim, densityforce, derivutils, dim,
+! :Dependencies: HIIRegion, cons2prim, dem, densityforce, derivutils, dim,
 !   externalforces, forces, forcing, growth, io, metric_tools, neighkdtree,
 !   options, part, porosity, ptmass, ptmass_radiation, radiation_implicit,
 !   timestep, timestep_ind, timing, utils_gr

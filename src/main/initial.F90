@@ -16,7 +16,7 @@ module initial
 !
 ! :Dependencies: HIIRegion, analysis, apr, boundary, boundary_dyn,
 !   centreofmass, checkconserved, checkoptions, checksetup, cons2prim,
-!   cooling, cpuinfo, deriv, dim, dust, dust_formation, dynamic_dtmax,
+!   cooling, cpuinfo, dem, deriv, dim, dust, dust_formation, dynamic_dtmax,
 !   energies, eos, evolve_utils, evwrite, extern_gr, externalforces,
 !   fileutils, forcing, growth, growth_coala, inject, io, io_control,
 !   io_summary, krome_interface, metric, metric_et_utils, metric_tools,

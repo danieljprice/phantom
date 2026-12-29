@@ -14,9 +14,10 @@ module testdem
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: boundary, dem, deriv, dim, energies, eos, io, mpidomain,
-!   part, step_lf_global, testutils, timestep, timestep_ind, unifdis, units,
-!   vectorutils
+! :Dependencies: boundary, dem, deriv, dim, energies, eos, io, kernel,
+!   mpidomain, mpiutils, options, part, ptmass, random, shock_capturing,
+!   step_lf_global, testutils, timestep, timestep_ind, unifdis, units,
+!   vectorutils, viscosity
 !
  implicit none
  public :: test_dem

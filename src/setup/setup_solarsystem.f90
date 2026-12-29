@@ -10,7 +10,7 @@ module setup
 !
 ! :References: https://minorplanetcenter.net/data
 !
-! :Owner: Mia Eng
+! :Owner: Daniel Price
 !
 ! :Runtime parameters:
 !   - add_mars_moons      : *add Phobos and Deimos as point masses*
@@ -26,14 +26,12 @@ module setup
 !   - oblate_planets      : *planets spin about their poles with their J2 moment*
 !   - relax               : *relax apophis into equilibrium*
 !   - rho_apophis         : *apophis bulk density in g/cm^3*
-!   - rperi_apophis       : *pericentre distance from the Earth, keeping v_inf (0=ephemeris; e.g. 6 earthr)*
 !   - tmax_in             : *end time of simulation (e.g. 3 days)*
 !   - use_dem             : *make apophis from dem grains instead of SPH particles*
 !
-! :Dependencies: centreofmass, eos, eos_tillotson, infile_utils, io,
-!   kernel, mpidomain, options, orbits, part, physcon, setasteroid,
-!   setshape, setsolarsystem, setstar, setup_params, timestep, units,
-!   vectorutils
+! :Dependencies: centreofmass, eos_tillotson, infile_utils, io, kernel,
+!   options, orbits, part, physcon, setasteroid, setshape, setsolarsystem,
+!   setstar, setup_params, timestep, units
 !
  use setstar, only:relax
  implicit none

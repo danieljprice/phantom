@@ -12,7 +12,7 @@ module moddump
 !
 ! :References: None
 !
-! :Owner: Arcelia Hermosillo Ruiz
+! :Owner: Daniel Price
 !
 ! :Runtime parameters:
 !   - accr2   : *accretion radius of secondary*

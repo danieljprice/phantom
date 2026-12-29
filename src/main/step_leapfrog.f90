@@ -23,8 +23,8 @@ module step_lf_global
 ! :Runtime parameters: None
 !
 ! :Dependencies: HIIRegion, boundary_dyn, cons2prim, cons2primsolver,
-!   cooling, cooling_radapprox, damping, deriv, dim, dynamic_dtmax, eos,
-!   extern_gr, growth, io, io_summary, metric_tools, mpiutils,
+!   cooling, cooling_radapprox, damping, dem, deriv, dim, dynamic_dtmax,
+!   eos, extern_gr, growth, io, io_summary, metric_tools, mpiutils,
 !   nuclear_burning, options, part, porosity, ptmass, shock_capturing,
 !   substepping, timestep, timestep_ind, timing, utils_gr
 !

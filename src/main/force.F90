@@ -39,8 +39,8 @@ module forces
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: HIIRegion, boundary, cooling, derivutils, dim, dust, eos,
-!   eos_shen, eos_stamatellos, growth, io, io_summary, kdtree, kernel,
+! :Dependencies: HIIRegion, boundary, cooling, dem, derivutils, dim, dust,
+!   eos, eos_shen, eos_stamatellos, growth, io, io_summary, kdtree, kernel,
 !   metric_tools, mpiderivs, mpiforce, mpikdtree, mpimemory, mpiutils,
 !   neighkdtree, nicil, nuclear_burning, options, part, physcon, ptmass,
 !   ptmass_heating, radiation_utils, shock_capturing, timestep,

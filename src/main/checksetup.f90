@@ -16,8 +16,8 @@ module checksetup
 !
 ! :Dependencies: HIIRegion, apr, boundary, boundary_dyn, centreofmass,
 !   cooling, dim, dust, dust_formation, eos, externalforces, io, metric,
-!   metric_tools, nicil, options, orbital_freq, part, physcon, ptmass,
-!   ptmass_radiation, sortutils, timestep, units, utils_gr
+!   metric_tools, mpiutils, nicil, options, orbital_freq, part, physcon,
+!   ptmass, ptmass_radiation, sortutils, timestep, units, utils_gr
 !
  implicit none
  public :: check_setup

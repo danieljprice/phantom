@@ -1,6 +1,6 @@
 !--------------------------------------------------------------------------!
 ! The Phantom Smoothed Particle Hydrodynamics code, by Daniel Price et al. !
-! Copyright (c) 2007-2025 The Authors (see AUTHORS)                        !
+! Copyright (c) 2007-2026 The Authors (see AUTHORS)                        !
 ! See LICENCE file for usage and distribution conditions                   !
 ! http://phantomsph.github.io/                                             !
 !--------------------------------------------------------------------------!
@@ -26,13 +26,13 @@ module dem
 !
 ! :Runtime parameters:
 !   - beta_dem      : *grain shape parameter: contact radius = beta*Rbar*
-!   - cohesion_pa   : *interparticle cohesion (Pa)*
-!   - epsilon_n_dem : *normal coefficient of restitution*
+!   - cohesion_pa   : *interparticle cohesion (Pa; 0=off)*
+!   - epsilon_n_dem : *normal coefficient of restitution (0=inelastic,1=elastic)*
 !   - epsilon_t_dem : *tangential coefficient of restitution*
 !   - kn_cgs        : *normal spring constant (g/s^2)*
-!   - mu_r          : *rolling friction coefficient*
-!   - mu_s          : *static friction coefficient*
-!   - mu_t          : *twisting friction coefficient*
+!   - mu_r          : *rolling friction coefficient (0=off)*
+!   - mu_s          : *static friction coefficient (0=frictionless)*
+!   - mu_t          : *twisting friction coefficient (0=off)*
 !
 ! :Dependencies: infile_utils, io, kernel, part, physcon, timestep_ind,
 !   units, vectorutils

@@ -16,10 +16,10 @@ module energies
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: boundary_dyn, centreofmass, dim, dust, eos, eos_piecewise,
-!   externalforces, gravwaveutils, io, kernel, metric_tools, mpiutils,
-!   nicil, nuclear_burning, options, part, ptmass, radiation_implicit,
-!   subgroup, timestep, units, utils_gr, viscosity
+! :Dependencies: boundary_dyn, centreofmass, dem, dim, dust, eos,
+!   eos_piecewise, externalforces, gravwaveutils, io, kernel, metric_tools,
+!   mpiutils, nicil, nuclear_burning, options, part, ptmass,
+!   radiation_implicit, subgroup, timestep, units, utils_gr, viscosity
 !
  use dim,   only:maxdusttypes,maxdustsmall,track_lum
  use units, only:utime
