@@ -127,8 +127,9 @@ end function damping_coeff
 !  contact force on sphere i (radius Ri, mass mi) from sphere j,
 !  added to the acceleration f. ddr = 1/|r_ij|, dr = r_i - r_j,
 !  dv = v_i - v_j, and wi, wj are the angular velocities.
-!  Friction needs the contact history of i, so is only applied when
-!  i and jorig are given; the torque on i is then added to torque.
+!  The torque on i from friction is added to torque. Static friction
+!  needs the contact history of i, used when i and jorig are given;
+!  otherwise friction acts as a dashpot capped at the Coulomb limit.
 !+
 !-----------------------------------------------------------------------
 subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,dtmin,torque,i,jorig)
@@ -144,6 +145,7 @@ subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,dtmin,torque,i,jorig)
  real :: r,overlap,meff,cn,ct,li,lj,u_dot_n,fn,fcoh,rbar
  real :: nvec(3),vrel(3),u_n(3),u_t(3),ft(3),torquei(3),x(9),xdot(9)
  integer :: k,kold,kfree
+ logical :: has_history
 
  r = 1./ddr
  overlap = Ri + Rj - r
@@ -176,18 +178,22 @@ subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,dtmin,torque,i,jorig)
 
  dtmin = min(dtmin,sqrt(meff/kn_code))
 
- if (mu_s <= 0. .or. .not.(present(i) .and. present(jorig))) return
+ if (mu_s <= 0.) return
 
  ! spring displacements of this contact, predicted to the end of the step
+ ! (zero without a contact history, leaving only the dashpots)
+ has_history = present(i) .and. present(jorig)
  x = 0.
  kold = 0
- do k=1,maxcontact
-    if (icontact(k,i) == jorig) then
-       kold = k
-       x = xcontact(:,k,i)
-       exit
-    endif
- enddo
+ if (has_history) then
+    do k=1,maxcontact
+       if (icontact(k,i) == jorig) then
+          kold = k
+          x = xcontact(:,k,i)
+          exit
+       endif
+    enddo
+ endif
 
  ! tangential spring with Coulomb limit, turned into the current tangent plane
  ct = damping_coeff(meff,kt_code,epsilon_t_dem)
@@ -202,6 +208,7 @@ subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,dtmin,torque,i,jorig)
  ! rolling and twisting resistance (Zhang+2017)
  call get_rolling_twisting(nvec,wi-wj,rbar,cn,ct,max(fn,0.),x(4:9),xdot(4:9),torquei)
  if (present(torque)) torque = torque + torquei
+ if (.not.has_history) return
 
  ! record the trial history of this contact, integrated in the timestepping
  kfree = 0

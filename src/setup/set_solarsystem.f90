@@ -75,6 +75,7 @@ module setsolarsystem
  public :: set_minor_planets
  public :: add_body,add_sun_and_planets,add_dwarf_planets,print_encounter
  public :: print_obliquity,ecliptic_vector,get_spin_period,print_spin
+ public :: set_orbit_ecliptic
 
  private
 
@@ -85,19 +86,18 @@ contains
 !+
 !----------------------------------------------------------------
 subroutine set_minor_planets(npart,npartoftype,massoftype,xyzh,vxyzu,mtot,itype,sample_orbits)
- use part,      only:set_particle_type,nsinkproperties
+ use part,      only:set_particle_type
  use physcon,   only:au
  use units,     only:udist
  use datautils, only:find_datafile
  use mpc,       only:read_mpc,mpc_entry
- use setbinary, only:set_binary
  integer, intent(inout) :: npart,npartoftype(:)
  real,    intent(inout) :: xyzh(:,:),vxyzu(:,:),massoftype(:)
  real,    intent(in)    :: mtot
  integer, intent(in)    :: itype
  logical, intent(in), optional :: sample_orbits
- integer :: nbodies,nsample,n,i,j,nptmass,ierr
- real    :: xyzmh_ptmass(nsinkproperties,2),vxyz_ptmass(3,2),hpart
+ integer :: nbodies,nsample,n,i,j,ierr
+ real    :: x(3),v(3),hpart
  character(len=120) :: filename
  type(mpc_entry), allocatable :: dat(:)
 
@@ -121,25 +121,20 @@ subroutine set_minor_planets(npart,npartoftype,massoftype,xyzh,vxyzu,mtot,itype,
     !
     !print*,i,'aeiOwM=',dat(i)%a,dat(i)%ecc,dat(i)%inc,dat(i)%O,dat(i)%w,dat(i)%M
     do j=1,nsample
-       nptmass = 0
        n = n + 1
        if (nsample==1) then
-          call set_binary(mtot,epsilon(0.),dat(i)%a,dat(i)%ecc,0.02,1.e-15,&
-                    xyzmh_ptmass,vxyz_ptmass,nptmass,ierr,incl=dat(i)%inc,&
-                    arg_peri=dat(i)%w,posang_ascnode=dat(i)%O,&
-                    mean_anomaly=dat(i)%M,verbose=.false.)
+          call set_orbit_ecliptic(mtot,dat(i)%a,dat(i)%ecc,dat(i)%inc,dat(i)%O,dat(i)%w,&
+                                  x,v,ierr,mean_anomaly=dat(i)%M)
        else
-          call set_binary(mtot,epsilon(0.),dat(i)%a,dat(i)%ecc,0.02,1.e-15,&
-                    xyzmh_ptmass,vxyz_ptmass,nptmass,ierr,incl=dat(i)%inc,&
-                    arg_peri=dat(i)%w,posang_ascnode=dat(i)%O,&
-                    f=360.*(n-1)/nsample,verbose=.false.)
+          call set_orbit_ecliptic(mtot,dat(i)%a,dat(i)%ecc,dat(i)%inc,dat(i)%O,dat(i)%w,&
+                                  x,v,ierr,f=360.*(n-1)/nsample)
        endif
        !
-       ! now delete the point masses but set a dust particle as the secondary
+       ! set a dust particle on this orbit
        !
-       xyzh(1:3,n)  = xyzmh_ptmass(1:3,2)
+       xyzh(1:3,n)  = x
        xyzh(4,n)    = hpart  ! give a random length scale as the smoothing length
-       vxyzu(1:3,n) = vxyz_ptmass(1:3,2)
+       vxyzu(1:3,n) = v
        call set_particle_type(n,itype)
     enddo
 
@@ -319,7 +314,6 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
                       imasskg,iaxes
  use units,     only:umass,udist,unit_velocity
  use physcon,   only:gg,km,solarm,solarr,earthm,au,pi
- use setbinary, only:set_binary
  use fileutils, only:lcase
  character(len=*), intent(in)    :: body_name
  integer,          intent(inout) :: nptmass
@@ -333,9 +327,8 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
  real,             intent(out), optional :: axes(3) ! semi-axes in km of a triaxial satellite (0 if unknown)
  real    :: elems(nelem)
  real    :: state(nstate)
- real    :: xyz_tmp(size(xyzmh_ptmass(:,1)),2),vxyz_tmp(3,2),gm_cgs
+ real    :: x(3),v(3),gm_cgs
  real    :: mbody,rbody,a,e,inc,O,w,f
- integer :: ntmp
  logical :: got_elem(nelem),got_state(nstate)
  character(len=20) :: obj
  logical :: is_satellite
@@ -439,26 +432,48 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
  print "(1x,a,1pg11.4,a)", '                a = ',a*udist/au,' au'
  print "(1x,a,1pg11.4,a)", '           radius = ',elems(8),' km'
  print "(1x,a,1pg11.4,a)", '          density = ',elems(9),' g/cm^3'
- !
- ! set_binary measures Omega as a position angle (from the y axis), but
- ! ecliptic elements measure it from the x axis (vernal equinox): subtract
- ! 90 deg so element-based bodies share the frame of the state vectors
- !
- ntmp = 0
- call set_binary(mtot,0.,a,e,0.01,rbody,&
-      xyz_tmp,vxyz_tmp,ntmp,ierr,incl=inc,&
-      arg_peri=w,posang_ascnode=O-90.,f=f,verbose=.false.)
+
+ call set_orbit_ecliptic(mtot,a,e,inc,O,w,x,v,ierr,f=f)
 
  ! add a point mass for each body
  nptmass = nptmass + 1
- xyzmh_ptmass(1:3,nptmass) = xyz_tmp(1:3,2)
+ xyzmh_ptmass(1:3,nptmass) = x
  xyzmh_ptmass(4,nptmass) = mbody
  xyzmh_ptmass(5,nptmass) = rbody
- vxyz_ptmass(1:3,nptmass) = vxyz_tmp(1:3,2)
- print "(1x,a,3(1x,1pg10.3))",' x = ',xyz_tmp(1:3,2)
- print "(1x,a,3(1x,1pg10.3))",' v = ',vxyz_tmp(1:3,2)
+ vxyz_ptmass(1:3,nptmass) = v
+ print "(1x,a,3(1x,1pg10.3))",' x = ',x
+ print "(1x,a,3(1x,1pg10.3))",' v = ',v
 
 end subroutine add_body
+
+!----------------------------------------------------------------
+!+
+!  position x and velocity v of a massless body orbiting a mass
+!  mtot at the origin, from orbital elements in the ecliptic frame:
+!  the longitude of ascending node O is measured from the x axis
+!  (vernal equinox) and all angles are in degrees
+!+
+!----------------------------------------------------------------
+subroutine set_orbit_ecliptic(mtot,a,e,inc,O,w,x,v,ierr,f,mean_anomaly)
+ use part,      only:nsinkproperties
+ use setbinary, only:set_binary
+ real,    intent(in)  :: mtot,a,e,inc,O,w
+ real,    intent(out) :: x(3),v(3)
+ integer, intent(out) :: ierr
+ real,    intent(in), optional :: f,mean_anomaly
+ real    :: xyzmh_tmp(nsinkproperties,2),vxyz_tmp(3,2)
+ integer :: ntmp
+ !
+ ! set_binary measures Omega as a position angle (from the y axis),
+ ! so subtract 90 deg to measure it from the x axis instead
+ !
+ ntmp = 0
+ call set_binary(mtot,0.,a,e,0.,0.,xyzmh_tmp,vxyz_tmp,ntmp,ierr,incl=inc,&
+                 arg_peri=w,posang_ascnode=O-90.,f=f,mean_anomaly=mean_anomaly,verbose=.false.)
+ x = xyzmh_tmp(1:3,2)
+ v = vxyz_tmp(1:3,2)
+
+end subroutine set_orbit_ecliptic
 
 !----------------------------------------------------------------
 !+

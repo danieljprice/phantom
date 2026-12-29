@@ -368,7 +368,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  real    :: xyzhi(4),vxyz(3),densi,pri,uui,fstar(3)
  real    :: J2i,rsinki,shati(3)
  real    :: J2j,rsinkj,shatj(3)
- real    :: wi(3),wj(3),dv(3),dr(3),fdem(3)
+ real    :: wi(3),wj(3),dv(3),dr(3),fdem(3),torque(3)
  integer :: k,l,i,j,gidi,gidj,compi
  logical :: extrap,calc_gr,do_recompute_gr
 
@@ -425,7 +425,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
  !$omp private(fxi,fyi,fzi,phii,dsx,dsy,dsz) &
  !$omp private(fextx,fexty,fextz,phiext) &
  !$omp private(q2i,qi,psoft,fsoft) &
- !$omp private(fterm,pterm,J2i,J2j,shati,shatj,rsinki,rsinkj,wi,wj,dv,dr,fdem) &
+ !$omp private(fterm,pterm,J2i,J2j,shati,shatj,rsinki,rsinkj,wi,wj,dv,dr,fdem,torque) &
  !$omp firstprivate(gidi,gidj)&
  !$omp reduction(min:dtsinksink) &
  !$omp reduction(+:phitot,merge_n)
@@ -461,6 +461,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
     dsx    = 0.
     dsy    = 0.
     dsz    = 0.
+    torque = 0.
     do l=1,nptmass
        if (use_regnbody) then
           j = group_info(igarg,l)
@@ -515,6 +516,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
           if (isink_potential==1) call get_surface_force(xyzmh_ptmass(iReff,j),pmassj,ddr,phii,f1)
 
           ! resolve bound pairs (e.g. a moon of a planet) whose orbit the total potential hides
+          dv = 0.
           if (present(vxyz_ptmass)) then
              dv = vxyz_ptmass(1:3,i) - vxyz_ptmass(1:3,j)
              dtsinksink = min(dtsinksink,dtfacphi*get_dt_bound_pair(rr2,ddr,dv,pmassi,pmassj))
@@ -528,14 +530,17 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
           phii  = phii + pmassj*pterm    ! potential (GM/r)
 
           if (isink_potential==2) then
-             ! hard-surface contact; sink spin is angular momentum, so convert to angular velocity
-             wi = xyzmh_ptmass(ispinx:ispinz,i)/dem_inertia(pmassi,xyzmh_ptmass(iReff,i))
-             wj = xyzmh_ptmass(ispinx:ispinz,j)/dem_inertia(pmassj,xyzmh_ptmass(iReff,j))
-             dv = vxyz_ptmass(1:3,i) - vxyz_ptmass(1:3,j)
+             ! hard-surface contact, with friction but no contact history;
+             ! sink spin is angular momentum, so convert to angular velocity
+             ! (zero for a point mass, which has no moment of inertia)
+             wi = 0.
+             wj = 0.
+             if (xyzmh_ptmass(iReff,i) > 0.) wi = xyzmh_ptmass(ispinx:ispinz,i)/dem_inertia(pmassi,xyzmh_ptmass(iReff,i))
+             if (xyzmh_ptmass(iReff,j) > 0.) wj = xyzmh_ptmass(ispinx:ispinz,j)/dem_inertia(pmassj,xyzmh_ptmass(iReff,j))
              dr = (/dx,dy,dz/)
              fdem = 0.
              call get_ssdem_force(xyzmh_ptmass(iReff,i),xyzmh_ptmass(iReff,j),pmassi,pmassj,ddr,dr,&
-                                  fdem,dv,wi,wj,dtsinksink)
+                                  fdem,dv,wi,wj,dtsinksink,torque)
              fxi = fxi + fdem(1)
              fyi = fyi + fdem(2)
              fzi = fzi + fdem(3)
@@ -639,9 +644,9 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
     fxyz_ptmass(2,i) = fyi
     fxyz_ptmass(3,i) = fzi
     fxyz_ptmass(4,i) = phii
-    dsdt_ptmass(1,i) = pmassi*dsx
-    dsdt_ptmass(2,i) = pmassi*dsy
-    dsdt_ptmass(3,i) = pmassi*dsz
+    dsdt_ptmass(1,i) = pmassi*dsx + torque(1)
+    dsdt_ptmass(2,i) = pmassi*dsy + torque(2)
+    dsdt_ptmass(3,i) = pmassi*dsz + torque(3)
  enddo
  !$omp end parallel do
 

@@ -19,7 +19,8 @@ module analysis
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: centreofmass, linalg, part, physcon, units, vectorutils
+! :Dependencies: centreofmass, dem, dim, linalg, part, physcon, units,
+!   vectorutils
 !
  implicit none
  character(len=20), parameter, public :: analysistype = 'rubblepile'
@@ -34,6 +35,7 @@ contains
 subroutine do_analysis(dumpfile,num,xyzh,vxyzu,particlemass,npart,time,iunit)
  use part,         only:idem,igas,npartoftype,massoftype,iphase,iamtype,maxphase,maxp,&
                         isdead_or_accreted,spinxyz,poten
+ use dim,          only:gravity
  use linalg,       only:get_eigenvectors,get_inertia_tensor,inverse
  use vectorutils,  only:cross_product
  use dem,          only:dem_radius
@@ -67,7 +69,8 @@ subroutine do_analysis(dumpfile,num,xyzh,vxyzu,particlemass,npart,time,iunit)
     vel(:,n) = vxyzu(1:3,i)
     spin(:,n) = 0.
     if (is_dem) spin(:,n) = spinxyz(:,i)
-    phi(n) = 2.*poten(i)/pmass
+    phi(n) = 0.
+    if (gravity) phi(n) = 2.*poten(i)/pmass
     if (is_dem) rgrain = dem_radius(xyzh(4,i))
  enddo
  if (n < 1) return

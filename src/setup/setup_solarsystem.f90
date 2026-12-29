@@ -40,7 +40,7 @@ module setup
  public :: setpart
 
  integer :: np_apophis
- logical :: add_mars_moons ! new runtime parameter, default .true or .false
+ logical :: add_mars_moons
  logical :: asteroids,use_dem,apophis_only,oblate_planets
  character(len=20)  :: epoch,tmax_in,dtmax_in
  character(len=20)  :: rperi_apophis        ! pericentre distance from the Earth (0 = from the ephemeris)
@@ -60,7 +60,7 @@ contains
 subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,time,fileprefix)
  use part,          only:nptmass,xyzmh_ptmass,vxyz_ptmass,idust,grainsize,graindens,&
                          ndustlarge,ndusttypes,ndustsmall,ispinx,ispinz
- use units,         only:set_units,umass,udist,unit_density,unit_velocity,utime,in_code_units,in_units
+ use units,         only:set_units,umass,udist,unit_density,unit_velocity,utime,in_code_units
  use physcon,       only:solarm,pi,au,km,ceresm
  use io,            only:master,fatal,warning
  use timestep,      only:tmax,dtmax
@@ -185,8 +185,11 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  !
  if (add_mars_moons .and. .not.apophis_only) then
     call add_body('phobos',nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch)
+    if (nerr > 0) ierr = ierr + nerr
     call add_body('deimos',nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch)
+    if (nerr > 0) ierr = ierr + nerr
  endif
+ if (ierr /= 0) call fatal('setup','ERRORS during setup')
  !
  ! add the bringer of death
  !
@@ -225,7 +228,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     print "(a,1pg10.3,a)",' density is ',m_apophis/vol_apophis*unit_density,' g/cm^3'
     if (.not.apophis_only) then
        rtidal = (2.)**(1./3.)*r_apophis*(xyzmh_ptmass(4,iearth)/m_apophis)**(1./3.)
-       print "(2(a,1pg10.3),a)",' fluid Roche limit of Earth is ',&
+       print "(2(a,1pg10.3),a)",' rigid-body Roche limit of Earth is ',&
             rtidal*udist/km,' km, or ',rtidal/xyzmh_ptmass(5,iearth),' radii'
     endif
     !
@@ -278,8 +281,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  ! set centre of mass as the origin
  !
  call reset_centreofmass(npart,xyzh,vxyzu,nptmass,xyzmh_ptmass,vxyz_ptmass)
-
- if (ierr /= 0) call fatal('setup','ERRORS during setup')
 
 end subroutine setpart
 
@@ -348,10 +349,10 @@ subroutine read_setupfile(filename,ierr)
  call read_inopt(dtmax_in,'dtmax_in',db,errcount=nerr)
  call read_inopt(epoch,'epoch',db,errcount=nerr)
  call read_inopt(np_apophis,'np_apophis',db,min=0,errcount=nerr)
- if (np_apophis > 0) call read_inopt(apophis_only,'apophis_only',db,errcount=nerr)
+ if (np_apophis > 0) call read_inopt(apophis_only,'apophis_only',db,default=apophis_only,errcount=nerr)
  if (.not.apophis_only) then
     call read_inopt(asteroids,'asteroids',db,errcount=nerr)
-    call read_inopt(add_mars_moons,'add_mars_moons',db,errcount=nerr)
+    call read_inopt(add_mars_moons,'add_mars_moons',db,default=add_mars_moons,errcount=nerr)
     call read_inopt(oblate_planets,'oblate_planets',db,default=oblate_planets,errcount=nerr)
  endif
 
@@ -364,8 +365,8 @@ subroutine read_setupfile(filename,ierr)
  endif
  if (np_apophis > 1) then
     call read_inopt(apophis_shape_file,'apophis_shape_file',db,default='sphere',errcount=nerr)
-    call read_inopt(use_dem,'use_dem',db,errcount=nerr)
-    call read_inopt(relax,'relax',db,errcount=nerr)
+    call read_inopt(use_dem,'use_dem',db,default=use_dem,errcount=nerr)
+    call read_inopt(relax,'relax',db,default=relax,errcount=nerr)
  endif
 
  call close_db(db)

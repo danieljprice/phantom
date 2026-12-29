@@ -622,7 +622,7 @@ subroutine test_uniform_shape(ntests,npass)
  real :: rhozero
  integer(kind=8) :: ntot
  real :: dims(3)
- integer :: ierr,irelax,nfail(3),nout,i
+ integer :: ierr,irelax,nfail(4),nout,i
  logical :: relax
 
  call set_units(dist=1.d0,mass=1.d0,G=1.d0)
@@ -637,8 +637,8 @@ subroutine test_uniform_shape(ntests,npass)
  star%shape%dims(1:2) = (/'0.8','0.5'/)
  star%np = 1000
  dims = (/1.,0.8,0.5/)
- nfail = 0
  do irelax=1,2
+    nfail = 0
     relax = (irelax==2)
     npart = 0
     npartoftype = 0
@@ -651,15 +651,15 @@ subroutine test_uniform_shape(ntests,npass)
                   rhozero=rhozero,npart_total=ntot,mask=i_belong,ierr=ierr,write_files=.false.)
     call checkval(ierr,0,0,nfail(1),'set_star with shape = ellipsoid')
     call checkval(rhozero,1./(4./3.*pi*0.4),1.e-15,nfail(2),'mean density of ellipsoid')
-    call checkval(real(reduceall_mpi('+',npartoftype(igas)))*massoftype(igas),1.,1.e-15,nfail(2),&
+    call checkval(real(reduceall_mpi('+',npartoftype(igas)))*massoftype(igas),1.,1.e-15,nfail(3),&
                   'mass of ellipsoid')
     nout = 0
     do i=1,npart
        if (.not.inside_shape(ishape_ellipsoid,dims,xyzh(1:3,i))) nout = nout + 1
     enddo
-    call checkval(nout,0,0,nfail(3),'particles inside ellipsoid')
+    call checkval(nout,0,0,nfail(4),'particles inside ellipsoid')
+    call update_test_scores(ntests,nfail,npass)
  enddo
- call update_test_scores(ntests,nfail,npass)
  npart = 0
  npartoftype = 0
  massoftype = 0.
