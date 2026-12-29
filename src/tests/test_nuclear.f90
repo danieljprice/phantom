@@ -50,6 +50,7 @@ subroutine test_nuclear(ntests,npass)
  call test_reaction_energies(ntests,npass)
  call test_composition(ntests,npass)
  call test_can_burn(ntests,npass)
+ call test_missing(ntests,npass)
 
  if (id==master) write(*,"(/,a)") '<-- NUCLEAR BURNING TEST COMPLETE'
 
@@ -373,5 +374,74 @@ subroutine test_can_burn(ntests,npass)
  call update_test_scores(ntests,nfailed,npass)
 
 end subroutine test_can_burn
+
+!--------------------------------------------
+!+
+!  Check that species are set from X and Z only on particles where
+!  they have not been set, as needed for injected particles, that
+!  X and Z are recovered from the species, and that particles with
+!  unset species or below the minimum temperature do not burn
+!+
+!--------------------------------------------
+subroutine test_missing(ntests,npass)
+ use nuclear_burning, only:inuclear,set_missing_species,species_from_xyz,get_composition_from_species,&
+                           energ_nuclear,update_composition,nspecies
+ use nuclear_network, only:ih1,ihe4,temp_min_burn
+ use part,            only:xspecies,allocate_species,eos_vars,iX,iZ
+ use options,         only:use_var_comp
+ use eos,             only:X_in
+ integer, intent(inout) :: ntests,npass
+ integer :: nfailed(9),nset,inuclear_prev
+ real    :: xmass(nspecies),xhe(nspecies),X,Z,mu
+ real, parameter :: tol = 10.*epsilon(0.)
+ logical :: use_var_comp_prev,was_allocated
+
+ if (id==master) write(*,"(/,a)") '--> testing species set from X and Z where missing'
+ nfailed = 0
+ inuclear_prev     = inuclear
+ use_var_comp_prev = use_var_comp
+ was_allocated     = allocated(xspecies)
+
+ ! X and Z should be recovered from the species
+ call species_from_xyz(0.6,0.03,xmass)
+ call get_composition_from_species(xmass,X,Z,mu)
+ call checkval(X,0.6,tol,nfailed(1),'X recovered from species')
+ call checkval(Z,0.03,tol,nfailed(2),'Z recovered from species')
+
+ ! three particles, the second with species already set to pure helium
+ inuclear = 1
+ use_var_comp = .true.
+ call allocate_species(nspecies)
+ xhe = 0.
+ xhe(ihe4) = 1.
+ xspecies(:,1:3) = -1.
+ xspecies(:,2)   = xhe
+ eos_vars(iX,1:3) = 0.6
+ eos_vars(iZ,1:3) = 0.03
+ call checkval(energ_nuclear(1.,1.e8,xspecies(:,1)),0.,tiny(0.),nfailed(3),'no burning if species not set')
+
+ call set_missing_species(1,3,nset)
+ call checkval(nset,2,0,nfailed(4),'number of particles with species set')
+ call checkval(nspecies,xspecies(:,1),xmass,tol,nfailed(5),'species set from X and Z of particle')
+ call checkval(nspecies,xspecies(:,2),xhe,tiny(0.),nfailed(6),'existing species not changed')
+
+ ! without variable composition the global X and Z are used
+ use_var_comp = .false.
+ xspecies(:,3) = -1.
+ call set_missing_species(1,3,nset)
+ call checkval(xspecies(ih1,3),X_in,tol,nfailed(7),'species set from X of equation of state')
+
+ ! no change in composition below the minimum temperature for burning
+ xmass = xspecies(:,1)
+ call update_composition(1.,0.5*temp_min_burn,1.,xmass,X,Z)
+ call checkval(nspecies,xmass,xspecies(:,1),tiny(0.),nfailed(8),'species not changed at low temperature')
+ call checkval(X,0.6,tol,nfailed(9),'X returned from species')
+ call update_test_scores(ntests,nfailed,npass)
+
+ inuclear     = inuclear_prev
+ use_var_comp = use_var_comp_prev
+ if (.not.was_allocated) deallocate(xspecies)
+
+end subroutine test_missing
 
 end module testnuclear

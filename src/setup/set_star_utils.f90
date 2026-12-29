@@ -192,7 +192,7 @@ subroutine read_star_profile(iprofile,ieos,input_profile,gamma,polyk,ui_coef,&
        profile_filename = outputfilename
        ! put the composition table onto the softened grid (read errors are reported below)
        ! and likewise its mass coordinate, which is unchanged outside the softened core
-       if (ierr == 0 .and. iprofile == ikepler) then
+       if (ierr == 0 .and. allocated(composition)) then
           call regrid_composition(composition,r_orig,r,rcore)
           call move_alloc(m_compo,m_orig)
           allocate(m_compo(size(r)))
