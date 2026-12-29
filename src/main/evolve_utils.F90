@@ -17,9 +17,9 @@ module evolve_utils
 ! :Dependencies: analysis, checkconserved, dim, dynamic_dtmax, energies,
 !   evwrite, externalforces, fileutils, forcing, inject, injection, io,
 !   io_control, io_summary, mf_write, mpiderivs, mpikdtree, mpiutils,
-!   options, part, partinject, ptmass, ptmass_wind, readwrite_dumps,
-!   readwrite_infile, subgroup, substepping, timestep, timestep_ind,
-!   timing, utils_apr
+!   nuclear_burning, options, part, partinject, ptmass, ptmass_wind,
+!   readwrite_dumps, readwrite_infile, subgroup, substepping, timestep,
+!   timestep_ind, timing, utils_apr
 !
  implicit none
  public :: update_time_and_dt
@@ -549,10 +549,11 @@ subroutine inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
  use ptmass_wind,  only:inject_winds
  use partinject,   only:update_injected_particles
  use timestep_ind, only:istepfrac,nbinmax
+ use nuclear_burning, only:inuclear,set_missing_species
  real, intent(in)    :: time,dtlast,dtmax
  real, intent(inout) :: dt
  real, intent(out)   :: dtinject
- integer :: npart_old,npart_old_inject
+ integer :: npart_old,npart_old_inject,nset_species
  real    :: dtinject_parts
 
  dtinject = huge(dtinject)
@@ -569,6 +570,7 @@ subroutine inject_particles_and_winds(time,dtlast,dtmax,dt,dtinject)
     dtinject = min(dtinject,dtinject_parts)
  endif
  call update_injected_particles(npart_old,npart,istepfrac,nbinmax,time,dtmax,dt,dtinject)
+ if (inuclear > 0) call set_missing_species(npart_old+1,npart,nset_species)
 
 end subroutine inject_particles_and_winds
 

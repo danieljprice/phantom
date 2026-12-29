@@ -29,7 +29,8 @@ contains
 !  Read quantities from ATON profile (e.g. ATONStar.txt)
 !+
 !-----------------------------------------------------------------------
-subroutine read_aton(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits)
+subroutine read_aton(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mstar,ierr,cgsunits,&
+                     species_label,species)
  use physcon,   only:solarm,solarr
  use fileutils, only:get_nlines,get_ncolumns,string_delete,lcase,read_column_labels
  use table_utils, only:flip_array
@@ -41,7 +42,9 @@ subroutine read_aton(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mst
  real, allocatable, intent(out) :: rho(:),r(:),pres(:),m(:),ene(:),temp(:),Xfrac(:),Yfrac(:),mu(:)
  real,              intent(out) :: Mstar
  logical,           intent(in), optional :: cgsunits
- integer                                    :: lines,i,ncols,nheaderlines,nlabels
+ character(len=*),  intent(in),  optional :: species_label(:)
+ real, allocatable, intent(out), optional :: species(:,:)
+ integer                                    :: lines,i,k,ncols,nheaderlines,nlabels
  integer                                    :: iu
  character(len=120)                         :: fullfilepath
  character(len=24), allocatable              :: header(:)
@@ -162,6 +165,25 @@ subroutine read_aton(filepath,rho,r,pres,m,ene,temp,X_in,Z_in,Xfrac,Yfrac,mu,Mst
     if (got_column) print "(1x,i0,': ',a)",i,trim(header(i))
  enddo
  print "(a)"
+
+ ! mass fractions of individual species, if requested
+ if (present(species) .and. present(species_label)) then
+    allocate(species(lines,size(species_label)))
+    species = 0.
+    do i = 1,ncols
+       do k = 1,size(species_label)
+          if (trim(lcase(header(i)))==trim(species_label(k))) species(:,k) = dat(1:lines,i)
+          ! hydrogen and helium can also be given under the names used for X and Y
+          select case(trim(species_label(k))//':'//trim(lcase(header(i))))
+          case('h1:x_mass_fraction_h','h1:x','h1:xfrac','h1:hydrogen','he4:y_mass_fraction_he','he4:y','he4:yfrac','he4:helium')
+             species(:,k) = dat(1:lines,i)
+          case('h1:log_x','he4:log_y')
+             species(:,k) = 10**dat(1:lines,i)
+          end select
+       enddo
+    enddo
+    if (r(1) > r(lines)) species = species(lines:1:-1,:)
+ endif
 
  close(iu)
 

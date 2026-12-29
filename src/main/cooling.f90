@@ -20,7 +20,7 @@ module cooling
 ! :References:
 !   Gail & Sedlmayr textbook Physics and chemistry of Circumstellar dust shells
 !
-! :Owner: Lionel Siess
+! :Owner: Daniel Price
 !
 ! :Runtime parameters:
 !   - C_cool   : *factor controlling cooling timestep*

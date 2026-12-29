@@ -1563,7 +1563,7 @@ subroutine eos_surfaces
              call calc_uP_from_rhoT_gasradrec(rhoi,tempi,X_in,1.-X_in-Z_in,ui,presi,imui)
           elseif (ytype==3) then
              ui = eni_array(j)
-          endif          
+          endif
           call equationofstate_gasradrec(rhoi,rhoi*ui,tempi,imui,X_in,1.-X_in-Z_in,pres_array(i,j),cs,gam1_array(i,j))
           call get_erec_cveff(log10(rhoi),tempi,X_in,1.-X_in-Z_in,erec_array(i,j),cveffi)
           temp_out(i,j) = tempi
