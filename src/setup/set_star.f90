@@ -57,6 +57,7 @@ module setstar
     character(len=20) :: m,r,rcore,mcore,lcore,hsoft,hacc
     character(len=20) :: spin_period = '0 hr'
     type(shape_t) :: shape  ! shape of a uniform-density body
+    logical :: dem = .false.  ! make a uniform-density body from dem grains instead of SPH particles
     real :: r_code,m_code,rcore_code,mcore_code,hsoft_code,lcore_code,hacc_code
     real :: ui_coef
     real :: polyk
@@ -131,6 +132,7 @@ subroutine set_defaults_star(star)
  star%initialtemp = 1.0e7
  star%spin_period = '0 hr'
  star%shape       = shape_t()
+ star%dem         = .false.
  star%isoftcore   = 0
  star%isinkcore   = .false.
  star%hsoft          = '1.0'
@@ -259,7 +261,8 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
                               set_star_composition,set_star_thermalenergy,set_star_species,&
                               write_kepler_comp,check_convective_stability
  use relaxstar,          only:relax_star
- use part,               only:ihsoft,igas,imu,set_particle_type,ilum
+ use setrubblepile,      only:set_rubblepile
+ use part,               only:ihsoft,igas,idem,imu,ilum
  use extern_densprofile, only:write_rhotab
  use unifdis,            only:mask_prototype
  use physcon,            only:pi
@@ -287,7 +290,7 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  real,            intent(out), optional :: density_error,energy_error
  procedure(mask_prototype)      :: mask
  integer                        :: npts,ierr_relax,nerr,ierr_species
- integer                        :: ncols_compo,npart_old,i,iptmass_core,nptmass_old,nunstable
+ integer                        :: ncols_compo,npart_old,iptmass_core,nptmass_old,nunstable
  integer                        :: ishape,np,nsphere  ! shape and number of particles to fill
  real, allocatable              :: r(:),den(:),pres(:),temp(:),en(:),mtab(:),Xfrac(:),Yfrac(:),mu(:)
  real, allocatable              :: composition(:,:),m_compo(:)
@@ -315,11 +318,11 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
                                         star%hsoft_code,star%lcore_code,star%hacc_code,nerr,omega)
  dims = (/star%r_code,0.,0./)
  if (star%iprofile==iuniform) call get_shape_dims(star%shape,star%r_code,dims,nerr)
- if (omega /= 0. .and. .not.relax) then
+ if (omega /= 0. .and. .not.(relax .or. star%dem)) then
     call error('set_star','non-zero spin_period requires automatic relaxation (relax=T)')
     nerr = nerr + 1
  endif
- if (omega /= 0. .and. (gr .or. .not.gravity .or. iexternalforce > 0)) then
+ if (omega /= 0. .and. relax .and. (gr .or. .not.gravity .or. iexternalforce > 0)) then
     call error('set_star','rotating relaxation requires Newtonian gravity without external forces')
     nerr = nerr + 1
  endif
@@ -345,6 +348,19 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  if (do_radiation .and. (.not. eos_works_with_radiation(ieos))) then
     call error('set_star','radiation is not supported with the chosen equation of state')
     ierr = ierr_radiation_conflict
+    return
+ endif
+ !
+ ! a body made of dem grains needs no density or thermal profile
+ !
+ if (star%dem) then
+    call set_rubblepile(id,master,star%shape,dims,mstar,star%np,relax,omega,npart,npartoftype,&
+                      massoftype,xyzh,vxyzu,xyzmh_ptmass,nptmass,star%m_code,ierr)
+    if (ierr /= 0) return
+    npart_total = reduceall_mpi('+',int(npart,kind=8))
+    rhozero = star%m_code/shape_volume(star%shape%ishape,dims)
+    if (omega /= 0.) call set_star_spin(npart_old,npart,xyzh,vxyzu,omega,star%spin_axis)
+    call move_star(npart_old,npart,xyzh,vxyzu,npartoftype,idem,x0,v0,itype)
     return
  endif
  !
@@ -490,6 +506,13 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  !
  if (npart_old > 0) xyzh(4,1:npart_old) = abs(xyzh(4,1:npart_old))
  if (nptmass_old > 0) xyzmh_ptmass(4,1:nptmass_old) = abs(xyzmh_ptmass(4,1:nptmass_old))
+ !
+ ! the relaxation leaves the star spinning about z: set the spin again if
+ ! particles were removed by the cut, or if the spin axis is not the z axis
+ !
+ if (omega /= 0. .and. (relax_shape .or. any(star%spin_axis(1:2) /= 0.) .or. star%spin_axis(3) < 0.)) then
+    call set_star_spin(npart_old,npart,xyzh,vxyzu,omega,star%spin_axis)
+ endif
 
  !
  ! set composition (X,Z,mu, if using variable composition)
@@ -529,30 +552,11 @@ subroutine set_star(id,master,star,xyzh,vxyzu,eos_vars,rad,&
  !
  ! shift star to requested position and velocity
  !
- if (present(x0)) then
-    do i=npart_old+1,npart
-       xyzh(1:3,i) = xyzh(1:3,i) + x0(:)
-    enddo
-    if (iptmass_core > 0) xyzmh_ptmass(1:3,iptmass_core) = xyzmh_ptmass(1:3,iptmass_core) + x0(:)
+ if (iptmass_core > 0) then
+    if (present(x0)) xyzmh_ptmass(1:3,iptmass_core) = xyzmh_ptmass(1:3,iptmass_core) + x0(:)
+    if (present(v0)) vxyz_ptmass(1:3,iptmass_core) = vxyz_ptmass(1:3,iptmass_core) + v0(:)
  endif
- if (present(v0)) then
-    do i=npart_old+1,npart
-       vxyzu(1:3,i) = vxyzu(1:3,i) + v0(:)
-    enddo
-    if (iptmass_core > 0) vxyz_ptmass(1:3,iptmass_core) = vxyz_ptmass(1:3,iptmass_core) + v0(:)
- endif
- !
- ! give the particles requested particle type:
- ! this is initially used to tag particles in different stars
- ! so the stars can later be shifted into position
- !
- if (present(itype)) then
-    do i=npart_old+1,npart
-       call set_particle_type(i,itype+istar_offset)
-    enddo
-    npartoftype(itype+istar_offset) = npartoftype(itype+istar_offset) + npart - npart_old
-    npartoftype(igas) = npartoftype(igas) - (npart - npart_old)
- endif
+ call move_star(npart_old,npart,xyzh,vxyzu,npartoftype,igas,x0,v0,itype)
  !
  ! Print summary to screen
  !
@@ -603,6 +607,57 @@ end subroutine set_star
 
 !--------------------------------------------------------------------------
 !+
+!  shift particles i1+1..npart, of type iptype, to position x0 and
+!  velocity v0. If itype is given the particles are tagged with a
+!  temporary particle type, so that the stars can later be told apart
+!  and shifted into position by shift_star
+!+
+!--------------------------------------------------------------------------
+subroutine move_star(i1,npart,xyzh,vxyzu,npartoftype,iptype,x0,v0,itype)
+ use part, only:set_particle_type
+ integer, intent(in)    :: i1,npart,iptype
+ real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
+ integer, intent(inout) :: npartoftype(:)
+ real,    intent(in), optional :: x0(3),v0(3)
+ integer, intent(in), optional :: itype
+ integer :: i
+
+ do i=i1+1,npart
+    if (present(x0)) xyzh(1:3,i) = xyzh(1:3,i) + x0(:)
+    if (present(v0)) vxyzu(1:3,i) = vxyzu(1:3,i) + v0(:)
+    if (present(itype)) call set_particle_type(i,itype+istar_offset)
+ enddo
+ if (present(itype)) then
+    npartoftype(itype+istar_offset) = npartoftype(itype+istar_offset) + npart - i1
+    npartoftype(iptype) = npartoftype(iptype) - (npart - i1)
+ endif
+
+end subroutine move_star
+
+!--------------------------------------------------------------------------
+!+
+!  solid-body rotation of particles i1+1..npart with angular speed
+!  omega about the given axis, turning the body so that its z axis
+!  lies along the axis
+!+
+!--------------------------------------------------------------------------
+subroutine set_star_spin(i1,npart,xyzh,vxyzu,omega,axis)
+ use setrubblepile, only:align_z_axis,set_body_spin
+ use vectorutils, only:unitvec
+ integer, intent(in)    :: i1,npart
+ real,    intent(inout) :: xyzh(:,:),vxyzu(:,:)
+ real,    intent(in)    :: omega,axis(3)
+ real :: spin(3)
+
+ spin = omega*unitvec(axis)
+ call align_z_axis(i1,npart,xyzh,spin)
+ vxyzu(1:3,i1+1:npart) = 0.
+ call set_body_spin(i1,npart,xyzh,vxyzu,spin)
+
+end subroutine set_star_spin
+
+!--------------------------------------------------------------------------
+!+
 !  check the shape options: shapes other than a sphere are only for
 !  uniform-density bodies
 !+
@@ -615,6 +670,10 @@ subroutine check_shape(star,meshfile,nerr)
  integer,          intent(inout) :: nerr
  logical :: iexist
 
+ if (star%dem .and. star%iprofile /= iuniform) then
+    call error('set_star','a body made of dem grains requires a uniform density profile')
+    nerr = nerr + 1
+ endif
  if (star%shape%ishape==ishape_sphere) return
  if (star%shape%ishape < 0 .or. star%shape%ishape > nshape_opts) then
     call error('set_star','unknown shape')
@@ -927,7 +986,7 @@ end subroutine get_lum_Teff_Rstar
 !  shift star to the desired position and velocity
 !+
 !-----------------------------------------------------------------------
-subroutine shift_star(npart,npartoftype,xyz,vxyz,x0,v0,itype,corotate)
+subroutine shift_star(npart,npartoftype,xyz,vxyz,x0,v0,itype,corotate,iptype)
  use part,        only:get_particle_type,set_particle_type,igas
  use vectorutils, only:cross_product3D
  integer, intent(in)    :: npart
@@ -936,8 +995,9 @@ subroutine shift_star(npart,npartoftype,xyz,vxyz,x0,v0,itype,corotate)
  real,    intent(in)    :: x0(3),v0(3)
  integer, intent(in), optional :: itype
  logical, intent(in), optional :: corotate
+ integer, intent(in), optional :: iptype  ! particle type of the star (default gas)
  logical :: add_spin
- integer :: i,mytype
+ integer :: i,mytype,mytype_new
  real    :: omega(3),L(3),lhat(3),rcyl(3),vspin(3)
 
  !
@@ -945,6 +1005,8 @@ subroutine shift_star(npart,npartoftype,xyz,vxyz,x0,v0,itype,corotate)
  !
  add_spin = .false.
  if (present(corotate)) add_spin = corotate
+ mytype_new = igas
+ if (present(iptype)) mytype_new = iptype
  if (add_spin) then
     call cross_product3D(x0,v0,L)
     lhat   = L/sqrt(dot_product(L,L))
@@ -961,10 +1023,10 @@ subroutine shift_star(npart,npartoftype,xyz,vxyz,x0,v0,itype,corotate)
        call get_particle_type(i,mytype)
        ! skip particles that do not match the specified type
        if (mytype /= itype+istar_offset) cycle over_parts
-       ! reset type back to gas
-       call set_particle_type(i,igas)
+       ! reset type back to that of the star
+       call set_particle_type(i,mytype_new)
        npartoftype(mytype) = npartoftype(mytype) - 1
-       npartoftype(igas) = npartoftype(igas) + 1
+       npartoftype(mytype_new) = npartoftype(mytype_new) + 1
     endif
     xyz(1:3,i) = xyz(1:3,i) + x0(:)
     vxyz(1:3,i) = vxyz(1:3,i) + v0(:)
@@ -986,7 +1048,7 @@ end subroutine shift_star
 subroutine shift_stars(nstar,star,x0,v0,&
                        xyzh,vxyzu,xyzmh_ptmass,vxyz_ptmass,&
                        npart,npartoftype,nptmass,corotate,ierr)
- use part, only:ihacc,ihsoft
+ use part, only:ihacc,ihsoft,igas,idem
  use io,   only:error
  integer,      intent(in)    :: nstar,npart
  type(star_t), intent(in)    :: star(nstar)
@@ -1009,7 +1071,7 @@ subroutine shift_stars(nstar,star,x0,v0,&
  do i=1,nstar
     if (star(i)%iprofile > 0) then
        call shift_star(npart,npartoftype,xyzh,vxyzu,x0=x0(1:3,i),&
-                       v0=v0(1:3,i),itype=i,corotate=do_corotate)
+                       v0=v0(1:3,i),itype=i,corotate=do_corotate,iptype=merge(idem,igas,star(i)%dem))
        if (star(i)%isinkcore .and. ncores < nptmass_in) then
           ncores = ncores + 1
           print "(a,i0,a,i0)",' Shifting core of star ',i,' which is sink particle #',ncores
@@ -1329,6 +1391,7 @@ subroutine write_options_star(star,iunit,label)
     else
        if (star%iprofile == iuniform) then
           call write_options_shape(star%shape,star%r,c,iunit)
+          call write_inopt(star%dem,'dem'//trim(c),'make body '//trim(c)//' from dem grains instead of SPH particles',iunit)
        elseif (need_rstar(star%iprofile)) then
           call write_inopt(star%r,'Rstar'//trim(c),'radius of body '//trim(c)//' (code units or e.g. 1 rsun)',iunit)
        endif
@@ -1502,6 +1565,7 @@ subroutine read_options_star(star,db,nerr,label)
     else
        if (star%iprofile == iuniform) then
           call read_options_shape(star%shape,star%r,db,c,nerr)
+          call read_inopt(star%dem,'dem'//trim(c),db,default=.false.,errcount=nerr)
        elseif (need_rstar(star%iprofile)) then
           call read_inopt(star%r,'Rstar'//trim(c),db,errcount=nerr,err=ierr)
        endif

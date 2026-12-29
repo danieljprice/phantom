@@ -220,7 +220,9 @@ subroutine test_rubblepile(ntests,npass)
  use part,        only:init_part,npart,npartoftype,massoftype,xyzh,vxyzu,fxyzu,fext,&
                        xyzmh_ptmass,nptmass,idem,spinxyz,use_dem,update_npartoftypetot
  use boundary,    only:set_boundary
- use setasteroid, only:asteroid_t,set_asteroid,set_body_spin
+ use setstar,     only:star_t
+ use setasteroid, only:set_defaults_asteroid,set_asteroid
+ use setrubblepile, only:set_body_spin
  use setshape,    only:ishape_ellipsoid,inside_shape
  use dem,         only:dem_radius,dem_inertia,kn_cgs
  use vectorutils, only:cross_product
@@ -228,7 +230,7 @@ subroutine test_rubblepile(ntests,npass)
  use physcon,     only:pi
  use units,       only:set_units
  integer, intent(inout) :: ntests,npass
- type(asteroid_t) :: ast
+ type(star_t) :: ast
  real    :: dims(3),xcm(3),mbody,r,rij,overlap,vol,packing,verr,omega(3),kn_prev
  integer :: i,j,ierr,ninside,nfail(7),irelax
  integer(kind=8) :: ngrains
@@ -258,13 +260,15 @@ subroutine test_rubblepile(ntests,npass)
     nptmass = 0
     npartoftype = 0
     massoftype = 0.
+    call set_defaults_asteroid(ast)
     ast%shape%ishape = ishape_ellipsoid
     ast%r = '1.'
     ast%shape%dims(1:2) = (/'0.8','0.6'/)
     ast%m = '1.'
     ast%np = 500
     call set_asteroid(id,master,ast,relax,npart,npartoftype,massoftype,xyzh,vxyzu,&
-                      xyzmh_ptmass,nptmass,ierr,mbody_out=mbody)
+                      xyzmh_ptmass,nptmass,ierr)
+    mbody = ast%m_code
     call update_npartoftypetot()
     dims = (/1.,0.8,0.6/)
     vol = 4./3.*pi*product(dims)

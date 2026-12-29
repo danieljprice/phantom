@@ -60,8 +60,10 @@ from 0 to a few hundred Pa.
 Setting up rubble piles
 -----------------------
 
-A rubble pile is set up with ``set_asteroid`` in any of the shapes of
-``set_shape`` (sphere, cylinder, ellipsoid, box or a ``.obj`` mesh).
+A rubble pile is a uniform-density body in ``set_star`` with the option
+``dem = T``, in any of the shapes of ``set_shape`` (sphere, cylinder,
+ellipsoid, box or a ``.obj`` mesh). ``set_asteroid`` is a short interface
+to ``set_star`` with defaults suited to an asteroid.
 Without relaxation, grains fill the shape on a close-packed lattice,
 just touching (a packing fraction of 0.74). With relaxation, grains
 are placed at random in a sphere enclosing the shape, relaxed under
@@ -71,9 +73,8 @@ if the body spins), then cropped to the shape, giving a random packing
 fraction of about 0.6. The grain mass is set so the body has the
 requested mass or bulk density.
 
-The same body can be set up instead as SPH particles by setting
-``dem = .false.`` in the body options (``asteroid_t``): ``set_asteroid`` then makes a
-uniform-density body with ``set_star`` (for example with the Tillotson
-equation of state) from the same shape, radius, mass and number of
-particles, and applies the same spin and placement, so the two methods
-can be compared directly. See :doc:`/examples/solarsystem`.
+The same body is set up instead as SPH particles with ``dem = F``
+(for example with the Tillotson equation of state), from the same shape,
+radius, mass and number of particles and with the same spin and
+placement, so the two methods can be compared directly. See
+:doc:`/examples/solarsystem`.

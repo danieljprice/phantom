@@ -70,7 +70,8 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use options,       only:ieos
  use setup_params,  only:npart_total
  use orbits,        only:set_pericentre_distance
- use setasteroid,   only:asteroid_t,set_asteroid
+ use setstar,       only:star_t
+ use setasteroid,   only:set_defaults_asteroid,set_asteroid
  use setshape,      only:ishape_mesh
  use infile_utils,  only:get_options
  integer,           intent(in)    :: id
@@ -88,7 +89,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  real    :: r_apophis,m_apophis,vol_apophis,rtidal,spsoundmin,rperi
  real    :: dr(3),dv(3),x0(3),v0(3),omega(3),spin_axis(3)
  real    :: rotper_hrs,spin_period
- type(asteroid_t) :: ast
+ type(star_t) :: ast
 !
 ! default runtime parameters
 !
@@ -241,17 +242,22 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
        !
        ! replace the point mass with a ball of SPH particles or dem grains
        !
+       call set_defaults_asteroid(ast)
        if (index(apophis_shape_file,'.obj') > 0) ast%shape%ishape = ishape_mesh
        ast%shape%file = apophis_shape_file
        write(ast%r,"(es14.7)") r_apophis
        write(ast%m,"(es14.7)") m_apophis
        ast%np  = np_apophis
        ast%dem = use_dem
+       if (spin_period > 0.) then
+          write(ast%spin_period,"(es14.7)") spin_period
+          ast%spin_axis = spin_axis
+       endif
        if (.not.use_dem) ieos = 23
        x0 = xyzmh_ptmass(1:3,iapophis)
        v0 = vxyz_ptmass(1:3,iapophis)
        call set_asteroid(id,master,ast,relax,npart,npartoftype,massoftype,xyzh,vxyzu,&
-                         xyzmh_ptmass,nptmass,ierr,x0=x0,v0=v0,omega=omega)
+                         xyzmh_ptmass,nptmass,ierr,x0=x0,v0=v0)
        if (ierr /= 0) call fatal('setup_solarsystem','could not set up apophis with particles')
        xyzmh_ptmass(:,iapophis) = 0.
        vxyz_ptmass(:,iapophis) = 0.
