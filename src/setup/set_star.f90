@@ -130,9 +130,7 @@ subroutine set_defaults_star(star)
  star%polyk       = 0.
  star%initialtemp = 1.0e7
  star%spin_period = '0 hr'
- star%shape%ishape = 0
- star%shape%dims   = '1.0'
- star%shape%file   = 'shape.obj'
+ star%shape       = shape_t()
  star%isoftcore   = 0
  star%isinkcore   = .false.
  star%hsoft          = '1.0'

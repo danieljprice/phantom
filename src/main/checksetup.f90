@@ -656,11 +656,11 @@ subroutine check_setup_ptmass(nerror,nwarn,hmin)
     if (hsink <= 0. .and. r_eff <= 0.) then
        nerror = nerror + 1
        print*,'ERROR: sink ',i,' has accretion radius ',xyzmh_ptmass(ihacc,i),&
-              ', softening length ',xyzmh_ptmass(ihsoft,i), ' and Reff ',xyzmh_ptmass(iReff,i)
+              ', softening length ',hsoft,' and Reff ',r_eff
     elseif (hsink <= 0.) then
        nwarn = nwarn + 1
        print*,'WARNING: sink ',i,' has accretion radius ',xyzmh_ptmass(ihacc,i),&
-              ', softening length ',xyzmh_ptmass(ihsoft,i), ' and Reff ',xyzmh_ptmass(iReff,i)
+              ', softening length ',hsoft,' and Reff ',r_eff
     elseif (hsink <= 0.5*hmin .and. hmin > 0.) then
        nwarn = nwarn + 1
        print*,'WARNING: sink ',i,' has unresolved accretion radius: hmin/racc = ',hmin/hsink

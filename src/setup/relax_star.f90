@@ -350,9 +350,8 @@ end subroutine relax_star
 !+
 !  relax dem grains i1+1..npart under self-gravity and frictionless
 !  contacts by asynchronous shifting, in a frame rotating at omega
-!  about z. Grains first shift by a shrinking fraction of h along a,
-!  so that grains out of contact fall in, then by 0.5*dt^2*a with
-!  the contact timestep. Grains are left at rest with no spin
+!  about z: first by a shrinking fraction of h along a, then by
+!  0.5*dt^2*a with the contact timestep
 !+
 !----------------------------------------------------------------
 subroutine relax_dem(i1,npart,xyzh,vxyzu,ierr,omega)

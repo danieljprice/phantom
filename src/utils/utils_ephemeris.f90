@@ -42,36 +42,15 @@ contains
 !+
 !-----------------------------------------------------------------------
 function get_ephemeris(object,got_elems,ierr,epoch) result(elems)
- use datautils, only:download_datafile
  character(len=*), intent(in)  :: object  ! name of the solar system object
  logical,          intent(out) :: got_elems(nelem)
  integer,          intent(out) :: ierr
  character(len=*), intent(in), optional :: epoch
  real :: elems(nelem)
- character(len=512) :: url
- character(len=60)  :: localfile
  character(len=:), allocatable :: filepath
- logical :: iexist
  integer :: ierr2
 
- ierr = 0
- localfile = trim(object)//trim(epoch_label(epoch))//'.txt'
- inquire(file=localfile,exist=iexist)
- if (.not.iexist) then
-    if (present(epoch)) then
-       call construct_horizons_api_url(trim(object),url,ierr,epoch=epoch)
-    else
-       call construct_horizons_api_url(trim(object),url,ierr)
-    endif
-    if (ierr /= 0) then
-       print*,' ERROR: could not query horizons database for object='//trim(object)
-       return
-    endif
-    call download_datafile(url=url,dir=localfile,filename='',filepath=filepath,ierr=ierr)
- else
-    filepath = localfile
- endif
-
+ call fetch_ephemeris(object,filepath,ierr,epoch=epoch)
  call read_ephemeris_file(filepath,elems,got_elems,ierr2)
  if (ierr2 /= 0) ierr = ierr2
 
@@ -83,41 +62,51 @@ end function get_ephemeris
 !+
 !-----------------------------------------------------------------------
 function get_ephemeris_vectors(object,center,got_state,ierr,epoch) result(state)
- use datautils, only:download_datafile
  character(len=*), intent(in)  :: object
  character(len=*), intent(in)  :: center
  logical,          intent(out) :: got_state(nstate)
  integer,          intent(out) :: ierr
  character(len=*), intent(in), optional :: epoch
  real :: state(nstate)
- character(len=512) :: url
- character(len=70)  :: localfile
  character(len=:), allocatable :: filepath
- logical :: iexist
  integer :: ierr2
 
- ierr = 0
- localfile = trim(object)//'_c'//trim(center)//trim(epoch_label(epoch))//'.txt'
- inquire(file=localfile,exist=iexist)
- if (.not.iexist) then
-    if (present(epoch)) then
-       call construct_horizons_vectors_api_url(trim(object),trim(center),url,ierr,epoch=epoch)
-    else
-       call construct_horizons_vectors_api_url(trim(object),trim(center),url,ierr)
-    endif
-    if (ierr /= 0) then
-       print*,' ERROR: could not query horizons database for object='//trim(object)
-       return
-    endif
-    call download_datafile(url=url,dir=localfile,filename='',filepath=filepath,ierr=ierr)
- else
-    filepath = localfile
- endif
-
+ call fetch_ephemeris(object,filepath,ierr,epoch=epoch,center=center)
  call read_ephemeris_vectors_file(filepath,state,got_state,ierr2)
  if (ierr2 /= 0) ierr = ierr2
 
 end function get_ephemeris_vectors
+
+!-----------------------------------------------------------------------
+!+
+!  path to the Horizons data file for an object, downloaded unless
+!  already cached in the current directory: osculating elements, or
+!  cartesian vectors w.r.t. the body given by center, if present
+!+
+!-----------------------------------------------------------------------
+subroutine fetch_ephemeris(object,filepath,ierr,epoch,center)
+ use datautils, only:download_datafile
+ character(len=*), intent(in)  :: object
+ character(len=:), allocatable, intent(out) :: filepath
+ integer,          intent(out) :: ierr
+ character(len=*), intent(in), optional :: epoch,center
+ character(len=512) :: url
+ character(len=70)  :: localfile
+ logical :: iexist
+
+ ierr = 0
+ localfile = object
+ if (present(center)) localfile = trim(object)//'_c'//trim(center)
+ localfile = trim(localfile)//trim(epoch_label(epoch))//'.txt'
+ inquire(file=localfile,exist=iexist)
+ if (iexist) then
+    filepath = localfile
+ else
+    call construct_horizons_api_url(trim(object),url,epoch=epoch,center=center)
+    call download_datafile(url=url,dir=localfile,filename='',filepath=filepath,ierr=ierr)
+ endif
+
+end subroutine fetch_ephemeris
 
 !-----------------------------------------------------------------------
 !+
@@ -178,21 +167,22 @@ end subroutine horizons_command
 !+
 !-----------------------------------------------------------------------
 subroutine get_epoch_range(start_epoch,end_epoch,epoch)
+ use fileutils, only:string_replace
  character(len=*), intent(out) :: start_epoch,end_epoch
  character(len=*), intent(in), optional :: epoch
- integer :: values(8),year,month,day,ierr
+ integer :: values(8),year,month,day,y,m,d,ierr
 
  call date_and_time(values=values)
  year = values(1); month = values(2); day = values(3)
  write(start_epoch,"(i4.4,'-',i2.2,'-',i2.2)") year,month,day
  if (present(epoch)) then
     if (len_trim(epoch) > 0) then
-       read(epoch(1:min(10,len(epoch))),"(i4.4,1x,i2.2,1x,i2.2)",iostat=ierr) year,month,day
-       if (ierr == 0) then
-          start_epoch = url_escape(trim(adjustl(epoch)))
+       read(epoch(1:min(10,len(epoch))),"(i4.4,1x,i2.2,1x,i2.2)",iostat=ierr) y,m,d
+       if (ierr == 0 .and. m >= 1 .and. m <= 12) then
+          year = y; month = m; day = d
+          start_epoch = trim(adjustl(epoch))
+          call string_replace(start_epoch,' ','%20')
        else
-          call date_and_time(values=values)
-          year = values(1); month = values(2); day = values(3)
           print "(a)",' ERROR parsing epoch '//trim(epoch)//' as YYYY-MM-DD, defaulting to '//trim(start_epoch)
        endif
     endif
@@ -230,94 +220,56 @@ end subroutine next_day
 
 !-----------------------------------------------------------------------
 !+
-!  escape characters that are not allowed in a URL query (spaces)
-!+
-!-----------------------------------------------------------------------
-function url_escape(string) result(escaped)
- character(len=*), intent(in) :: string
- character(len=3*len(string)) :: escaped
- integer :: i,j
-
- escaped = ''
- j = 0
- do i=1,len(string)
-    if (string(i:i)==' ') then
-       escaped(j+1:j+3) = '%20'
-       j = j + 3
-    else
-       escaped(j+1:j+1) = string(i:i)
-       j = j + 1
-    endif
- enddo
-
-end function url_escape
-
-!-----------------------------------------------------------------------
-!+
 !  label for the cached file name: the epoch with spaces and colons
 !  replaced, or blank if no epoch is given
 !+
 !-----------------------------------------------------------------------
 function epoch_label(epoch) result(label)
+ use fileutils, only:string_replace
  character(len=*), intent(in), optional :: epoch
  character(len=30) :: label
- integer :: i
 
  label = ''
  if (.not.present(epoch)) return
  if (len_trim(epoch)==0) return
  label = '_'//trim(adjustl(epoch))
- do i=1,len_trim(label)
-    if (label(i:i)==' ' .or. label(i:i)==':') label(i:i) = '-'
- enddo
+ call string_replace(label,' ','-')
+ call string_replace(label,':','-')
 
 end function epoch_label
 
 !-----------------------------------------------------------------------
 !+
-!  construct API call to the JPL Horizons ephemeris server
+!  construct API call to the JPL Horizons ephemeris server: osculating
+!  elements about the Sun, or cartesian vectors w.r.t. the body given
+!  by center, if present
 !+
 !-----------------------------------------------------------------------
-subroutine construct_horizons_api_url(object,url,ierr,epoch)
+subroutine construct_horizons_api_url(object,url,epoch,center)
  character(len=*), intent(in)  :: object  ! name of the solar system object
  character(len=*), intent(out) :: url     ! url for query
- integer,          intent(out) :: ierr
- character(len=*), intent(in), optional :: epoch
- character(len=8)  :: cmd
+ character(len=*), intent(in), optional :: epoch,center
+ character(len=8)  :: cmd,ephem_type
+ character(len=3)  :: obj_data
+ character(len=20) :: origin
  character(len=60) :: start_epoch,end_epoch
 
- ierr = 0
+ obj_data   = 'YES'
+ ephem_type = 'ELEMENTS'
+ origin     = '10'
+ if (present(center)) then
+    obj_data   = 'NO'
+    ephem_type = 'VECTORS'
+    origin     = center
+ endif
  call horizons_command(object,cmd)
  call get_epoch_range(start_epoch,end_epoch,epoch)
  url = "'https://ssd.jpl.nasa.gov/api/horizons.api?format=text&COMMAND='"//trim(cmd)// &
-       "'&OBJ_DATA='YES'&MAKE_EPHEM='YES'&EPHEM_TYPE='ELEMENTS'&CENTER='500@10'&START_TIME='"&
-        //trim(start_epoch)//"'&STOP_TIME='"//trim(end_epoch)// &
-       "'&STEP_SIZE='1DAYS'&REF_SYSTEM='ICRF'&REF_PLANE='ECLIPTIC''"
+       "'&OBJ_DATA='"//trim(obj_data)//"'&MAKE_EPHEM='YES'&EPHEM_TYPE='"//trim(ephem_type)// &
+       "'&CENTER='500@"//trim(origin)//"'&START_TIME='"//trim(start_epoch)// &
+       "'&STOP_TIME='"//trim(end_epoch)//"'&STEP_SIZE='1DAYS'&REF_SYSTEM='ICRF'&REF_PLANE='ECLIPTIC''"
 
 end subroutine construct_horizons_api_url
-
-!-----------------------------------------------------------------------
-!+
-!  construct API call for cartesian vectors w.r.t. a body
-!+
-!-----------------------------------------------------------------------
-subroutine construct_horizons_vectors_api_url(object,center,url,ierr,epoch)
- character(len=*), intent(in)  :: object,center
- character(len=*), intent(out) :: url
- integer,          intent(out) :: ierr
- character(len=*), intent(in), optional :: epoch
- character(len=8)  :: cmd
- character(len=60) :: start_epoch,end_epoch
-
- ierr = 0
- call horizons_command(object,cmd)
- call get_epoch_range(start_epoch,end_epoch,epoch)
- url = "'https://ssd.jpl.nasa.gov/api/horizons.api?format=text&COMMAND='"//trim(cmd)// &
-       "'&OBJ_DATA='NO'&MAKE_EPHEM='YES'&EPHEM_TYPE='VECTORS'&CENTER='500@"//trim(center)// &
-       "'&START_TIME='"//trim(start_epoch)//"'&STOP_TIME='"//trim(end_epoch)// &
-       "'&STEP_SIZE='1DAYS'&REF_SYSTEM='ICRF'&REF_PLANE='ECLIPTIC''"
-
-end subroutine construct_horizons_vectors_api_url
 
 !-----------------------------------------------------------------------
 !+
@@ -329,7 +281,7 @@ subroutine read_ephemeris_vectors_file(file,state,got_state,ierr)
  real,             intent(out) :: state(nstate)
  logical,          intent(out) :: got_state(nstate)
  integer,          intent(out) :: ierr
- integer :: iu
+ integer :: iu,j
  character(len=80)  :: line
  character(len=*), parameter :: tag(nstate) = &
     (/'X ','Y ','Z ','VX','VY','VZ'/)
@@ -350,8 +302,10 @@ subroutine read_ephemeris_vectors_file(file,state,got_state,ierr)
     if (ierr /= 0) exit
     if (index(line,'$SOE') > 0) start_vectors = .true.
     if (start_vectors) then
-       call read_vector_values(line,tag,state,got_state)
-       if (all(got_state)) exit
+       ! read X=, Y=, ... from the line
+       do j=1,nstate
+          if (.not.got_state(j)) call read_value(line,tag(j),state(j),got_state(j))
+       enddo
     endif
  enddo
  close(iu)
@@ -365,24 +319,6 @@ subroutine read_ephemeris_vectors_file(file,state,got_state,ierr)
  endif
 
 end subroutine read_ephemeris_vectors_file
-
-!-----------------------------------------------------------------------
-!+
-!  read X=, Y=, ... from a Horizons vector ephemeris line
-!+
-!-----------------------------------------------------------------------
-subroutine read_vector_values(line,tag,state,got_state)
- character(len=*), intent(in)    :: line
- character(len=*), intent(in)    :: tag(:)
- real,             intent(inout) :: state(:)
- logical,          intent(inout) :: got_state(:)
- integer :: j
-
- do j=1,size(tag)
-    if (.not.got_state(j)) call read_value(line,tag(j),state(j),got_state(j))
- enddo
-
-end subroutine read_vector_values
 
 !-----------------------------------------------------------------------
 !+

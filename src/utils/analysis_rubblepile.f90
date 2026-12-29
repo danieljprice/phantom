@@ -19,8 +19,7 @@ module analysis
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: centreofmass, dem, dim, linalg, part, physcon, units,
-!   vectorutils
+! :Dependencies: dem, dim, linalg, part, physcon, units, vectorutils
 !
  implicit none
  character(len=20), parameter, public :: analysistype = 'rubblepile'
@@ -83,9 +82,7 @@ subroutine do_analysis(dumpfile,num,xyzh,vxyzu,particlemass,npart,time,iunit)
  !
  call get_inertia_tensor(n,xyz,pmass,xcm,inertia)
  call get_eigenvectors(inertia,eval,evec)
- abc(1) = sqrt(max(2.5*(eval(2) + eval(3) - eval(1))/mbody,0.))
- abc(2) = sqrt(max(2.5*(eval(1) + eval(3) - eval(2))/mbody,0.))
- abc(3) = sqrt(max(2.5*(eval(1) + eval(2) - eval(3))/mbody,0.))
+ abc = sqrt(max(2.5*(sum(eval) - 2.*eval)/mbody,0.))
  vol = 4./3.*pi*product(abc)
  packing = 0.
  if (is_dem .and. vol > 0.) packing = n*4./3.*pi*rgrain**3/vol

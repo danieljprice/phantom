@@ -146,7 +146,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
  real,    intent(out)   :: dtnew
  integer            :: i,its,np,ntypes,itype,nwake,nvfloorp,nvfloorps,nvfloorc,ialphaloc
  real               :: timei,erri,errmax,v2i,errmaxmean,omega,errmax_prev
- real               :: wi(3)
+ real               :: wi(3),rdemi
  real               :: vxi,vyi,vzi,eni,hdtsph
  real               :: alphaloci,source,tdecay1,hi,rhoi,ddenom,spsoundi,u0i
  integer            :: ierru0
@@ -504,7 +504,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
 !$omp shared(rad,radpred,drad)&
 !$omp private(i,vxi,vyi,vzi) &
 !$omp private(pxi,pyi,pzi,p2i) &
-!$omp private(erri,v2i,eni,wi) &
+!$omp private(erri,v2i,eni,wi,rdemi) &
 !$omp reduction(max:errmax) &
 !$omp reduction(+:np,v2mean,p2mean,nwake,nvfloorc) &
 !$omp firstprivate(itype)
@@ -629,8 +629,9 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
                 if (itype == idem) then
                    ! error in the dem grain surface speed R*J/I
                    wi = spinxyz(:,i) + hdtsph*dspindt(:,i)
+                   rdemi = dem_radius(xyzh(4,i))
                    erri = erri + dot_product(wi - spinpred(:,i),wi - spinpred(:,i)) &
-                          *(dem_radius(xyzh(4,i))/dem_inertia(massoftype(idem),dem_radius(xyzh(4,i))))**2
+                          *(rdemi/dem_inertia(massoftype(idem),rdemi))**2
                    spinxyz(:,i) = wi
                 endif
                 errmax = max(errmax,erri)

@@ -1077,7 +1077,7 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
  real    :: alphai,grainmassi,graindensi,filfaci
  logical :: usej
  integer :: iamtypei
- real    :: dr_dem(3),dv_dem(3),wi_dem(3),wj_dem(3),Ri_dem,Rj_dem,dtdem
+ real    :: dr_dem(3),dv_dem(3),wi_dem(3),wj_dem(3),Ri_dem,Rj_dem
  real    :: radFi(3),radFj(3),radRj,radDFWi,radDFWj,c_code,radkappai,radkappaj,&
             radDi,radDj,radeni,radenj,radlambdai,radlambdaj
  real    :: xi,yi,zi,densi,eni,metrici(0:3,0:3,2)
@@ -1261,8 +1261,6 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
     gradP_cooli=0.
     gradP_coolj=0.
  endif
-
- dtdem    = bignumber
 
  loop_over_neighbours2: do n = 1,nneigh
 
@@ -2077,7 +2075,7 @@ subroutine compute_forces(i,iamgasi,iamdusti,xpartveci,hi,hi1,hi21,hi41,gradhi,g
              wi_dem   = xpartveci(ispinxi:ispinzi)/dem_inertia(pmassi,Ri_dem)
              wj_dem   = spinpred(:,j)/dem_inertia(pmassj,Rj_dem)
              call get_ssdem_force(Ri_dem,Rj_dem,pmassi,pmassj,rij1,dr_dem,fsum(ifxi:ifzi),dv_dem,&
-                                  wi_dem,wj_dem,dtdem,fsum(idspinxi:idspinzi),i,iorig(j))
+                                  wi_dem,wj_dem,fsum(idspinxi:idspinzi),i,iorig(j))
           endif
        endif ifgas
 

@@ -21,7 +21,7 @@ module testorbits
  use orbits,    only:get_eccentricity,get_semimajor_axis, get_orbital_period, &
                      get_E_from_true_anomaly,get_E_from_mean_anomaly, &
                      get_true_anomaly_from_separation,get_time_to_separation, &
-                     convert_flyby_to_elements,escape,pi,rad_to_deg, &
+                     convert_flyby_to_elements,escape,pi,rad_to_deg,deg_to_rad, &
                      get_orbital_elements,get_pericentre_distance,&
                      get_inclination,get_true_anomaly,get_dx_dv_ptmass,orbit_is_parabolic
  use setbinary, only:set_binary
@@ -424,7 +424,6 @@ end subroutine test_set_orbits_nstar
 subroutine test_ecliptic(ntests,npass)
  use setsolarsystem, only:set_orbit_ecliptic
  integer, intent(inout) :: ntests,npass
- real, parameter :: deg_to_rad = pi/180.
  real    :: mu,a,e,inc,O,w,f,x(3),v(3),xexact(3),vexact(3),vperi,cosi,sini
  real    :: a_rec,e_rec,i_rec,O_rec,w_rec,f_rec
  integer :: nfailed(9),ierr

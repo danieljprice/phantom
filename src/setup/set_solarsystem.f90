@@ -15,7 +15,7 @@ module setsolarsystem
 ! :Runtime parameters: None
 !
 ! :Dependencies: datautils, ephemeris, fileutils, mpc, orbits, part,
-!   physcon, setasteroid, setbinary, units, vectorutils
+!   physcon, setbinary, units, vectorutils
 !
  implicit none
  !
@@ -33,6 +33,7 @@ module setsolarsystem
        'saturn ', &
        'uranus ', &
        'neptune'/)
+ integer, parameter, public :: iearth = 4  ! index of the Earth in planet_name
  !
  ! equatorial radius (km), J2 and moment of inertia factor C/(MR^2)
  ! of the planets and the Moon, from the NASA planetary fact sheets
@@ -71,10 +72,26 @@ module setsolarsystem
       0.210,  &  ! saturn
       0.225,  &  ! uranus
       0.23/)     ! neptune
+ !
+ ! right ascension and declination (deg, ICRF) of the north pole at
+ ! J2000 (Archinal et al. 2018)
+ !
+ real, parameter :: planet_pole(2,nplanets) = reshape( &
+    (/286.13,    63.87,     &  ! sun
+      281.0103,  61.4155,   &  ! mercury
+      272.76,    67.16,     &  ! venus
+      0.,        90.,       &  ! earth
+      269.9949,  66.5392,   &  ! moon
+      317.269202,54.432516, &  ! mars
+      268.056595,64.495303, &  ! jupiter
+      40.589,    83.537,    &  ! saturn
+      257.311,   -15.175,   &  ! uranus
+      299.36,    43.46/),   &  ! neptune
+    (/2,nplanets/))
 
  public :: set_minor_planets
  public :: add_body,add_sun_and_planets,add_dwarf_planets,print_encounter
- public :: print_obliquity,ecliptic_vector,get_spin_period,print_spin
+ public :: ecliptic_vector,get_spin_period,print_spin
  public :: set_orbit_ecliptic
 
  private
@@ -185,7 +202,7 @@ end subroutine add_sun_and_planets
 !  pole, its J2 moment and its equatorial radius (the reference
 !  radius for J2). The rotation period rotper (hours, negative if
 !  retrograde), J2 and C/(MR^2) are from the ephemeris where given,
-!  else from the NASA planetary fact sheets
+!  else from the tables above
 !+
 !----------------------------------------------------------------
 subroutine set_planet_spin(i,xyzmh,rotper,J2_in,moi_in)
@@ -195,7 +212,7 @@ subroutine set_planet_spin(i,xyzmh,rotper,J2_in,moi_in)
  integer, intent(in)    :: i
  real,    intent(inout) :: xyzmh(:)
  real,    intent(in)    :: rotper,J2_in,moi_in
- real :: J2,moi,radec(2),omega(3)
+ real :: J2,moi,omega(3)
 
  J2  = planet_J2(i)
  moi = planet_moi(i)
@@ -203,8 +220,7 @@ subroutine set_planet_spin(i,xyzmh,rotper,J2_in,moi_in)
  if (moi_in > 0.) moi = moi_in
  if (abs(rotper) <= 0. .or. J2 <= 0.) return
 
- radec = iau_pole(planet_name(i))
- omega = twopi/(rotper*hours/utime)*radec_to_ecliptic(radec(1),radec(2))
+ omega = twopi/(rotper*hours/utime)*radec_to_ecliptic(planet_pole(1,i),planet_pole(2,i))
  xyzmh(iReff) = planet_req(i)*km/udist
  xyzmh(ispinx:ispinz) = moi*xyzmh(4)*xyzmh(iReff)**2*omega
  xyzmh(iJ2) = J2
@@ -212,44 +228,6 @@ subroutine set_planet_spin(i,xyzmh,rotper,J2_in,moi_in)
        ', rotation period = ',rotper,' hr'
 
 end subroutine set_planet_spin
-
-!----------------------------------------------------------------
-!+
-!  right ascension and declination (deg, ICRF) of the north pole at
-!  J2000 (Archinal et al. 2018), or the ecliptic north pole for
-!  bodies not listed
-!+
-!----------------------------------------------------------------
-function iau_pole(name) result(radec)
- character(len=*), intent(in) :: name
- real :: radec(2)
-
- select case(trim(name))
- case('sun')
-    radec = (/286.13,63.87/)
- case('mercury')
-    radec = (/281.0103,61.4155/)
- case('venus')
-    radec = (/272.76,67.16/)
- case('earth')
-    radec = (/0.,90./)
- case('moon')
-    radec = (/269.9949,66.5392/)
- case('mars')
-    radec = (/317.269202,54.432516/)
- case('jupiter')
-    radec = (/268.056595,64.495303/)
- case('saturn')
-    radec = (/40.589,83.537/)
- case('uranus')
-    radec = (/257.311,-15.175/)
- case('neptune')
-    radec = (/299.36,43.46/)
- case default
-    radec = (/270.,66.560719/)
- end select
-
-end function iau_pole
 
 !----------------------------------------------------------------
 !+
@@ -293,11 +271,7 @@ subroutine add_dwarf_planets(nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch)
 
  nerr = 0
  do i=1,nbodies
-    if (present(epoch)) then
-       call add_body(planet_name(i),nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch=epoch)
-    else
-       call add_body(planet_name(i),nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr)
-    endif
+    call add_body(planet_name(i),nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch=epoch)
     nerr = nerr + ierr
  enddo
 
@@ -309,7 +283,7 @@ end subroutine add_dwarf_planets
 !  from the JPL server
 !+
 !----------------------------------------------------------------
-subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,rotper,J2,moi,axes)
+subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,rotper,J2,moi)
  use ephemeris, only:get_ephemeris,get_ephemeris_vectors,nelem,nstate,irotper,iJ2el,imoi,irotrate,&
                       imasskg,iaxes
  use units,     only:umass,udist,unit_velocity
@@ -324,7 +298,6 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
  real,             intent(out), optional :: rotper  ! rotation period in hours (0 if unknown, < 0 if retrograde)
  real,             intent(out), optional :: J2      ! J2 gravitational moment (0 if unknown)
  real,             intent(out), optional :: moi     ! moment of inertia factor C/(MR^2) (0 if unknown)
- real,             intent(out), optional :: axes(3) ! semi-axes in km of a triaxial satellite (0 if unknown)
  real    :: elems(nelem)
  real    :: state(nstate)
  real    :: x(3),v(3),gm_cgs
@@ -337,7 +310,6 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
  if (present(rotper)) rotper = 0.
  if (present(J2)) J2 = 0.
  if (present(moi)) moi = 0.
- if (present(axes)) axes = 0.
  obj = trim(adjustl(lcase(body_name)))
  is_satellite = (obj=='phobos' .or. obj=='deimos')
  if (obj=='sun') then
@@ -353,11 +325,7 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
     return
  endif
 
- if (present(epoch)) then
-    elems = get_ephemeris(obj,got_elem,ierr,epoch=epoch)
- else
-    elems = get_ephemeris(obj,got_elem,ierr)
- endif
+ elems = get_ephemeris(obj,got_elem,ierr,epoch=epoch)
  if (ierr > 0 .or. .not.any(got_elem)) then
     print "(a)",' ERROR: could not read ephemeris data for '//body_name
     ierr = 1
@@ -392,15 +360,10 @@ subroutine add_body(body_name,nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,ierr,epoch,r
     elseif (got_elem(iaxes)) then
        ! volume-equivalent radius of the triaxial body
        rbody = product(elems(iaxes:iaxes+2))**(1./3.)*km/udist
-       if (present(axes)) axes = elems(iaxes:iaxes+2)
     else
        rbody = 0.01
     endif
-    if (present(epoch)) then
-       state = get_ephemeris_vectors(obj,'10',got_state,ierr,epoch=epoch)
-    else
-       state = get_ephemeris_vectors(obj,'10',got_state,ierr)
-    endif
+    state = get_ephemeris_vectors(obj,'10',got_state,ierr,epoch=epoch)
     if (ierr > 0 .or. .not.all(got_state)) then
        print "(a)",' ERROR: could not read heliocentric state for '//body_name
        ierr = 1
@@ -568,7 +531,6 @@ end function get_spin_period
 !+
 !----------------------------------------------------------------
 subroutine print_spin(name,period_s,spin_axis,m_body,r_body,ibody,iplanet,planets,xyzmh_ptmass,vxyz_ptmass)
- use setasteroid, only:print_spin_period
  character(len=*), intent(in) :: name
  real,             intent(in) :: period_s,spin_axis(3),m_body,r_body
  integer,          intent(in) :: ibody,iplanet
@@ -589,5 +551,29 @@ subroutine print_spin(name,period_s,spin_axis,m_body,r_body,ibody,iplanet,planet
     xyzmh_ptmass(1:3,ibody)-xyzmh_ptmass(1:3,iplanet),vxyz_ptmass(1:3,ibody)-vxyz_ptmass(1:3,iplanet))
 
 end subroutine print_spin
+
+!----------------------------------------------------------------
+!+
+!  print the spin of a body, and how close it is to the spin
+!  limit of a fluid body
+!+
+!----------------------------------------------------------------
+subroutine print_spin_period(name,period_s,spin_axis,m_body,r_body)
+ use units,   only:utime
+ use physcon, only:twopi,hours
+ character(len=*), intent(in) :: name
+ real,             intent(in) :: period_s,spin_axis(3),m_body,r_body
+ real :: omega,omega_crit,period_crit_s
+
+ omega = twopi/(period_s/utime)
+ omega_crit = sqrt(m_body/r_body**3)
+ period_crit_s = twopi/omega_crit*utime
+ print "(a,1pg10.3,a,1pg10.3,a)",' '//trim(name)//' spin period = ',period_s,' s (',period_s/hours,' hrs)'
+ print "(a,3(1x,1pg10.3))",' '//trim(name)//' spin axis   = ',spin_axis
+ print "(a,1pg10.3,a)",' '//trim(name)//' spin rate   = ',omega/utime,' rad/s'
+ print "(a,1pg10.3)",' omega/omega_crit (fluid spin limit) = ',omega/omega_crit
+ print "(a,1pg10.3,a,1pg10.3,a)",' fluid spin-limit period = ',period_crit_s,' s (',period_crit_s/hours,' hrs)'
+
+end subroutine print_spin_period
 
 end module setsolarsystem

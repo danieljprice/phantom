@@ -15,9 +15,8 @@ module setasteroid
 ! mass gives the requested mass or bulk density. A spinning body is
 ! set up with the z axis of its shape along the spin axis.
 !
-! The options share their names with those for a uniform-density
-! body in set_star (shape, Rstar, Mstar, np), so the same body can be
-! set up either as dem grains or as SPH particles.
+! The same body can instead be set up as SPH particles, as a
+! uniform-density body in set_star.
 !
 ! :References: None
 !
@@ -25,9 +24,8 @@ module setasteroid
 !
 ! :Runtime parameters: None
 !
-! :Dependencies: dem, eos, infile_utils, io, kernel, mpidomain, mpiutils,
-!   options, part, physcon, relaxstar, setshape, setstar, spherical, units,
-!   vectorutils
+! :Dependencies: dem, eos, io, kernel, mpidomain, mpiutils, options, part,
+!   physcon, relaxstar, setshape, setstar, spherical, units, vectorutils
 !
  use setshape, only:shape_t
  implicit none
@@ -43,8 +41,7 @@ module setasteroid
  real, parameter :: packing0 = 0.45  ! initial volume fraction of grains, loosely packed
  real, parameter :: packing  = 0.63  ! volume fraction of grains in the relaxed body
 
- public :: asteroid_t,set_asteroid,set_body_spin,align_z_axis,print_spin_period
- public :: write_options_asteroid,read_options_asteroid
+ public :: asteroid_t,set_asteroid,set_body_spin
 
  private
 
@@ -255,6 +252,7 @@ subroutine set_dem_body(id,master,ast,relax,spin,npart,npartoftype,massoftype,&
     xyzh(4,1:i1) = -abs(xyzh(4,1:i1))
     xyzmh_ptmass(4,1:nptmass) = -abs(xyzmh_ptmass(4,1:nptmass))
     call relax_dem(i1,npart,xyzh,vxyzu,ierr_relax,omega=spin)
+    if (ierr_relax /= 0) call warning('set_asteroid','relaxation of the grains failed or did not converge')
     xyzh(4,1:i1) = abs(xyzh(4,1:i1))
     xyzmh_ptmass(4,1:nptmass) = abs(xyzmh_ptmass(4,1:nptmass))
     !
@@ -393,66 +391,5 @@ subroutine set_body_spin(i1,npart,xyzh,vxyzu,omega)
  enddo
 
 end subroutine set_body_spin
-
-!-----------------------------------------------------------------------
-!+
-!  write the options for a rubble pile, for body label c
-!+
-!-----------------------------------------------------------------------
-subroutine write_options_asteroid(ast,c,iunit)
- use infile_utils, only:write_inopt
- use setshape,     only:write_options_shape
- type(asteroid_t), intent(in) :: ast
- character(len=*), intent(in) :: c
- integer,          intent(in) :: iunit
-
- call write_options_shape(ast%shape,ast%r,c,iunit)
- call write_inopt(ast%m,'Mstar'//trim(c),'mass of body '//trim(c)//' (code units or e.g. 1e15 g or bulk density 2 g/cm^3)',iunit)
- call write_inopt(ast%np,'np'//trim(c),'approximate number of dem grains',iunit)
-
-end subroutine write_options_asteroid
-
-!-----------------------------------------------------------------------
-!+
-!  read the options for a rubble pile, for body label c
-!+
-!-----------------------------------------------------------------------
-subroutine read_options_asteroid(ast,db,c,nerr)
- use infile_utils, only:inopts,read_inopt
- use setshape,     only:read_options_shape
- type(asteroid_t), intent(inout) :: ast
- type(inopts),     intent(inout) :: db(:)
- character(len=*), intent(in)    :: c
- integer,          intent(inout) :: nerr
-
- call read_options_shape(ast%shape,ast%r,db,c,nerr)
- call read_inopt(ast%m,'Mstar'//trim(c),db,errcount=nerr)
- call read_inopt(ast%np,'np'//trim(c),db,errcount=nerr,min=1)
-
-end subroutine read_options_asteroid
-
-!----------------------------------------------------------------
-!+
-!  print the spin of a body, and how close it is to the spin
-!  limit of a fluid body
-!+
-!----------------------------------------------------------------
-subroutine print_spin_period(name,period_s,spin_axis,m_body,r_body)
- use units,   only:utime
- use physcon, only:twopi,hours
- character(len=*), intent(in) :: name
- real,             intent(in) :: period_s,spin_axis(3),m_body,r_body
- real :: omega,omega_crit,period_crit_s
-
- omega = twopi/(period_s/utime)
- omega_crit = sqrt(m_body/r_body**3)
- period_crit_s = twopi/omega_crit*utime
- print "(a,1pg10.3,a,1pg10.3,a)",' '//trim(name)//' spin period = ',period_s,' s (',period_s/hours,' hrs)'
- print "(a,3(1x,1pg10.3))",' '//trim(name)//' spin axis   = ',spin_axis
- print "(a,1pg10.3,a)",' '//trim(name)//' spin rate   = ',omega/utime,' rad/s'
- print "(a,1pg10.3)",' omega/omega_crit (fluid spin limit) = ',omega/omega_crit
- print "(a,1pg10.3,a,1pg10.3,a)",' fluid spin-limit period = ',period_crit_s,' s (',period_crit_s/hours,' hrs)'
-
-end subroutine print_spin_period
 
 end module setasteroid

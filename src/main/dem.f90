@@ -95,7 +95,7 @@ end function dem_radius
 !  to convert spin angular momentum to angular velocity
 !+
 !-----------------------------------------------------------------------
-pure real function dem_inertia(m,R)
+pure elemental real function dem_inertia(m,R)
  real, intent(in) :: m,R
 
  dem_inertia = 0.4*m*R**2
@@ -130,21 +130,23 @@ end function damping_coeff
 !  The torque on i from friction is added to torque. Static friction
 !  needs the contact history of i, used when i and jorig are given;
 !  otherwise friction acts as a dashpot capped at the Coulomb limit.
+!  If given, dtmin is reduced to the timescale of the contact spring.
 !+
 !-----------------------------------------------------------------------
-subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,dtmin,torque,i,jorig)
+subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,torque,i,jorig,dtmin)
  use vectorutils, only:cross_product,mag,unitvec
  use part,        only:maxcontact,icontact,xcontact,dxcontact,&
                        icontact_new,xcontact_new,dxcontact_new,dxcontact_old
  use io,          only:fatal
  real,            intent(in)    :: Ri,Rj,mi,mj,ddr,dr(3),dv(3),wi(3),wj(3)
- real,            intent(inout) :: f(3),dtmin
+ real,            intent(inout) :: f(3)
  real,            intent(inout), optional :: torque(3)
  integer,         intent(in),    optional :: i
  integer(kind=8), intent(in),    optional :: jorig
+ real,            intent(inout), optional :: dtmin
  real :: r,overlap,meff,cn,ct,li,lj,u_dot_n,fn,fcoh,rbar
  real :: nvec(3),vrel(3),u_n(3),u_t(3),ft(3),torquei(3),x(9),xdot(9)
- integer :: k,kold,kfree
+ integer :: kold,kfree
  logical :: has_history
 
  r = 1./ddr
@@ -176,7 +178,7 @@ subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,dtmin,torque,i,jorig)
     f = f - fcoh*nvec/mi
  endif
 
- dtmin = min(dtmin,sqrt(meff/kn_code))
+ if (present(dtmin)) dtmin = min(dtmin,sqrt(meff/kn_code))
 
  if (mu_s <= 0.) return
 
@@ -186,13 +188,8 @@ subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,dtmin,torque,i,jorig)
  x = 0.
  kold = 0
  if (has_history) then
-    do k=1,maxcontact
-       if (icontact(k,i) == jorig) then
-          kold = k
-          x = xcontact(:,k,i)
-          exit
-       endif
-    enddo
+    kold = find_contact(icontact(:,i),jorig)
+    if (kold > 0) x = xcontact(:,kold,i)
  endif
 
  ! tangential spring with Coulomb limit, turned into the current tangent plane
@@ -211,13 +208,7 @@ subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,dtmin,torque,i,jorig)
  if (.not.has_history) return
 
  ! record the trial history of this contact, integrated in the timestepping
- kfree = 0
- do k=1,maxcontact
-    if (icontact_new(k,i) == 0) then
-       kfree = k
-       exit
-    endif
- enddo
+ kfree = find_contact(icontact_new(:,i),0_8)
  if (kfree == 0) call fatal('dem','too many contacts on one grain',var='maxcontact',ival=maxcontact)
  icontact_new(kfree,i)    = jorig
  xcontact_new(:,kfree,i)  = x
@@ -229,6 +220,26 @@ subroutine get_ssdem_force(Ri,Rj,mi,mj,ddr,dr,f,dv,wi,wj,dtmin,torque,i,jorig)
  endif
 
 end subroutine get_ssdem_force
+
+!-----------------------------------------------------------------------
+!+
+!  first slot of a contact list holding the given id (0 = free slot),
+!  or zero if there is none
+!+
+!-----------------------------------------------------------------------
+pure integer function find_contact(list,id)
+ integer(kind=8), intent(in) :: list(:),id
+ integer :: k
+
+ find_contact = 0
+ do k=1,size(list)
+    if (list(k) == id) then
+       find_contact = k
+       exit
+    endif
+ enddo
+
+end function find_contact
 
 !-----------------------------------------------------------------------
 !+

@@ -540,7 +540,7 @@ subroutine get_accel_sink_sink(nptmass,xyzmh_ptmass,fxyz_ptmass,phitot,dtsinksin
              dr = (/dx,dy,dz/)
              fdem = 0.
              call get_ssdem_force(xyzmh_ptmass(iReff,i),xyzmh_ptmass(iReff,j),pmassi,pmassj,ddr,dr,&
-                                  fdem,dv,wi,wj,dtsinksink,torque)
+                                  fdem,dv,wi,wj,torque,dtmin=dtsinksink)
              fxi = fxi + fdem(1)
              fyi = fyi + fdem(2)
              fzi = fzi + fdem(3)
@@ -2534,6 +2534,7 @@ subroutine pt_write_sinkev(nptmass,time,xyzmh_ptmass,vxyz_ptmass,fxyz_ptmass,fxy
  integer, intent(in) :: nptmass
  real,    intent(in) :: time, xyzmh_ptmass(:,:),vxyz_ptmass(:,:),fxyz_ptmass(:,:),fxyz_ptmass_sinksink(:,:)
  integer             :: i,iunit
+
  if (id /= master) return ! only do this on master thread
 
  iunit = iskfile
@@ -2755,17 +2756,15 @@ subroutine get_surface_force(Rsink,pmassj,ddr,phi,f1,f2)
  real, intent(inout), optional :: f2
  real :: r,fac
 
- if (Rsink > 0.) then
-    r = 1./ddr
-    if (r < 2*Rsink) then
-       ! Ayliffe & Bate (2010) equation 2 (prevent accretion on to sink)
-       fac = (1. - (2. - r/Rsink)**4)
-       f1 = f1*fac
-       if (present(f2)) f2 = f2*fac
-       ! potential of this force, continuous with -m/r at r = 2*Rsink
-       phi = phi - pmassj*(r**3/3.-4.*r**2*Rsink+24.*r*Rsink**2 &
-            -16.*Rsink**4/r-80.*Rsink**3/3.-32.*Rsink**3*log(r/(2.*Rsink)))/Rsink**4
-    endif
+ if (Rsink <= 0.) return
+ r = 1./ddr
+ if (r < 2*Rsink) then
+    fac = (1. - (2. - r/Rsink)**4)
+    f1 = f1*fac
+    if (present(f2)) f2 = f2*fac
+    ! potential of this force, continuous with -m/r at r = 2*Rsink
+    phi = phi - pmassj*(r**3/3.-4.*r**2*Rsink+24.*r*Rsink**2 &
+         -16.*Rsink**4/r-80.*Rsink**3/3.-32.*Rsink**3*log(r/(2.*Rsink)))/Rsink**4
  endif
 
 end subroutine get_surface_force

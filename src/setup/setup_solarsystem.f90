@@ -66,14 +66,14 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use timestep,      only:tmax,dtmax
  use centreofmass,  only:reset_centreofmass
  use setsolarsystem,only:set_minor_planets,add_sun_and_planets,add_body,print_encounter,&
-                         ecliptic_vector,get_spin_period,print_spin
+                         ecliptic_vector,get_spin_period,print_spin,iearth
  use kernel,        only:hfact_default
  use eos_tillotson, only:rho_0,A
  use options,       only:ieos
  use setup_params,  only:npart_total
  use orbits,        only:set_pericentre_distance
  use setasteroid,   only:asteroid_t,set_asteroid
- use setshape,      only:ishape_sphere,ishape_mesh
+ use setshape,      only:ishape_mesh
  use infile_utils,  only:get_options
  integer,           intent(in)    :: id
  integer,           intent(inout) :: npart
@@ -85,7 +85,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  character(len=*),  intent(in)    :: fileprefix
  real,              intent(out)   :: vxyzu(:,:)
  integer :: ierr,nerr,iapophis
- integer, parameter :: iearth = 4  ! Earth sink index when apophis_only=F
  !integer :: values(8),year,month,day
  real    :: period,semia,mtot
  real    :: r_apophis,m_apophis,vol_apophis,rtidal,spsoundmin,rperi
@@ -172,13 +171,9 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  ! add the planets
  !
  ierr = 0
- call add_sun_and_planets(nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch,oblate=oblate_planets)
- if (nerr > 0) ierr = ierr + nerr
-
- if (apophis_only) then
-    xyzmh_ptmass(:,1:nptmass) = 0.
-    vxyz_ptmass(:,1:nptmass) = 0.
-    nptmass = 0
+ if (.not.apophis_only) then
+    call add_sun_and_planets(nptmass,xyzmh_ptmass,vxyz_ptmass,mtot,nerr,epoch,oblate=oblate_planets)
+    if (nerr > 0) ierr = ierr + nerr
  endif
  !
  ! add mars moons
@@ -248,7 +243,6 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
        !
        ! replace the point mass with a ball of SPH particles or dem grains
        !
-       ast%shape%ishape = ishape_sphere
        if (index(apophis_shape_file,'.obj') > 0) ast%shape%ishape = ishape_mesh
        ast%shape%file = apophis_shape_file
        write(ast%r,"(es14.7)") r_apophis
